@@ -772,6 +772,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// all, and when it misses, the retained head still removes the return trip.
     static let tailPrefetchBytes = 64 * 1024
 
+    /// Maximum Matroska trailing object span (e.g. Cues) to prefetch speculatively once the head's
+    /// SeekHead declares its exact offset. Feature-length UHD remuxes with dozens of subtitle tracks
+    /// carry ~2 MiB of Cues; prefetching them in parallel with `find_stream_info` lets cue prewarm
+    /// hit memory without interrupting the initial `bytes=0-` stream.
+    static let mkvTrailingPrefetchMaxBytes: Int64 = 4 * 1024 * 1024
+    private static let mkvSeekHeadInspectMinBytes = 4 * 1024
+    private static let mkvSeekHeadInspectMaxBytes = 64 * 1024
+
     // MARK: - Detour Block Cache (random-access parse reads; AetherEngine#69)
 
     // A non-faststart / coarsely-interleaved remote MP4 makes the demuxer ping-pong between
@@ -1199,6 +1207,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// winCond-guarded.
     private var tailPrefetchInFlight = false
     private var tailPrefetchStartedAt = DispatchTime.now()
+    /// Start offset of the active tail prefetch when upgraded to an explicit Matroska SeekHead
+    /// trailing range, or nil for the default `tailPrefetchBytes` suffix. winCond-guarded.
+    private var tailPrefetchRangeStart: Int64?
+    /// Monotonic generation fencing superseded tail prefetch completions. winCond-guarded.
+    private var tailPrefetchGeneration: UInt64 = 0
+    /// Whether `headSpan` has already been checked for a Matroska SeekHead trailing object.
+    /// winCond-guarded.
+    private var mkvTrailingPrefetchChecked = false
 
     /// One log line per span per open, not per serve. winCond-guarded (set from the read loop).
     /// #551: the size this open took from a warm rather than from a response header. A size that
@@ -2100,6 +2116,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
         tailPrefetchInFlight = false
+        tailPrefetchRangeStart = nil
+        tailPrefetchGeneration &+= 1
         winCond.unlock()
         tailTask?.cancel()
         startStreamingDownload()
@@ -2205,6 +2223,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
         tailPrefetchInFlight = false
+        tailPrefetchRangeStart = nil
+        tailPrefetchGeneration &+= 1
         openPhaseActive = false
         winCond.broadcast()
         winCond.unlock()
@@ -2269,6 +2289,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
         tailPrefetchInFlight = false
+        tailPrefetchRangeStart = nil
+        tailPrefetchGeneration &+= 1
+        mkvTrailingPrefetchChecked = false
         winCond.broadcast()
         winCond.unlock()
         tailTask?.cancel()
@@ -3417,7 +3440,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         winCond.lock()
         headSpan = warm.head.data
-        if let tail = warm.tail { tailSpan = tail }
+        if let tail = warm.tail {
+            tailSpan = tail
+            mkvTrailingPrefetchChecked = true
+        }
         fileSize = warm.contentLength
         adoptedWarmSize = warm.contentLength
         if openContentType == nil { openContentType = warm.contentType }
@@ -3503,6 +3529,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             diagnosticContext: diagnosticContext,
             extraHeaders: headers(for: request.url)
         )
+        let task = Self.chunkSession.dataTask(with: request)
+        task.delegate = delegate
+        winCond.lock()
+        tailPrefetchGeneration &+= 1
+        let generation = tailPrefetchGeneration
+        let supersededTask = tailPrefetchTask
+        tailPrefetchTask = task
+        tailPrefetchRangeStart = nil
+        tailPrefetchInFlight = true
+        tailPrefetchStartedAt = DispatchTime.now()
+        winCond.unlock()
+        supersededTask?.cancel()
         // #281 retest: one line per open, and the line the field needs. The advertised way to check
         // this fix was "does a bytes=-65536 request show up", which the engine never printed, so a
         // reporter reading the log could only report its absence. Names the outcome, not the intent.
@@ -3513,9 +3551,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
                                    - self.tailPrefetchStartedAt.uptimeNanoseconds) / 1_000_000
             self.winCond.lock()
-            self.tailPrefetchInFlight = false
+            let isCurrent = self.tailPrefetchGeneration == generation
+            if isCurrent {
+                self.tailPrefetchInFlight = false
+            }
             var installed = false
-            if case .span(let start, let data) = outcome, !self.isFullyClosed, self.tailSpan == nil {
+            if case .span(let start, let data) = outcome, !self.isFullyClosed,
+               (self.tailSpan == nil || data.count > (self.tailSpan?.data.count ?? 0)) {
                 self.tailSpan = ResidentSpan(start: start, data: data)
                 installed = true
             }
@@ -3528,7 +3570,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     "[AVIOReader] \(self.label) tail prefetch \(installed ? "installed" : "dropped") "
                     + "\(data.count)B at \(start) after \(Int(elapsedMs))ms",
                     category: .demux)
-            } else if case .rejected(let reason, let verdict) = outcome {
+            } else if case .rejected(let reason, let verdict) = outcome, isCurrent {
                 var learned = false
                 switch verdict {
                 case .declinedByOrigin:
@@ -3549,13 +3591,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     category: .demux)
             }
         }
-        let task = Self.chunkSession.dataTask(with: request)
-        task.delegate = delegate
-        winCond.lock()
-        tailPrefetchTask = task
-        tailPrefetchInFlight = true
-        tailPrefetchStartedAt = DispatchTime.now()
-        winCond.unlock()
         task.resume()
         // Issue AND outcome, because "no outcome line" and "never issued" are different findings and
         // one line cannot carry both. A fetch that hangs to teardown prints this one and no other.
@@ -3563,10 +3598,88 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                        category: .demux)
     }
 
+    /// Explicit-range prefetch for a Matroska trailing index (Cues) whose offset was declared by the
+    /// head's SeekHead. Runs in parallel with `find_stream_info` so `HLSVideoEngine`'s cue prewarm
+    /// hits memory without cancelling the initial `bytes=0-` data stream.
+    private func startTrailingRangePrefetch(start: Int64, length: Int) {
+        guard !isLive, !isClosed, length > 0 else { return }
+        let url = requestURL()
+        if originRequiresSerialRequests { return }
+        guard let ticket = OriginRequestBudget.shared.tryAcquire(
+            for: url, label: "\(label) mkv trailing prefetch") else {
+            return
+        }
+        let end = start + Int64(length) - 1
+        var request = URLRequest(url: url)
+        request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+        request.timeoutInterval = Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        applyExtraHeaders(&request)
+
+        let delegate = TailPrefetchDelegate(
+            expectedLength: length,
+            diagnosticContext: diagnosticContext,
+            extraHeaders: headers(for: request.url)
+        )
+        let task = Self.chunkSession.dataTask(with: request)
+        task.delegate = delegate
+        let startedAt = DispatchTime.now()
+        winCond.lock()
+        guard !isClosed, !isFullyClosed else {
+            winCond.unlock()
+            OriginRequestBudget.shared.release(ticket)
+            return
+        }
+        tailPrefetchGeneration &+= 1
+        let generation = tailPrefetchGeneration
+        let supersededTask = tailPrefetchTask
+        tailPrefetchTask = task
+        tailPrefetchRangeStart = start
+        tailPrefetchInFlight = true
+        tailPrefetchStartedAt = startedAt
+        winCond.unlock()
+        supersededTask?.cancel()
+
+        delegate.onOutcome = { [weak self] outcome in
+            OriginRequestBudget.shared.release(ticket)
+            guard let self else { return }
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
+                                   - startedAt.uptimeNanoseconds) / 1_000_000
+            self.winCond.lock()
+            let isCurrent = self.tailPrefetchGeneration == generation
+            if isCurrent {
+                self.tailPrefetchInFlight = false
+            }
+            var installed = false
+            if case .span(let spanStart, let data) = outcome, !self.isFullyClosed,
+               data.count >= (self.tailSpan?.data.count ?? 0) {
+                self.tailSpan = ResidentSpan(start: spanStart, data: data)
+                installed = true
+            }
+            self.winCond.broadcast()
+            self.winCond.unlock()
+            if case .span(let spanStart, let data) = outcome {
+                self.addBytesFetched(data.count)
+                EngineLog.emit(
+                    "[AVIOReader] \(self.label) mkv trailing prefetch \(installed ? "installed" : "dropped") "
+                    + "\(data.count)B at \(spanStart) after \(Int(elapsedMs))ms",
+                    category: .demux)
+            } else if case .rejected(let reason, _) = outcome, isCurrent {
+                EngineLog.emit(
+                    "[AVIOReader] \(self.label) mkv trailing prefetch rejected after \(Int(elapsedMs))ms: \(reason)",
+                    category: .demux)
+            }
+        }
+        task.resume()
+        EngineLog.emit(
+            "[AVIOReader] \(label) mkv trailing prefetch issued bytes=\(start)-\(end) (\(length)B)",
+            category: .demux)
+    }
+
     /// Whether `offset` lies in the range the speculative fetch asked for. Caller holds `winCond`.
     private func isInTailPrefetchRangeLocked(_ offset: Int64) -> Bool {
         guard fileSize > 0 else { return false }
-        return offset >= fileSize - Int64(Self.tailPrefetchBytes) && offset < fileSize
+        let start = tailPrefetchRangeStart ?? (fileSize - Int64(Self.tailPrefetchBytes))
+        return offset >= start && offset < fileSize
     }
 
     /// How long a read may wait for the speculative fetch before giving up and reconnecting.
@@ -3579,7 +3692,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// the first connection out of a warm cache; the cap keeps a hung fetch from owning the open.
     /// Caller holds `winCond`.
     private func tailPrefetchWaitBudget() -> TimeInterval {
-        tailPrefetchWaitBudgetForTesting ?? Self.tailPrefetchWaitBudget(firstDataMs: lastFirstDataMs)
+        if let testing = tailPrefetchWaitBudgetForTesting { return testing }
+        let base = Self.tailPrefetchWaitBudget(firstDataMs: lastFirstDataMs)
+        if tailPrefetchRangeStart != nil {
+            return max(base, min(5.0, max(1.0, (lastFirstDataMs / 1000) * 4)))
+        }
+        return base
     }
 
     /// The bound itself, free of the reader's state so it can be checked without a socket.
@@ -4244,6 +4362,28 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
            headSpan.count < Self.headSpanMaxBytes {
             headSpan.append(data.prefix(Self.headSpanMaxBytes - headSpan.count))
         }
+        var mkvTrailingToFetch: (start: Int64, length: Int)? = nil
+        if openPhaseActive, !isLive, !mkvTrailingPrefetchChecked, fileSize > 0, winStart == 0, headSpan.count >= 4 {
+            if !SourcePrewarmPlan.isMatroska(headSpan) {
+                mkvTrailingPrefetchChecked = true
+            } else if headSpan.count >= Self.mkvSeekHeadInspectMinBytes
+                        || Int64(headSpan.count) >= fileSize || connEnded || connEndedAtRangeEnd {
+                if let trailingStart = SourcePrewarmPlan.firstTrailingObject(
+                    head: headSpan, headEnd: Int64(Self.headSpanMaxBytes)) {
+                    mkvTrailingPrefetchChecked = true
+                    let trailingLength = fileSize - trailingStart
+                    let existingTail = tailSpan?.data.count ?? 0
+                    if trailingStart > 0,
+                       trailingLength > Int64(max(Self.tailPrefetchBytes, existingTail)),
+                       trailingLength <= Self.mkvTrailingPrefetchMaxBytes {
+                        mkvTrailingToFetch = (start: trailingStart, length: Int(trailingLength))
+                    }
+                } else if headSpan.count >= Self.mkvSeekHeadInspectMaxBytes
+                            || Int64(headSpan.count) >= fileSize || connEnded || connEndedAtRangeEnd {
+                    mkvTrailingPrefetchChecked = true
+                }
+            }
+        }
         addBytesFetched(count)
         // #220: the requested range has been delivered in full. That ends the connection on
         // purpose; the read loop re-requests at the frontier once the consumer has drawn down.
@@ -4283,6 +4423,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             winCond.broadcast()
         }
         winCond.unlock()
+        if let trailing = mkvTrailingToFetch {
+            startTrailingRangePrefetch(start: trailing.start, length: trailing.length)
+        }
         if let overDeliveredTransfer {
             EngineLog.emit(
                 "[AVIOReader] \(label) gen=\(generation) origin delivered past the requested range "
