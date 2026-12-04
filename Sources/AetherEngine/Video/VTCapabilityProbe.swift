@@ -79,8 +79,43 @@ enum VTCapabilityProbe {
         hardwareDecodeVerdict(codecpar: codecpar).opensHardwareDecoder
     }
 
-    /// The throwaway session is invalidated immediately; the whole probe costs well under a millisecond and
-    /// runs once per consult.
+    private struct VerdictCacheKey: Hashable {
+        let codecRawValue: UInt32
+        let width: Int32
+        let height: Int32
+        let configBytes: [UInt8]
+    }
+
+    private final class VerdictCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [VerdictCacheKey: HardwareDecodeVerdict] = [:]
+        private var order: [VerdictCacheKey] = []
+        private let maxEntries = 64
+
+        func get(_ key: VerdictCacheKey) -> HardwareDecodeVerdict? {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries[key]
+        }
+
+        func set(_ verdict: HardwareDecodeVerdict, for key: VerdictCacheKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            if entries[key] == nil {
+                if order.count >= maxEntries, let evicted = order.first {
+                    order.removeFirst()
+                    entries.removeValue(forKey: evicted)
+                }
+                order.append(key)
+            }
+            entries[key] = verdict
+        }
+    }
+
+    private static let verdictCache = VerdictCache()
+
+    /// The throwaway session is invalidated immediately; results are cached by codec, dimensions,
+    /// and config record so repeat loads skip recreating a VideoToolbox session.
     static func hardwareDecodeVerdict(codecpar: UnsafePointer<AVCodecParameters>) -> HardwareDecodeVerdict {
         let codecID = codecpar.pointee.codec_id
         let vtCodecType: CMVideoCodecType
@@ -117,6 +152,16 @@ enum VTCapabilityProbe {
             return unclassifiable("in-band parameter sets")
         }
 
+        let cacheKey = VerdictCacheKey(
+            codecRawValue: codecID.rawValue,
+            width: codecpar.pointee.width,
+            height: codecpar.pointee.height,
+            configBytes: configBytes
+        )
+        if let cached = verdictCache.get(cacheKey) {
+            return cached
+        }
+
         let configData = Data(configBytes)
         var formatDescription: CMVideoFormatDescription?
         let atoms: NSDictionary = [atomKey: configData]
@@ -151,12 +196,14 @@ enum VTCapabilityProbe {
         )
         if let session { VTDecompressionSessionInvalidate(session) }
         let ok = status == noErr && session != nil
+        let verdict: HardwareDecodeVerdict = ok ? .supported : .unsupported
+        verdictCache.set(verdict, for: cacheKey)
         EngineLog.emit(
             "[VTProbe] canHardwareDecode codec=\(codecID.rawValue) "
             + "\(codecpar.pointee.width)x\(codecpar.pointee.height) -> \(ok) (status=\(status))",
             category: .engine
         )
-        return ok ? .supported : .unsupported
+        return verdict
     }
 
     /// True when the avcC / hvcC config record actually carries out-of-band parameter sets, i.e. enough

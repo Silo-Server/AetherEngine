@@ -14,6 +14,16 @@ the public-API contract.
 
 Changes this fork carries on top of upstream.
 
+- **Faster cold-start playback over HTTP.** `VTCapabilityProbe` now checks the Dolby Vision
+  hardware decode profiles concurrently instead of sequentially. `AVIOReader` parses Matroska
+  `SeekHead` entries from the opening bytes and prefetches the trailing `Cues` span in parallel
+  so cue prewarm does not cancel the initial `bytes=0-` stream on large MKV remuxes.
+  `HLSVideoEngine` kicks off its background index pass before the composition-offset probe,
+  `SegmentCache` scales its progressive-delivery segment wait to shorter intervals, and
+  `subtitleForwardPrefetcher` waits until the initial session is ready instead of competing for
+  demuxer lock and bandwidth during startup. `aetherctl play` also accepts `--probesize` and
+  `--max-analyze-duration` to exercise bounded demux probes.
+
 - **A Matroska title on the frame grid no longer flashes a frame at segment starts.** AE#886 moves
   each 23.976 (or 29.97, 59.94, ...) DTS onto its 1/24000 slot, or rescales it when the PTS is off
   the grid, but a held packet's duration was still measured on the 1 ms source time base. Where

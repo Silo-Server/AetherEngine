@@ -458,4 +458,90 @@ struct Issue281ColdStartRoundTripTests {
         #expect(AVIOReader.tailPrefetchWaitBudget(firstDataMs: 50) == 0.25)
         #expect(AVIOReader.tailPrefetchWaitBudget(firstDataMs: 10_000) == 5.0)
     }
+
+    /// Feature-length Matroska remuxes place their Cues hundreds of kilobytes to a couple of
+    /// megabytes before EOF, past the fixed 64 KB suffix prefetch. Parsing the SeekHead out of
+    /// the first bytes of the open lets AVIOReader prefetch that exact trailing span in parallel
+    /// so cue prewarm hits RAM without cancelling the initial `bytes=0-` stream.
+    @Test("Matroska SeekHead triggers trailing Cues prefetch and avoids extra round trips")
+    func openPrefetchesMatroskaTrailingCuesFromSeekHead() async throws {
+        let total = 8 * 1024 * 1024
+        let cuesLength = 512 * 1024
+        let cuesOffset = total - cuesLength
+
+        func idBytes(_ id: UInt64) -> Data {
+            var out: [UInt8] = []
+            var started = false
+            for shift in stride(from: 56, through: 0, by: -8) {
+                let byte = UInt8((id >> UInt64(shift)) & 0xFF)
+                if byte != 0 { started = true }
+                if started { out.append(byte) }
+            }
+            return Data(out)
+        }
+        func vint4(_ value: Int) -> Data {
+            Data([UInt8(0x10 | ((value >> 24) & 0x0F)), UInt8((value >> 16) & 0xFF),
+                  UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)])
+        }
+        func element(_ id: UInt64, _ payload: Data) -> Data {
+            var d = idBytes(id)
+            d.append(vint4(payload.count))
+            d.append(payload)
+            return d
+        }
+        var bePos = Data()
+        let ebml = element(0x1A45_DFA3, Data([0x42, 0x86, 0x81, 0x01]))
+        let segHeader = idBytes(0x1853_8067) + Data([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+        let dataStart = ebml.count + segHeader.count
+        let relCues = Int64(cuesOffset - dataStart)
+        withUnsafeBytes(of: relCues.bigEndian) { bePos.append(contentsOf: $0) }
+        let seekEntry = element(0x4DBB, element(0x53AB, idBytes(0x1C53_BB6B)) + element(0x53AC, bePos))
+        let seekHead = element(0x114D_9B74, seekEntry)
+
+        var file = Data(count: total)
+        let header = ebml + segHeader + seekHead
+        file.replaceSubrange(0..<header.count, with: header)
+        // Marker pattern at Cues start and at cluster-0 offset (293_136) so reads prove exact bytes.
+        let cuesMarker = Data(repeating: 0xAB, count: 4096)
+        file.replaceSubrange(cuesOffset..<(cuesOffset + cuesMarker.count), with: cuesMarker)
+        let clusterOffset = 293_136
+        let clusterMarker = Data(repeating: 0xCD, count: 4096)
+        file.replaceSubrange(clusterOffset..<(clusterOffset + clusterMarker.count), with: clusterMarker)
+
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/remux.mkv", file, contentType: "video/x-matroska")
+
+        let reader = AVIOReader(url: URL(string: "\(origin.baseURL)/remux.mkv")!, detourFetchBudget: 90)
+        reader.tailPrefetchWaitBudgetForTesting = 90
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        _ = read(reader, 64 * 1024)
+
+        let wantRange = "bytes=\(cuesOffset)-\(total - 1)"
+        try await waitFor {
+            origin.requests(to: "/remux.mkv").contains(where: { $0.range == wantRange })
+        }
+        reader.markOpenPhaseFinished()
+        reader.beginIndexPass()
+        let requestsBeforeCues = origin.requests(to: "/remux.mkv").count
+
+        // Reading Cues at cuesOffset (512 KB before EOF, outside the 64 KB suffix) must hit RAM.
+        #expect(reader.seek(offset: Int64(cuesOffset), whence: SEEK_SET) == Int64(cuesOffset))
+        var cuesBuf = [UInt8](repeating: 0, count: 4096)
+        let cuesRead = cuesBuf.withUnsafeMutableBufferPointer { reader.read(into: $0.baseAddress!, size: 4096) }
+        #expect(cuesRead == 4096)
+        #expect(Data(cuesBuf) == cuesMarker)
+
+        // Returning to cluster 0 after cue prewarm must also hit memory without a new connection.
+        #expect(reader.seek(offset: Int64(clusterOffset), whence: SEEK_SET) == Int64(clusterOffset))
+        reader.endIndexPass()
+        var clusterBuf = [UInt8](repeating: 0, count: 4096)
+        let clusterRead = clusterBuf.withUnsafeMutableBufferPointer { reader.read(into: $0.baseAddress!, size: 4096) }
+        #expect(clusterRead == 4096)
+        #expect(Data(clusterBuf) == clusterMarker)
+
+        #expect(origin.requests(to: "/remux.mkv").count == requestsBeforeCues,
+                "Cues read or return to cluster 0 opened a new request: \(origin.requests(to: "/remux.mkv").map(\.range))")
+    }
 }
