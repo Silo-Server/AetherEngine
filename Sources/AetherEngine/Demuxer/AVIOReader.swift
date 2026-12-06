@@ -1659,7 +1659,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                             "[AVIOReader] \(label) data connection refused status=\(pumpRefusal) at offset 0; "
                             + "skipping the size probes, trying one unranged GET",
                             category: .demux)
+                        // Under the lock: the suffix prefetch's completion reads the size there.
+                        winCond.lock()
                         fileSize = -1
+                        winCond.unlock()
                     } else {
                         // The data connection resolved no size (no-length origin, a transient 429,
                         // slow headers, or an origin whose length only comes via HEAD). Fall back to
@@ -1668,8 +1671,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         // and only streams on a genuinely length-less source, restoring main's
                         // resilience to all of those cases (issue #70 review #1/#3/#4).
                         EngineLog.emit("[AVIOReader] Data connection resolved no size, falling back to probe", category: .demux, level: .verbose)
-                        fileSize = resolveInitialFileSize()
+                        // Probed outside the lock, published inside it together with the tail
+                        // check: the suffix prefetch's completion reads the size under `winCond`
+                        // to decide whether its span fits.
+                        let probedSize = resolveInitialFileSize()
                         winCond.lock()
+                        fileSize = probedSize
                         dropTailSpanOffSizeLocked()
                         winCond.unlock()
                         try probeControl?.check()
