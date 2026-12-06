@@ -114,8 +114,11 @@ enum VTCapabilityProbe {
 
     private static let verdictCache = VerdictCache()
 
-    /// The throwaway session is invalidated immediately; results are cached by codec, dimensions,
-    /// and config record so repeat loads skip recreating a VideoToolbox session.
+    /// The throwaway session is invalidated immediately. A `.supported` verdict is cached by codec,
+    /// dimensions and config record so repeat loads skip recreating the session. A refusal is never
+    /// cached: VideoToolbox also refuses for passing reasons (no hardware decoder while the app is in
+    /// the background, or while the panel switches mode), and AE#348's retry once the panel has
+    /// settled has to reach VideoToolbox again rather than read back the refusal it is retrying.
     static func hardwareDecodeVerdict(codecpar: UnsafePointer<AVCodecParameters>) -> HardwareDecodeVerdict {
         let codecID = codecpar.pointee.codec_id
         let vtCodecType: CMVideoCodecType
@@ -197,7 +200,7 @@ enum VTCapabilityProbe {
         if let session { VTDecompressionSessionInvalidate(session) }
         let ok = status == noErr && session != nil
         let verdict: HardwareDecodeVerdict = ok ? .supported : .unsupported
-        verdictCache.set(verdict, for: cacheKey)
+        if ok { verdictCache.set(verdict, for: cacheKey) }
         EngineLog.emit(
             "[VTProbe] canHardwareDecode codec=\(codecID.rawValue) "
             + "\(codecpar.pointee.width)x\(codecpar.pointee.height) -> \(ok) (status=\(status))",
