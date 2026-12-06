@@ -1665,6 +1665,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         // resilience to all of those cases (issue #70 review #1/#3/#4).
                         EngineLog.emit("[AVIOReader] Data connection resolved no size, falling back to probe", category: .demux, level: .verbose)
                         fileSize = resolveInitialFileSize()
+                        winCond.lock()
+                        dropTailSpanOffSizeLocked()
+                        winCond.unlock()
                         try probeControl?.check()
                         guard !isClosed else { throw CancellationError() }
                     }
@@ -3566,7 +3569,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 self.tailPrefetchInFlight = false
             }
             var installed = false
-            if case .span(let start, let data) = outcome, !self.isFullyClosed,
+            // Only the current request's bytes, and only where they end at the size this open
+            // knows: a suffix the trailing-index fetch superseded, or one the origin answered
+            // against another length, would be served at the wrong offsets. Before the data
+            // connection has named a size there is nothing to check against yet, so the span goes
+            // in and `dropTailSpanOffSizeLocked` checks it when the size arrives.
+            if case .span(let start, let data) = outcome, isCurrent, !self.isFullyClosed,
+               self.fileSize <= 0 || start + Int64(data.count) == self.fileSize,
                (self.tailSpan == nil || data.count > (self.tailSpan?.data.count ?? 0)) {
                 self.tailSpan = ResidentSpan(start: start, data: data)
                 installed = true
@@ -3686,6 +3695,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         task.resume()
         EngineLog.emit(
             "[AVIOReader] \(label) mkv trailing prefetch issued bytes=\(start)-\(end) (\(length)B)",
+            category: .demux)
+    }
+
+    /// Drops a tail span that does not end at the size this open has just learned. The suffix
+    /// prefetch can land before the data connection names a size, and an origin that answered the
+    /// two requests against different lengths would otherwise have its tail served at offsets that
+    /// belong to another body. Caller holds `winCond`.
+    private func dropTailSpanOffSizeLocked() {
+        guard let tail = tailSpan, fileSize > 0, tail.end != fileSize else { return }
+        tailSpan = nil
+        EngineLog.emit(
+            "[AVIOReader] \(label) tail span ends at \(tail.end), the source is \(fileSize)B; dropping it",
             category: .demux)
     }
 
@@ -4568,6 +4589,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if generation == connGeneration, !isLive, fileSize <= 0, !rangeIgnoredAtOpen,
            let total = Self.sizeFromResponse(http, requestedOffset: requestedOffset) {
             fileSize = total
+            dropTailSpanOffSizeLocked()
             // #112: share this resolved length so a later side demuxer on the same origin can skip a probe that
             // might be starved under this connection's load and would otherwise collapse it to forward-only.
             SourceContentLengthCache.store(total, for: url)
