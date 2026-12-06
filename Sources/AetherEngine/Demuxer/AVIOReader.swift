@@ -3660,7 +3660,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 self.tailPrefetchInFlight = false
             }
             var installed = false
-            if case .span(let spanStart, let data) = outcome, !self.isFullyClosed,
+            // Only the bytes this open asked for, ending at the size it knows: a span from a
+            // superseded or abandoned fetch, or one the origin placed against another length, would
+            // be served at the wrong offsets.
+            if case .span(let spanStart, let data) = outcome, isCurrent, !self.isFullyClosed,
+               spanStart == start, spanStart + Int64(data.count) == self.fileSize,
                data.count >= (self.tailSpan?.data.count ?? 0) {
                 self.tailSpan = ResidentSpan(start: spanStart, data: data)
                 installed = true
