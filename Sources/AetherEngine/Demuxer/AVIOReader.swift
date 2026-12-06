@@ -3537,6 +3537,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         )
         let task = Self.chunkSession.dataTask(with: request)
         task.delegate = delegate
+        // Its own start, not the shared `tailPrefetchStartedAt`: a trailing-range prefetch that
+        // supersedes this one rewrites that field, and a completion reading the later start would
+        // trap on the unsigned subtraction below.
+        let startedAt = DispatchTime.now()
         winCond.lock()
         tailPrefetchGeneration &+= 1
         let generation = tailPrefetchGeneration
@@ -3544,7 +3548,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         tailPrefetchTask = task
         tailPrefetchRangeStart = nil
         tailPrefetchInFlight = true
-        tailPrefetchStartedAt = DispatchTime.now()
+        tailPrefetchStartedAt = startedAt
         winCond.unlock()
         supersededTask?.cancel()
         // #281 retest: one line per open, and the line the field needs. The advertised way to check
@@ -3555,7 +3559,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             OriginRequestBudget.shared.release(tailTicket)
             guard let self else { return }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
-                                   - self.tailPrefetchStartedAt.uptimeNanoseconds) / 1_000_000
+                                   - startedAt.uptimeNanoseconds) / 1_000_000
             self.winCond.lock()
             let isCurrent = self.tailPrefetchGeneration == generation
             if isCurrent {
