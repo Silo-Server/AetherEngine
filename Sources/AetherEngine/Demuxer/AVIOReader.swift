@@ -1199,6 +1199,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
     /// In-flight speculative tail fetch, cancelled by `close()`.
     private var tailPrefetchTask: URLSessionDataTask?
+    /// The origin slot that fetch holds. The trailing-index fetch that supersedes the suffix one
+    /// takes the slot over instead of asking the budget for another (`startTrailingRangePrefetch`).
+    /// winCond-guarded.
+    private var tailPrefetchLease: OriginRequestBudget.Lease?
 
     /// Whether that fetch is still outstanding, and when it went out. A read landing in its range
     /// waits for it rather than connecting past bytes that are already on the wire, so this is the
@@ -2124,6 +2128,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.lock()
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
+        tailPrefetchLease = nil
         tailPrefetchInFlight = false
         tailPrefetchRangeStart = nil
         tailPrefetchGeneration &+= 1
@@ -2231,6 +2236,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // cold read, which is the starvation this whole area keeps paying for.
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
+        tailPrefetchLease = nil
         tailPrefetchInFlight = false
         tailPrefetchRangeStart = nil
         tailPrefetchGeneration &+= 1
@@ -2297,6 +2303,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         openPhaseActive = false
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
+        tailPrefetchLease = nil
         tailPrefetchInFlight = false
         tailPrefetchRangeStart = nil
         tailPrefetchGeneration &+= 1
@@ -3540,6 +3547,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         )
         let task = Self.chunkSession.dataTask(with: request)
         task.delegate = delegate
+        let tailLease = OriginRequestBudget.Lease(tailTicket)
         // Its own start, not the shared `tailPrefetchStartedAt`: a trailing-range prefetch that
         // supersedes this one rewrites that field, and a completion reading the later start would
         // trap on the unsigned subtraction below.
@@ -3549,6 +3557,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let generation = tailPrefetchGeneration
         let supersededTask = tailPrefetchTask
         tailPrefetchTask = task
+        tailPrefetchLease = tailLease
         tailPrefetchRangeStart = nil
         tailPrefetchInFlight = true
         tailPrefetchStartedAt = startedAt
@@ -3558,8 +3567,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // this fix was "does a bytes=-65536 request show up", which the engine never printed, so a
         // reporter reading the log could only report its absence. Names the outcome, not the intent.
         delegate.onOutcome = { [weak self] outcome in
-            // Fires exactly once, whatever happened, which makes it the one release point.
-            OriginRequestBudget.shared.release(tailTicket)
+            // Fires exactly once, whatever happened, which makes it the one release point, unless
+            // the trailing-index fetch took the slot over first (then this releases nothing).
+            tailLease.release()
             guard let self else { return }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
                                    - startedAt.uptimeNanoseconds) / 1_000_000
@@ -3624,8 +3634,34 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !isLive, !isClosed, length > 0 else { return }
         let url = requestURL()
         if originRequiresSerialRequests { return }
-        guard let ticket = OriginRequestBudget.shared.tryAcquire(
+        // Supersede the suffix fetch BEFORE asking for a slot: on an origin capped at two requests
+        // the data connection and that fetch hold both, so asking first always found the budget
+        // full and fell back to reading the Cues over a reconnect. The generation bump fences the
+        // suffix's completion, and its slot moves to this request rather than going back to the
+        // budget, where another caller could take it in between.
+        winCond.lock()
+        guard !isClosed, !isFullyClosed else {
+            winCond.unlock()
+            return
+        }
+        tailPrefetchGeneration &+= 1
+        let generation = tailPrefetchGeneration
+        let supersededTask = tailPrefetchTask
+        let supersededLease = tailPrefetchLease
+        tailPrefetchTask = nil
+        tailPrefetchLease = nil
+        // `tailPrefetchInFlight` stays as it was across the handoff, so a read already waiting on
+        // the tail keeps waiting for this request instead of reconnecting in the gap.
+        winCond.unlock()
+        supersededTask?.cancel()
+        guard let ticket = supersededLease?.take() ?? OriginRequestBudget.shared.tryAcquire(
             for: url, label: "\(label) mkv trailing prefetch") else {
+            winCond.lock()
+            if tailPrefetchGeneration == generation {
+                tailPrefetchInFlight = false
+                winCond.broadcast()
+            }
+            winCond.unlock()
             return
         }
         let end = start + Int64(length) - 1
@@ -3641,25 +3677,24 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         )
         let task = Self.chunkSession.dataTask(with: request)
         task.delegate = delegate
+        let lease = OriginRequestBudget.Lease(ticket)
         let startedAt = DispatchTime.now()
         winCond.lock()
-        guard !isClosed, !isFullyClosed else {
+        // A close or a forward-only switch in the gap bumped the generation past this request.
+        guard !isClosed, !isFullyClosed, tailPrefetchGeneration == generation else {
             winCond.unlock()
-            OriginRequestBudget.shared.release(ticket)
+            lease.release()
             return
         }
-        tailPrefetchGeneration &+= 1
-        let generation = tailPrefetchGeneration
-        let supersededTask = tailPrefetchTask
         tailPrefetchTask = task
+        tailPrefetchLease = lease
         tailPrefetchRangeStart = start
         tailPrefetchInFlight = true
         tailPrefetchStartedAt = startedAt
         winCond.unlock()
-        supersededTask?.cancel()
 
         delegate.onOutcome = { [weak self] outcome in
-            OriginRequestBudget.shared.release(ticket)
+            lease.release()
             guard let self else { return }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
                                    - startedAt.uptimeNanoseconds) / 1_000_000

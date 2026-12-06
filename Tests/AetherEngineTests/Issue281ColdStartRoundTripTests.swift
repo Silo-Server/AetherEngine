@@ -557,6 +557,31 @@ struct Issue281ColdStartRoundTripTests {
                 "Cues read or return to cluster 0 opened a new request: \(origin.requests(to: "/remux.mkv").map(\.range))")
     }
 
+    /// On an origin capped at two requests, the data connection and the suffix prefetch hold both
+    /// slots when the SeekHead names the Cues. The trailing-index request has to take the suffix's
+    /// slot over; asking the budget for a third one first always found it full, and the Cues were
+    /// then read over a reconnect, the round trip this prefetch exists to remove.
+    @Test("the Matroska trailing prefetch takes the suffix prefetch's slot on an origin capped at two")
+    func trailingPrefetchTakesTheSuffixSlot() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/remux.mkv", Self.remuxWithTrailingCues(), contentType: "video/x-matroska")
+        origin.stallsSuffixRanges = true
+        let url = URL(string: "\(origin.baseURL)/remux.mkv")!
+        OriginRequestBudget.shared.setHostLimit(2, for: url)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
+
+        let reader = AVIOReader(url: url, detourFetchBudget: 90, prefetchesTrailingIndex: true)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        _ = read(reader, 64 * 1024)
+
+        let trailingRange = "bytes=\(Self.remuxCuesOffset)-\(Self.remuxTotal - 1)"
+        try await waitFor {
+            origin.requests(to: "/remux.mkv").contains(where: { $0.range == trailingRange })
+        }
+    }
+
     /// Only the session's playback demuxer reads the trailing index during its open. Any other
     /// reader (a metadata probe, a side demuxer, an audit) would fetch up to 4 MiB beside its open
     /// for nothing, so it leaves the trailing range alone.
