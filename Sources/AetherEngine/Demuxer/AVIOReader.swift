@@ -1273,6 +1273,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// of handing a filesystem to libavformat. Only the demuxer's URL open sets it, because only it
     /// has the disc adapter to reroute to.
     let routesDiscMediaType: Bool
+    /// Whether the open fetches a Matroska trailing index the head's SeekHead declares (up to
+    /// `mkvTrailingPrefetchMaxBytes`). Only the playback demuxer that runs cue prewarm reads that
+    /// index during the open window; for a metadata probe, a side reader or an audit it is up to
+    /// 4 MiB fetched beside the open that nothing reads.
+    let prefetchesTrailingIndex: Bool
 
     /// `LoadOptions.sequentialOrigin` (via `DemuxerOpenProfile.avioSequentialOnly`): the origin
     /// fabricates range answers, so only byte 0 is addressable. `open()` routes straight onto the
@@ -1362,9 +1367,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, streamIdleTimeout: TimeInterval = AVIOReader.streamIdleTimeoutDefault, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, streamIdleTimeout: TimeInterval = AVIOReader.streamIdleTimeoutDefault, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, prefetchesTrailingIndex: Bool = false) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
+        self.prefetchesTrailingIndex = prefetchesTrailingIndex
         self.sourceOpenPolicy = sourceOpenPolicy
         self.persistentRequestSession = persistentRequestSession
         self.probeControl = probeControl
@@ -4363,7 +4369,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             headSpan.append(data.prefix(Self.headSpanMaxBytes - headSpan.count))
         }
         var mkvTrailingToFetch: (start: Int64, length: Int)? = nil
-        if openPhaseActive, !isLive, !mkvTrailingPrefetchChecked, fileSize > 0, winStart == 0, headSpan.count >= 4 {
+        if prefetchesTrailingIndex, openPhaseActive, !isLive, !mkvTrailingPrefetchChecked, fileSize > 0,
+           winStart == 0, headSpan.count >= 4 {
             if !SourcePrewarmPlan.isMatroska(headSpan) {
                 mkvTrailingPrefetchChecked = true
             } else if headSpan.count >= Self.mkvSeekHeadInspectMinBytes
