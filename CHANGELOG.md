@@ -21,9 +21,8 @@ Changes this fork carries on top of upstream.
   prefetches the trailing `Cues` span (up to 4 MiB) in parallel, so cue prewarm does not cancel the
   initial `bytes=0-` stream on large MKV remuxes; metadata probes and side readers do not fetch it.
   `HLSVideoEngine` opens its index-pass bracket before the composition-offset probe, so the head
-  the open kept stays resident until cue prewarm finishes. `SegmentCache` checks a progressive
-  segment for new bytes every 4 ms instead of every 20 ms, and the subtitle forward prefetcher waits
-  up to 8 s for the initial session to be ready instead of competing with it for bandwidth.
+  the open kept stays resident until cue prewarm finishes. The subtitle forward prefetcher waits up
+  to 8 s for the initial session to be ready instead of competing with it for bandwidth.
   `aetherctl play` also accepts `--probesize` and `--max-analyze-duration` to exercise bounded
   demux probes.
 

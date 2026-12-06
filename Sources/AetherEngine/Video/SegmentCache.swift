@@ -1299,7 +1299,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
     /// The next bytes past `offset`, waiting for the producer to write them. `.finished` once the
     /// sealed segment is read to its end; `.abandoned` when the producer gave it up, or wrote nothing
     /// for `idleTimeout` (a wedged producer must not hold a connection forever).
-    func next(maxBytes: Int = 256 * 1024, pollInterval: TimeInterval = 0.004,
+    func next(maxBytes: Int = 256 * 1024, pollInterval: TimeInterval = 0.02,
               idleTimeout: TimeInterval = 60) -> Next {
         let deadline = Date().addingTimeInterval(idleTimeout)
         while true {
