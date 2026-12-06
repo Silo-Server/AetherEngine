@@ -3653,8 +3653,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // `tailPrefetchInFlight` stays as it was across the handoff, so a read already waiting on
         // the tail keeps waiting for this request instead of reconnecting in the gap.
         winCond.unlock()
+        // Take the slot before cancelling: a cancel can fire the superseded delegate's
+        // `onOutcome`, whose `release()` would otherwise hand the slot back to the budget first.
+        let handedOver = supersededLease?.take()
         supersededTask?.cancel()
-        guard let ticket = supersededLease?.take() ?? OriginRequestBudget.shared.tryAcquire(
+        guard let ticket = handedOver ?? OriginRequestBudget.shared.tryAcquire(
             for: url, label: "\(label) mkv trailing prefetch") else {
             winCond.lock()
             if tailPrefetchGeneration == generation {
