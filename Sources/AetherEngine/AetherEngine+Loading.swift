@@ -2677,7 +2677,6 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: custom reader reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
-                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -2708,7 +2707,6 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
-                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -2937,7 +2935,6 @@ extension AetherEngine {
                 category: .engine
             )
             activeAudioTrackIndex = previousAudioIndex
-            publishNoDynamicRange()
             publishError(.audioTrackSwitchFailed, "Audio track switch failed: \(error.localizedDescription)", underlying: error)
             return error
         }
@@ -3046,7 +3043,6 @@ extension AetherEngine {
                         category: .engine
                     )
                     self.stopInternal()
-                    self.publishNoDynamicRange()
                     self.publishError(.liveReloadNeverReady, "Live reload failed: player never became ready")
                     return
                 }

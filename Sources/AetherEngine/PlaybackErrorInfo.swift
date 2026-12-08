@@ -172,6 +172,8 @@ extension AetherEngine {
         } == true
         let info = Self.reclassifiedForFabricatedRanges(info, caught: caught)
         errorInfo = info
+        // Nothing plays after a failure, whatever route is still mounted.
+        publishNoDynamicRange()
         state = .error(info.message)
     }
 
@@ -211,9 +213,6 @@ extension AetherEngine {
     /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
     @MainActor
     func publishLoadFailure(_ error: Error, isLiveStart: Bool = false, transportFailureCode: Int? = nil) {
-        // Nothing plays after a failed load, including a session-preserving reload that kept the range and
-        // a backend that failed after mounting (the startup gate giving up), whose route stays until stop.
-        publishNoDynamicRange()
         if let ingest = error as? HLSIngestError {
             switch ingest {
             case .playlistUnreachable(let status) where status > 0:

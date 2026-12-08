@@ -28,11 +28,11 @@ Changes this fork carries on top of upstream.
   base layer when a startup or display fallback leaves the primary master or an AirPlay receiver
   that refused the HDR master is handed the media playlist, reads the AV1 10.1 RPU either AV1
   decoder attaches on the software route, follows a `dolbyVisionHandling` correction on a rebuild,
-  turns `.confirmed(.sdr)` when a tvOS display refuses the HDR master (unless the host asserts the
-  panel presents HDR), reads SDR on an iOS or Mac display not eligible for HDR, and resets on stop,
-  on load, and when a load or rebuild fails. A custom disc's title switch now reads the new title's
-  video format, so `sourceVideoFormat`, `sourceDVProfile` and the state describe the title playing
-  rather than the one before it.
+  turns `.confirmed(.sdr)` when a tvOS display refuses the HDR master (unless the panel has proven
+  HDR or the host asserts it does), reads SDR on an iOS or Mac display not eligible for HDR, and
+  resets on stop, on load, and when a load or rebuild fails. A custom disc's title switch now reads
+  the new title's video format, so `sourceVideoFormat`, `sourceDVProfile` and the state describe the
+  title playing rather than the one before it.
 
 - **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
   that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips
