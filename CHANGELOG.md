@@ -25,9 +25,12 @@ Changes this fork carries on top of upstream.
   Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision and reads `.hdr10` on one
   without it, which AVPlayer tone-maps it to), takes the HDR10+ and macOS Dolby Vision upgrades,
   drops a cross-compatible Dolby Vision (8.1, 8.4, a converted 7, AV1 10.1 / 10.4) to its base layer
-  when a startup or display fallback leaves the primary master, reads the AV1 10.1 RPU either AV1
-  decoder attaches on the software route, follows a `dolbyVisionHandling` correction on a rebuild,
-  turns `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load.
+  when a startup or display fallback leaves the primary master or an AirPlay receiver that refused
+  the HDR master is handed the media playlist, reads the AV1 10.1 RPU either AV1 decoder attaches
+  on the software route, follows a `dolbyVisionHandling` correction on a rebuild, turns
+  `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load. A
+  custom disc's title switch now reads the new title's video format, so `sourceVideoFormat`,
+  `sourceDVProfile` and the state describe the title playing rather than the one before it.
 
 - **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
   that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips
