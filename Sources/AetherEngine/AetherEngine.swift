@@ -4914,7 +4914,7 @@ public final class AetherEngine: ObservableObject {
         subtitleCueDiagnosticBudget = .init()
         // Reset format/dimension state so paths that skip the probe (nativeRemoteHLS) or find no video
         // don't keep publishing the predecessor's values (e.g. Live TV after an HDR10 film kept reporting .hdr10).
-        resetDynamicRangeState()
+        resetDynamicRangeState(publishing: !sessionPreservingReloadInFlight)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
@@ -6402,9 +6402,6 @@ public final class AetherEngine: ObservableObject {
                 _ = try await load(source: .url(hlsURL), startPosition: startPosition, options: rerouted)
                 return nil
             }
-            // A backend that failed after mounting (the startup gate giving up) keeps its route until the host
-            // stops, but nothing plays.
-            publishNoDynamicRange()
             publishLoadFailure(error)
             throw error
         }
@@ -7535,7 +7532,7 @@ public final class AetherEngine: ObservableObject {
         // switch really does change them, and the reload path recaptures them from the reopened demuxer.
         containerChapterSource = nil
         mediaChapters = []
-        resetDynamicRangeState()
+        resetDynamicRangeState(publishing: true)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
