@@ -675,8 +675,12 @@ public final class AetherEngine: ObservableObject {
 
     /// Set by a URL source's session-preserving reload right before its own `load()`, whose prologue
     /// takes it before any suspension and keeps the published `dynamicRangeState` until the route
-    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state.
+    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state; an
+    /// engine reroute of the same startup carries it on (`continueStartupAcrossReroute`).
     var nextLoadKeepsDynamicRange = false
+
+    /// What the running load's prologue took from `nextLoadKeepsDynamicRange`.
+    var loadKeepsDynamicRange = false
 
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
@@ -2612,12 +2616,15 @@ public final class AetherEngine: ObservableObject {
     /// `startupContinuesAcrossReroute`).
     func continueStartupAcrossReroute() {
         startupContinuesAcrossReroute = true
+        // The reroute is the same startup on another route: it keeps what this load kept.
+        nextLoadKeepsDynamicRange = loadKeepsDynamicRange
     }
 
     /// Withdraw a continuation that no `load()` consumed, because the reroute was refused before it
     /// reached one. Left set, it would fold the host's NEXT load into a startup that already ended.
     func abandonStartupContinuation() {
         startupContinuesAcrossReroute = false
+        nextLoadKeepsDynamicRange = false
     }
 
     /// Record a checkpoint against a startup generation. `generation` defaults to the running one,
@@ -4919,9 +4926,9 @@ public final class AetherEngine: ObservableObject {
         subtitleCueDiagnosticBudget = .init()
         // Reset format/dimension state so paths that skip the probe (nativeRemoteHLS) or find no video
         // don't keep publishing the predecessor's values (e.g. Live TV after an HDR10 film kept reporting .hdr10).
-        let keepsDynamicRange = nextLoadKeepsDynamicRange
+        loadKeepsDynamicRange = nextLoadKeepsDynamicRange
         nextLoadKeepsDynamicRange = false
-        resetDynamicRangeState(publishing: !keepsDynamicRange)
+        resetDynamicRangeState(publishing: !loadKeepsDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
