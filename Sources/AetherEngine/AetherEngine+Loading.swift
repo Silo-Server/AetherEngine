@@ -1395,6 +1395,8 @@ extension AetherEngine {
         routeVideoFormat = Self.loopbackRouteVideoFormat(
             clampedFormat: sessionClampedVideoFormat,
             servedRange: session.servedVideoRange,
+            dolbyVisionNeedsMasterBrand: session.servedDolbyVisionNeedsMasterBrand,
+            masterBrandServed: session.servingMasterPlaylist,
             sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
         extractorYieldState.activate(session: session)
 
@@ -2829,6 +2831,15 @@ extension AetherEngine {
                         + "hlg=\(displayCapsNow.supportsHLG) dv=\(displayCapsNow.supportsDolbyVision))",
                         category: .session)
                 }
+                // The route below is resolved from the options as they are now; a custom source's
+                // `dolbyVisionHandling` correction lands here without a probe, so the clamp the route
+                // format composes with is taken again from the same inputs.
+                sessionClampedVideoFormat = Self.rebuildClampedVideoFormat(
+                    sourceFormat: sourceVideoFormat,
+                    baseTransfer: sessionVideoBaseTransfer,
+                    dolbyVisionHandling: loadedOptions.dolbyVisionHandling,
+                    baseLayerPresentable: sourceDolbyVisionBaseLayerPresentable,
+                    capabilities: reloadDisplayCaps)
                 try await loadNative(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,

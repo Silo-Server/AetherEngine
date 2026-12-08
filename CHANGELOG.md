@@ -22,8 +22,12 @@ Changes this fork carries on top of upstream.
   `VideoDynamicRangeState` reads `.confirmed(format)` for what the display presents and
   `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the
   served route (8.2 is `.sdr`, `.baseLayerOnly` Profile 7 / 8.1 / 8.4 is the base layer, a genuine
-  Profile 5 stays `.dolbyVision`), takes the HDR10+ and macOS Dolby Vision upgrades, turns
-  `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load.
+  Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision and reads `.hdr10` on one
+  without it, which AVPlayer tone-maps it to), takes the HDR10+ and macOS Dolby Vision upgrades,
+  drops a cross-compatible Dolby Vision (8.1, 8.4, a converted 7, AV1 10.1 / 10.4) to its base layer
+  when a startup or display fallback leaves the primary master, reads the AV1 10.1 RPU either AV1
+  decoder attaches on the software route, follows a `dolbyVisionHandling` correction on a rebuild,
+  turns `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load.
 
 - **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
   that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips

@@ -650,8 +650,10 @@ public final class AetherEngine: ObservableObject {
 
     /// The dynamic range the mounted video route puts on the display, and whether the display confirmed
     /// it. Derived from the route rather than the source: a Dolby Vision Profile 8.2 the route strips
-    /// reads `.confirmed(.sdr)`, a `.baseLayerOnly` Profile 7 / 8.1 / 8.4 reads its base layer, and a
-    /// genuine Profile 5 stays `.dolbyVision`. On tvOS an HDR master sent to a panel that has not proven
+    /// reads `.confirmed(.sdr)`, a `.baseLayerOnly` Profile 7 / 8.1 / 8.4 reads its base layer, a
+    /// genuine Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision (`.hdr10` on one
+    /// without it), and a cross-compatible Dolby Vision reads its base layer once a startup or display
+    /// fallback leaves the primary master. On tvOS an HDR master sent to a panel that has not proven
     /// HDR reads `.unconfirmedSent`, turns `.confirmed` once the panel answers, and `.confirmed(.sdr)` if
     /// the display refuses the master. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
     @Published public internal(set) var dynamicRangeState: VideoDynamicRangeState = .confirmed(.sdr)
@@ -666,6 +668,10 @@ public final class AetherEngine: ObservableObject {
     /// This load's format clamp (`effectiveVideoFormat` against the session's display table), kept for
     /// the rebuilds that remount the loopback route without probing again.
     var sessionClampedVideoFormat: VideoFormat = .sdr
+
+    /// The probed video stream's transfer, the clamp's other input, so a rebuild can compute the clamp
+    /// again against the options it routes on (`rebuildClampedVideoFormat`).
+    var sessionVideoBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
 
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
@@ -3331,8 +3337,9 @@ public final class AetherEngine: ObservableObject {
         }
         session.markServingMediaAfterFallback()
         // A display refusal is the panel's answer: no HDR reaches it from here on, whatever `videoRoute`
-        // still says. `masterRefusedByDisplay` is set above; the media route is now the mounted one.
-        recomputeDynamicRangeState()
+        // still says. `masterRefusedByDisplay` is set above; the media route is now the mounted one, and
+        // without the master's brand a cross-compatible Dolby Vision presents its base layer.
+        noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         // #227: while AirPlaying, the item under the rejection is the LAN-IP URL; `mediaPlaylistURL` is the
         // 127.0.0.1 loopback the receiver cannot reach, so the fallback has to be rewritten too or the
@@ -3562,6 +3569,7 @@ public final class AetherEngine: ObservableObject {
                         timeoutSeconds: Self.startupGateReloadSeconds)
                     try checkLoadCurrent(gen)
                     if reducedOutcome == .ready {
+                        noteSessionLeftPrimaryMaster(session)
                         EngineLog.emit(
                             "[AetherEngine] #35 readiness gate: reduced master started; HDR10 base and "
                             + "subtitles preserved (DV upgrade dropped this session)",
@@ -3574,7 +3582,7 @@ public final class AetherEngine: ObservableObject {
                 }
                 masterFallbackUsed = true
                 session.markServingMediaAfterFallback()
-                recomputeDynamicRangeState()
+                noteSessionLeftPrimaryMaster(session)
                 nativeSubtitleRenditionsServed = false
                 EngineLog.emit(
                     "[AetherEngine] #35 readiness gate: master never produced tracks after "
@@ -4988,6 +4996,7 @@ public final class AetherEngine: ObservableObject {
         var detectedDVProfileNum: Int? = nil
         var detectedDVBLCompatIDNum: Int? = nil
         var detectedRate: Double? = nil
+        var detectedBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
         var detectedVideoBitrate: Int64 = 0
         var detectedVideoStreamFormat: VideoStreamFormat? = nil
         var detectedDVProfile: Bool = false
@@ -5149,6 +5158,7 @@ public final class AetherEngine: ObservableObject {
                               + "layer to present (IPT-PQ-c2, VUI unspecified); keeping the Dolby Vision route",
                         category: .engine)
                 }
+                detectedBaseTransfer = stream.pointee.codecpar.pointee.color_trc
                 effectiveFormat = Self.effectiveVideoFormat(
                     detected: detectedFormat, stream: stream,
                     capabilities: presentsDolbyVisionBaseLayer
@@ -5330,6 +5340,7 @@ public final class AetherEngine: ObservableObject {
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         sourceVideoFormat = detectedFormat
         sessionClampedVideoFormat = effectiveFormat
+        sessionVideoBaseTransfer = detectedBaseTransfer
         sourceDVProfile = detectedDVProfileNum
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
         sourceVideoFrameRate = detectedRate
