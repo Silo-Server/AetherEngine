@@ -673,6 +673,11 @@ public final class AetherEngine: ObservableObject {
     /// again against the options it routes on (`rebuildClampedVideoFormat`).
     var sessionVideoBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
 
+    /// Set by a URL source's session-preserving reload right before its own `load()`, whose prologue
+    /// takes it before any suspension and keeps the published `dynamicRangeState` until the route
+    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state.
+    var nextLoadKeepsDynamicRange = false
+
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
     /// Use for media-attribute labels (Stats for Nerds); use `videoFormat` for panel-rendering UI.
@@ -4914,7 +4919,9 @@ public final class AetherEngine: ObservableObject {
         subtitleCueDiagnosticBudget = .init()
         // Reset format/dimension state so paths that skip the probe (nativeRemoteHLS) or find no video
         // don't keep publishing the predecessor's values (e.g. Live TV after an HDR10 film kept reporting .hdr10).
-        resetDynamicRangeState(publishing: !sessionPreservingReloadInFlight)
+        let keepsDynamicRange = nextLoadKeepsDynamicRange
+        nextLoadKeepsDynamicRange = false
+        resetDynamicRangeState(publishing: !keepsDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
@@ -6602,6 +6609,7 @@ public final class AetherEngine: ObservableObject {
         // early and reconciled on its behalf, mid-teardown.
         defer {
             sessionPreservingReloadInFlight = wasPreservingSession
+            nextLoadKeepsDynamicRange = false
             if AetherEngine.rebuildOwnsHeldExternalPlaybackEdge(wasAlreadyRebuilding: wasPreservingSession) {
                 reconcileExternalPlaybackAfterReload()
             }
@@ -6614,6 +6622,7 @@ public final class AetherEngine: ObservableObject {
         var options = loadedOptions
         options.isLiveRejoin = options.isLive
         options.subtitleSessionCarryover = carryover
+        nextLoadKeepsDynamicRange = true
         try await load(url: url, startPosition: resume, options: options,
                        audioSourceStreamIndex: audioToRestore.map { Int32($0) }, discTitleID: titleID)
         // AE#711 follow-up: `load` autostarts from the flag it was handed; a play/pause that arrived
