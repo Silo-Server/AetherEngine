@@ -16,21 +16,23 @@ Changes this fork carries on top of upstream.
 
 - **New `dynamicRangeState` publishes the dynamic range the mounted route puts on the display.**
   A host matching subtitle brightness to the picture had to re-derive the engine's route from
-  `videoFormat`, which on tvOS stays `.sdr` while an unproven Match Dynamic Range panel plays an
-  HDR master, and which is the format clamp rather than the route: a Dolby Vision Profile 8.2 read
+  `videoFormat`, which on tvOS stays `.sdr` while an unproven Match Dynamic Range panel plays an HDR
+  master, and which is the format clamp rather than the route: a Dolby Vision Profile 8.2 read
   `.dolbyVision` or `.hdr10` while the route stripped it to its SDR base. The new
   `VideoDynamicRangeState` reads `.confirmed(format)` for what the display presents and
   `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the
   served route (8.2 is `.sdr`, `.baseLayerOnly` Profile 7 / 8.1 / 8.4 is the base layer, a genuine
-  Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision and reads `.hdr10` on one
-  without it, which AVPlayer tone-maps it to), takes the HDR10+ and macOS Dolby Vision upgrades,
-  drops a cross-compatible Dolby Vision (8.1, 8.4, a converted 7, AV1 10.1 / 10.4) to its base layer
-  when a startup or display fallback leaves the primary master or an AirPlay receiver that refused
-  the HDR master is handed the media playlist, reads the AV1 10.1 RPU either AV1 decoder attaches
-  on the software route, follows a `dolbyVisionHandling` correction on a rebuild, turns
-  `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load. A
-  custom disc's title switch now reads the new title's video format, so `sourceVideoFormat`,
-  `sourceDVProfile` and the state describe the title playing rather than the one before it.
+  Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision and reads `.hdr10`, which
+  AVPlayer tone-maps it to, on an HDR10 display without it), takes the HDR10+ and macOS Dolby Vision
+  upgrades, drops a cross-compatible Dolby Vision (8.1, 8.4, a converted 7, AV1 10.1 / 10.4) to its
+  base layer when a startup or display fallback leaves the primary master or an AirPlay receiver
+  that refused the HDR master is handed the media playlist, reads the AV1 10.1 RPU either AV1
+  decoder attaches on the software route, follows a `dolbyVisionHandling` correction on a rebuild,
+  turns `.confirmed(.sdr)` when a tvOS display refuses the HDR master (unless the host asserts the
+  panel presents HDR), reads SDR on an iOS or Mac display not eligible for HDR, and resets on stop,
+  on load, and when a load or rebuild fails. A custom disc's title switch now reads the new title's
+  video format, so `sourceVideoFormat`, `sourceDVProfile` and the state describe the title playing
+  rather than the one before it.
 
 - **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
   that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips
