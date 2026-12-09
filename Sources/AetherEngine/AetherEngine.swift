@@ -644,7 +644,43 @@ public final class AetherEngine: ObservableObject {
     /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired. Updated synchronously
     /// on `selectAudioTrack` reload so the picker reflects the actual muxed track.
     @Published public internal(set) var activeAudioTrackIndex: Int?
-    @Published public internal(set) var videoFormat: VideoFormat = .sdr
+    @Published public internal(set) var videoFormat: VideoFormat = .sdr {
+        didSet { recomputeDynamicRangeState() }
+    }
+
+    /// The dynamic range the mounted video route puts on the display, and whether the display confirmed
+    /// it. Derived from the route rather than the source: a Dolby Vision Profile 8.2 the route strips
+    /// reads `.confirmed(.sdr)`, a `.baseLayerOnly` Profile 7 / 8.1 / 8.4 reads its base layer, a
+    /// genuine Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision (`.hdr10` on an
+    /// HDR10 display without it), and a cross-compatible Dolby Vision reads its base layer once a startup
+    /// or display fallback leaves the primary master. On tvOS an HDR master sent to a panel that has not proven
+    /// HDR reads `.unconfirmedSent`, turns `.confirmed` once the panel answers, and `.confirmed(.sdr)` if
+    /// the display refuses the master before the panel proves HDR. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
+    @Published public internal(set) var dynamicRangeState: VideoDynamicRangeState = .confirmed(.sdr)
+
+    /// What the mounted loopback or software route emits, before any panel answer: the input
+    /// `dynamicRangeState` composes with `videoFormat`. Carries the late HDR10+ and macOS Dolby Vision
+    /// label upgrades. Reset on load and stop, kept across a session-preserving rebuild.
+    var routeVideoFormat: VideoFormat = .sdr {
+        didSet { if routeVideoFormat != oldValue { recomputeDynamicRangeState() } }
+    }
+
+    /// This load's format clamp (`effectiveVideoFormat` against the session's display table), kept for
+    /// the rebuilds that remount the loopback route without probing again.
+    var sessionClampedVideoFormat: VideoFormat = .sdr
+
+    /// The probed video stream's transfer, the clamp's other input, so a rebuild can compute the clamp
+    /// again against the options it routes on (`rebuildClampedVideoFormat`).
+    var sessionVideoBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
+
+    /// Set by a URL source's session-preserving reload right before its own `load()`, whose prologue
+    /// takes it before any suspension and keeps the published `dynamicRangeState` until the route
+    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state; an
+    /// engine reroute of the same startup carries it on (`continueStartupAcrossReroute`).
+    var nextLoadKeepsDynamicRange = false
+
+    /// What the running load's prologue took from `nextLoadKeepsDynamicRange`.
+    var loadKeepsDynamicRange = false
 
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
@@ -907,6 +943,7 @@ public final class AetherEngine: ObservableObject {
                                      nativeRemoteHLS: loadedOptions.nativeRemoteHLS)
         guard videoRoute != next else { return }
         videoRoute = next
+        recomputeDynamicRangeState()
         if next != .none {
             EngineLog.emit("[AetherEngine] #321: effective video route = \(next.rawValue)", category: .engine)
         }
@@ -2579,12 +2616,15 @@ public final class AetherEngine: ObservableObject {
     /// `startupContinuesAcrossReroute`).
     func continueStartupAcrossReroute() {
         startupContinuesAcrossReroute = true
+        // The reroute is the same startup on another route: it keeps what this load kept.
+        nextLoadKeepsDynamicRange = loadKeepsDynamicRange
     }
 
     /// Withdraw a continuation that no `load()` consumed, because the reroute was refused before it
     /// reached one. Left set, it would fold the host's NEXT load into a startup that already ended.
     func abandonStartupContinuation() {
         startupContinuesAcrossReroute = false
+        nextLoadKeepsDynamicRange = false
     }
 
     /// Record a checkpoint against a startup generation. `generation` defaults to the running one,
@@ -3308,6 +3348,10 @@ public final class AetherEngine: ObservableObject {
             }
         }
         session.markServingMediaAfterFallback()
+        // A display refusal is the panel's answer: no HDR reaches it from here on, whatever `videoRoute`
+        // still says. `masterRefusedByDisplay` is set above; the media route is now the mounted one, and
+        // without the master's brand a cross-compatible Dolby Vision presents its base layer.
+        noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         // #227: while AirPlaying, the item under the rejection is the LAN-IP URL; `mediaPlaylistURL` is the
         // 127.0.0.1 loopback the receiver cannot reach, so the fallback has to be rewritten too or the
@@ -3537,6 +3581,7 @@ public final class AetherEngine: ObservableObject {
                         timeoutSeconds: Self.startupGateReloadSeconds)
                     try checkLoadCurrent(gen)
                     if reducedOutcome == .ready {
+                        noteSessionLeftPrimaryMaster(session)
                         EngineLog.emit(
                             "[AetherEngine] #35 readiness gate: reduced master started; HDR10 base and "
                             + "subtitles preserved (DV upgrade dropped this session)",
@@ -3549,6 +3594,7 @@ public final class AetherEngine: ObservableObject {
                 }
                 masterFallbackUsed = true
                 session.markServingMediaAfterFallback()
+                noteSessionLeftPrimaryMaster(session)
                 nativeSubtitleRenditionsServed = false
                 EngineLog.emit(
                     "[AetherEngine] #35 readiness gate: master never produced tracks after "
@@ -4654,6 +4700,7 @@ public final class AetherEngine: ObservableObject {
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
                      keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
         pendingInPlaceItemHandover = false
+        publishNoDynamicRange()
         state = .idle
         startupProgress = nil
         clock.currentTime = 0
@@ -4879,6 +4926,9 @@ public final class AetherEngine: ObservableObject {
         subtitleCueDiagnosticBudget = .init()
         // Reset format/dimension state so paths that skip the probe (nativeRemoteHLS) or find no video
         // don't keep publishing the predecessor's values (e.g. Live TV after an HDR10 film kept reporting .hdr10).
+        loadKeepsDynamicRange = nextLoadKeepsDynamicRange
+        nextLoadKeepsDynamicRange = false
+        resetDynamicRangeState(publishing: !loadKeepsDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
@@ -4961,6 +5011,7 @@ public final class AetherEngine: ObservableObject {
         var detectedDVProfileNum: Int? = nil
         var detectedDVBLCompatIDNum: Int? = nil
         var detectedRate: Double? = nil
+        var detectedBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
         var detectedVideoBitrate: Int64 = 0
         var detectedVideoStreamFormat: VideoStreamFormat? = nil
         var detectedDVProfile: Bool = false
@@ -5122,6 +5173,7 @@ public final class AetherEngine: ObservableObject {
                               + "layer to present (IPT-PQ-c2, VUI unspecified); keeping the Dolby Vision route",
                         category: .engine)
                 }
+                detectedBaseTransfer = stream.pointee.codecpar.pointee.color_trc
                 effectiveFormat = Self.effectiveVideoFormat(
                     detected: detectedFormat, stream: stream,
                     capabilities: presentsDolbyVisionBaseLayer
@@ -5302,6 +5354,8 @@ public final class AetherEngine: ObservableObject {
         sourceDVBLCompatID = detectedDVBLCompatIDNum
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         sourceVideoFormat = detectedFormat
+        sessionClampedVideoFormat = effectiveFormat
+        sessionVideoBaseTransfer = detectedBaseTransfer
         sourceDVProfile = detectedDVProfileNum
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
         sourceVideoFrameRate = detectedRate
@@ -6562,6 +6616,7 @@ public final class AetherEngine: ObservableObject {
         // early and reconciled on its behalf, mid-teardown.
         defer {
             sessionPreservingReloadInFlight = wasPreservingSession
+            nextLoadKeepsDynamicRange = false
             if AetherEngine.rebuildOwnsHeldExternalPlaybackEdge(wasAlreadyRebuilding: wasPreservingSession) {
                 reconcileExternalPlaybackAfterReload()
             }
@@ -6574,6 +6629,7 @@ public final class AetherEngine: ObservableObject {
         var options = loadedOptions
         options.isLiveRejoin = options.isLive
         options.subtitleSessionCarryover = carryover
+        nextLoadKeepsDynamicRange = true
         try await load(url: url, startPosition: resume, options: options,
                        audioSourceStreamIndex: audioToRestore.map { Int32($0) }, discTitleID: titleID)
         // AE#711 follow-up: `load` autostarts from the flag it was handed; a play/pause that arrived
@@ -7492,6 +7548,7 @@ public final class AetherEngine: ObservableObject {
         // switch really does change them, and the reload path recaptures them from the reopened demuxer.
         containerChapterSource = nil
         mediaChapters = []
+        resetDynamicRangeState(publishing: true)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
@@ -7819,6 +7876,9 @@ public final class AetherEngine: ObservableObject {
                ? ", and this receiver is remembered as refusing HDR masters" : "") + ")",
             category: .session)
         session.markServingMediaAfterFallback()
+        // The receiver now mounts media.m3u8, which drops a cross-compatible Dolby Vision's brand, as the
+        // `refusedBefore` mount in `airPlayAdjustedPlayback` does for the next load.
+        noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         airPlayServedMasterToReceiver = false
         // A live session rejoins its playlist at the player's join point (`LiveReloadPolicy`): a seek to the
@@ -7948,6 +8008,10 @@ public final class AetherEngine: ObservableObject {
         let position: Double? = loadedOptions.isLive ? nil : currentTime
         let served = airPlayAdjustedPlayback(url: loopback, session: session)
         nativeSubtitleRenditionsServed = served.subtitleRenditionsServed
+        // The swapped item can mount the other playlist (media for a receiver that refused the HDR master,
+        // the primary master again when AirPlay ends), and only the primary master carries the DV brand.
+        routeVideoFormat = mountedLoopbackRouteVideoFormat(
+            session: session, primaryMasterMounted: served.primaryMasterMounted)
         let reason = loadedOptions.sequentialOrigin && !loadedOptions.isLive
             ? "the source cannot be reopened past byte 0"
             : "a forward-only custom source cannot be rebuilt, #526"
@@ -8007,11 +8071,14 @@ public final class AetherEngine: ObservableObject {
     /// rewrite (#86, #227). Identity outside iOS and whenever external playback is off; when the LAN IP scan
     /// comes up empty the loopback URL stays as resolved (the receiver then simply cannot reach it, unchanged
     /// from #86). `subtitleRenditionsServed` is what the served playlist actually carries, which is what
-    /// `nativeSubtitleRenditionsServed` promises hosts.
-    func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine) -> (url: URL, subtitleRenditionsServed: Bool) {
+    /// `nativeSubtitleRenditionsServed` promises hosts. `primaryMasterMounted` says whether the playlist the
+    /// player mounts is the primary master, which `routeVideoFormat` needs: a receiver handed `media.m3u8`
+    /// after refusing an HDR master gets no SUPPLEMENTAL-CODECS brand while the session still serves it.
+    func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine)
+        -> (url: URL, subtitleRenditionsServed: Bool, primaryMasterMounted: Bool) {
         airPlayServedMasterToReceiver = false
         #if os(iOS)
-        guard airPlayActive else { return (url, session.servingMasterPlaylist) }
+        guard airPlayActive else { return (url, session.servingMasterPlaylist, session.servingMasterPlaylist) }
         let receiverUID = Self.currentAirPlayReceiverUID()
         let refusedBefore = receiverUID.map { airPlayReceiversRefusingHDRMaster.contains($0) } ?? false
         let playlist = AirPlayPlaylistDecision.playlistForReceiver(
@@ -8021,15 +8088,15 @@ public final class AetherEngine: ObservableObject {
         let carriesRenditions = AirPlayPlaylistDecision.carriesSubtitleRenditions(playlist)
         guard let lanURL = airPlayPlaybackURL(base: url, playlist: playlist) else {
             EngineLog.emit("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)
-            return (url, session.servingMasterPlaylist)
+            return (url, session.servingMasterPlaylist, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
         EngineLog.emit("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
                        + "sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) "
                        + "subtitle renditions \(carriesRenditions ? "carried" : "dropped"))", category: .engine)
-        return (lanURL, carriesRenditions)
+        return (lanURL, carriesRenditions, AirPlayPlaylistDecision.mountsPrimaryMaster(playlist))
         #else
-        return (url, session.servingMasterPlaylist)
+        return (url, session.servingMasterPlaylist, session.servingMasterPlaylist)
         #endif
     }
 
