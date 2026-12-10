@@ -110,6 +110,13 @@ public struct LiveTelemetry: Equatable, Sendable {
     /// bytes at once, while time it shared with a body counted earlier is already in the earlier
     /// reading.
     public let relayMediaReceivingMs: Int64?
+    /// Silo fork: bytes (after each body's first chunk) of successfully completed media bodies
+    /// >= 256 KiB received by the relay, as a running total for conservative post-stall headroom.
+    public let relayMediaSegmentBytes: Int64?
+    /// Silo fork: union receiving milliseconds of completed media bodies in `relayMediaSegmentBytes`.
+    public let relayMediaSegmentReceivingMs: Int64?
+    /// Silo fork: count of successfully completed media bodies in `relayMediaSegmentBytes`.
+    public let relayMediaSegmentCount: Int64?
     public let audioBridgeLiveBytes: Int
     public let rssMb: Int
 
@@ -138,6 +145,9 @@ public struct LiveTelemetry: Equatable, Sendable {
         demuxerBytesFetched: Int64,
         relayMediaReceivedBytes: Int64? = nil,
         relayMediaReceivingMs: Int64? = nil,
+        relayMediaSegmentBytes: Int64? = nil,
+        relayMediaSegmentReceivingMs: Int64? = nil,
+        relayMediaSegmentCount: Int64? = nil,
         audioBridgeLiveBytes: Int,
         rssMb: Int
     ) {
@@ -165,6 +175,9 @@ public struct LiveTelemetry: Equatable, Sendable {
         self.demuxerBytesFetched = demuxerBytesFetched
         self.relayMediaReceivedBytes = relayMediaReceivedBytes
         self.relayMediaReceivingMs = relayMediaReceivingMs
+        self.relayMediaSegmentBytes = relayMediaSegmentBytes
+        self.relayMediaSegmentReceivingMs = relayMediaSegmentReceivingMs
+        self.relayMediaSegmentCount = relayMediaSegmentCount
         self.audioBridgeLiveBytes = audioBridgeLiveBytes
         self.rssMb = rssMb
     }

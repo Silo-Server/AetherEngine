@@ -116,4 +116,40 @@ struct RelayTransferMeterTests {
         let url = try #require(URL(string: url))
         #expect(RelayTransferMeter.timesBody(url: url, status: status, contentType: contentType) == timed)
     }
+
+    @Test("Completed media bodies >= 256 KiB count toward segment headroom with overlap counted once")
+    func completedSegmentsTrackHeadroomTotals() {
+        let clock = ManualClock()
+        let meter = RelayTransferMeter(clock: { clock.now })
+
+        // Segment below 256 KiB threshold is ignored even on finish.
+        let tiny = meter.begin()
+        receive(meter, tiny, at: 0, clock: clock, bytes: 64 * 1024)
+        receive(meter, tiny, at: 20, clock: clock, bytes: 64 * 1024)
+        meter.finish(tiny)
+
+        // Two overlapping 320 KiB segments: [100, 140] and [120, 160] -> 60 ms union span.
+        // First chunk (64 KiB) excluded from each -> 256 KiB timed bytes per segment.
+        let segA = meter.begin()
+        receive(meter, segA, at: 100, clock: clock, bytes: 64 * 1024)
+        receive(meter, segA, at: 140, clock: clock, bytes: 256 * 1024)
+        let segB = meter.begin()
+        receive(meter, segB, at: 120, clock: clock, bytes: 64 * 1024)
+        receive(meter, segB, at: 160, clock: clock, bytes: 256 * 1024)
+        meter.finish(segA)
+        meter.finish(segB)
+
+        // Unfinished (cancelled/errored) segment never calls finish and counts nothing.
+        let aborted = meter.begin()
+        receive(meter, aborted, at: 200, clock: clock, bytes: 64 * 1024)
+        receive(meter, aborted, at: 240, clock: clock, bytes: 256 * 1024)
+
+        #expect(meter.totals == .init(
+            bytes: 0,
+            receivingMs: 0,
+            segmentBytes: Int64(512 * 1024),
+            segmentReceivingMs: 60,
+            segmentCount: 2
+        ))
+    }
 }
