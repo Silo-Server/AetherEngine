@@ -26,6 +26,9 @@ final class RelayTransferMeter: @unchecked Sendable {
         /// Bytes (after each body's first chunk) of completed media bodies >= `minimumSegmentBytes`.
         var segmentBytes: Int64 = 0
         /// Union receiving milliseconds of those completed media bodies.
+        /// A ratio of differences between snapshots can overestimate link throughput because
+        /// overlapping completed bodies contribute their bytes separately while their shared
+        /// receiving time counts once.
         var segmentReceivingMs: Int64 = 0
         /// Count of completed media bodies >= `minimumSegmentBytes`.
         var segmentCount: Int64 = 0

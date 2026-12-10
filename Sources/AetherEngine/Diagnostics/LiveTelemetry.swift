@@ -114,6 +114,9 @@ public struct LiveTelemetry: Equatable, Sendable {
     /// >= 256 KiB received by the relay, as a running total for conservative post-stall headroom.
     public let relayMediaSegmentBytes: Int64?
     /// Silo fork: union receiving milliseconds of completed media bodies in `relayMediaSegmentBytes`.
+    /// A ratio of differences between snapshots can overestimate link throughput: overlapping
+    /// completed bodies contribute their bytes separately, while their shared receiving time counts
+    /// once.
     public let relayMediaSegmentReceivingMs: Int64?
     /// Silo fork: count of successfully completed media bodies in `relayMediaSegmentBytes`.
     public let relayMediaSegmentCount: Int64?
