@@ -36,6 +36,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("Bodies that arrived in under 1 s", try documentation())
     }
 
+    func testRelaySegmentMinimumsMatchDocumentation() throws {
+        XCTAssertEqual(RelayTransferMeter.minimumSegmentBytes, 256 * 1_024)
+        XCTAssertEqual(RelayTransferMeter.minimumSegmentReceivingMs, 10)
+        assertDocumented("were at least 256 KiB and arrived over at least 10 ms", try documentation())
+    }
+
     func testAuthorizedResourceDeadlineMatchesDocumentation() throws {
         XCTAssertEqual(HTTPRequestAuthorization.resourceTransferTimeout, 20)
         assertDocumented("**20 second** deadline", try documentation())

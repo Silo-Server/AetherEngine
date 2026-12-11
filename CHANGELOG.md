@@ -53,6 +53,14 @@ Changes this fork carries on top of upstream.
   for a day. `LiveTelemetry.relayMediaReceivedBytes` and `relayMediaReceivingMs` now carry the
   relay's own count: media bodies timed from their first byte to their last, bodies under 1 s
   left out, overlapping time counted once.
+- **A relayed remote HLS load now also counts the short media segments that completed.** The
+  relay's receiving totals leave out every body that arrived in under 1 s, so on a link fast enough
+  to deliver each segment in a burst they stayed near 0 and a host had no figure to show the link
+  had recovered. `LiveTelemetry.relayMediaSegmentBytes`, `relayMediaSegmentReceivingMs` and
+  `relayMediaSegmentCount` count the media bodies that completed without an error or a
+  cancellation, were at least 256 KiB and arrived over at least 10 ms from their first chunk to
+  their last, with overlapping time counted once. A body cut short, or one that arrived in a single
+  burst a millisecond or two long, adds nothing.
 
 - **A Matroska title on the frame grid no longer flashes a frame at segment starts.** AE#886 moves
   each 23.976 (or 29.97, 59.94, ...) DTS onto its 1/24000 slot, or rescales it when the PTS is off

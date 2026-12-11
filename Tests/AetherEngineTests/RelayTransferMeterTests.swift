@@ -117,39 +117,83 @@ struct RelayTransferMeterTests {
         #expect(RelayTransferMeter.timesBody(url: url, status: status, contentType: contentType) == timed)
     }
 
-    @Test("Completed media bodies >= 256 KiB count toward segment headroom with overlap counted once")
-    func completedSegmentsTrackHeadroomTotals() {
+    private static let segmentChunk = 256 * 1024
+
+    @Test("Completed media bodies of at least 256 KiB count as segments, with overlapping time counted once")
+    func completedSegmentsCount() {
         let clock = ManualClock()
         let meter = RelayTransferMeter(clock: { clock.now })
 
-        // Segment below 256 KiB threshold is ignored even on finish.
+        // Under 256 KiB: not a segment, even completed.
         let tiny = meter.begin()
-        receive(meter, tiny, at: 0, clock: clock, bytes: 64 * 1024)
-        receive(meter, tiny, at: 20, clock: clock, bytes: 64 * 1024)
-        meter.finish(tiny)
+        receive(meter, tiny, at: 0, clock: clock)
+        receive(meter, tiny, at: 20, clock: clock)
+        meter.finish(tiny, error: nil)
 
-        // Two overlapping 320 KiB segments: [100, 140] and [120, 160] -> 60 ms union span.
-        // First chunk (64 KiB) excluded from each -> 256 KiB timed bytes per segment.
-        let segA = meter.begin()
-        receive(meter, segA, at: 100, clock: clock, bytes: 64 * 1024)
-        receive(meter, segA, at: 140, clock: clock, bytes: 256 * 1024)
-        let segB = meter.begin()
-        receive(meter, segB, at: 120, clock: clock, bytes: 64 * 1024)
-        receive(meter, segB, at: 160, clock: clock, bytes: 256 * 1024)
-        meter.finish(segA)
-        meter.finish(segB)
-
-        // Unfinished (cancelled/errored) segment never calls finish and counts nothing.
-        let aborted = meter.begin()
-        receive(meter, aborted, at: 200, clock: clock, bytes: 64 * 1024)
-        receive(meter, aborted, at: 240, clock: clock, bytes: 256 * 1024)
+        // Two overlapping 320 KiB segments, [100, 140] and [120, 160]: 60 ms of union time. The first
+        // 64 KiB chunk of each arrived before anything timed it, so each adds 256 KiB.
+        let first = meter.begin()
+        receive(meter, first, at: 100, clock: clock)
+        receive(meter, first, at: 140, clock: clock, bytes: Self.segmentChunk)
+        let second = meter.begin()
+        receive(meter, second, at: 120, clock: clock)
+        receive(meter, second, at: 160, clock: clock, bytes: Self.segmentChunk)
+        meter.finish(first, error: nil)
+        meter.finish(second, error: nil)
 
         #expect(meter.totals == .init(
             bytes: 0,
             receivingMs: 0,
-            segmentBytes: Int64(512 * 1024),
+            segmentBytes: Int64(2 * Self.segmentChunk),
             segmentReceivingMs: 60,
             segmentCount: 2
+        ))
+    }
+
+    @Test("A segment cut short by an error or a cancellation adds nothing")
+    func failedSegmentsCountNothing() {
+        let clock = ManualClock()
+        let meter = RelayTransferMeter(clock: { clock.now })
+        let cancelled = meter.begin()
+        receive(meter, cancelled, at: 200, clock: clock)
+        receive(meter, cancelled, at: 240, clock: clock, bytes: Self.segmentChunk)
+        meter.finish(cancelled, error: URLError(.cancelled))
+        let dropped = meter.begin()
+        receive(meter, dropped, at: 300, clock: clock)
+        receive(meter, dropped, at: 340, clock: clock, bytes: Self.segmentChunk)
+        meter.finish(dropped, error: URLError(.networkConnectionLost))
+        #expect(meter.totals == .init())
+
+        // The same body, completed, is a segment.
+        let completed = meter.begin()
+        receive(meter, completed, at: 400, clock: clock)
+        receive(meter, completed, at: 440, clock: clock, bytes: Self.segmentChunk)
+        meter.finish(completed, error: nil)
+        #expect(meter.totals.segmentCount == 1)
+    }
+
+    @Test("A segment whose first and last chunks arrived under 10 ms apart is a burst and adds nothing")
+    func burstSegmentsCountNothing() {
+        let clock = ManualClock()
+        let meter = RelayTransferMeter(clock: { clock.now })
+        for (start, span) in [(Int64(0), Int64(1)), (100, 9)] {
+            let burst = meter.begin()
+            receive(meter, burst, at: start, clock: clock)
+            receive(meter, burst, at: start + span, clock: clock, bytes: Self.segmentChunk)
+            meter.finish(burst, error: nil)
+        }
+        #expect(meter.totals == .init())
+
+        let timed = meter.begin()
+        receive(meter, timed, at: 200, clock: clock)
+        receive(meter, timed, at: 210, clock: clock, bytes: Self.segmentChunk)
+        meter.finish(timed, error: nil)
+        #expect(meter.totals == .init(
+            bytes: 0,
+            receivingMs: 0,
+            segmentBytes: Int64(Self.segmentChunk),
+            segmentReceivingMs: 10,
+            segmentCount: 1
         ))
     }
 }

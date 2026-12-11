@@ -110,15 +110,17 @@ public struct LiveTelemetry: Equatable, Sendable {
     /// bytes at once, while time it shared with a body counted earlier is already in the earlier
     /// reading.
     public let relayMediaReceivingMs: Int64?
-    /// Silo fork: bytes (after each body's first chunk) of successfully completed media bodies
-    /// >= 256 KiB received by the relay, as a running total for conservative post-stall headroom.
+    /// Silo fork: on the same relay, the bytes (after each body's first chunk) of the media bodies
+    /// that completed without an error or a cancellation, were at least 256 KiB, and arrived over at
+    /// least 10 ms from their first chunk to their last, as a running total. Short bodies count here,
+    /// unlike in `relayMediaReceivedBytes`. A ratio of differences between two readings can overstate
+    /// the link's rate: a body that overlapped one counted earlier adds all its bytes, while the time
+    /// they shared is already in the earlier reading. nil without a relay.
     public let relayMediaSegmentBytes: Int64?
-    /// Silo fork: union receiving milliseconds of completed media bodies in `relayMediaSegmentBytes`.
-    /// A ratio of differences between snapshots can overestimate link throughput: overlapping
-    /// completed bodies contribute their bytes separately, while their shared receiving time counts
-    /// once.
+    /// Silo fork: the milliseconds the bodies in `relayMediaSegmentBytes` spent arriving, each from its
+    /// first chunk to its last, with time in which several were arriving counted once.
     public let relayMediaSegmentReceivingMs: Int64?
-    /// Silo fork: count of successfully completed media bodies in `relayMediaSegmentBytes`.
+    /// Silo fork: how many bodies `relayMediaSegmentBytes` counts.
     public let relayMediaSegmentCount: Int64?
     public let audioBridgeLiveBytes: Int
     public let rssMb: Int
