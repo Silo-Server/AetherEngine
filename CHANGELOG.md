@@ -60,7 +60,9 @@ Changes this fork carries on top of upstream.
   `relayMediaSegmentCount` count the media bodies that completed without an error or a
   cancellation, were at least 256 KiB and arrived over at least 10 ms from their first chunk to
   their last, with overlapping time counted once. A body cut short, or one that arrived in a single
-  burst a millisecond or two long, adds nothing.
+  burst a millisecond or two long, adds nothing. Their quotient is a burst rate, and the quotient of
+  a difference between two readings can overstate the link: a body that overlapped one counted
+  earlier adds all its bytes, while the time they shared is already in the earlier reading.
 
 - **A Matroska title on the frame grid no longer flashes a frame at segment starts.** AE#886 moves
   each 23.976 (or 29.97, 59.94, ...) DTS onto its 1/24000 slot, or rescales it when the PTS is off
