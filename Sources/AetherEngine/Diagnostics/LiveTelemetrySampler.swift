@@ -455,6 +455,9 @@ final class LiveTelemetrySampler {
             demuxerBytesFetched: demuxerBytes,
             relayMediaReceivedBytes: relayTransfer?.bytes,
             relayMediaReceivingMs: relayTransfer?.receivingMs,
+            relayMediaSegmentBytes: relayTransfer?.segmentBytes,
+            relayMediaSegmentReceivingMs: relayTransfer?.segmentReceivingMs,
+            relayMediaSegmentCount: relayTransfer?.segmentCount,
             audioBridgeLiveBytes: engine.audioBridgeLiveBytes,
             rssMb: AetherEngine.residentMemoryMB()
         )

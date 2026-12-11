@@ -110,6 +110,18 @@ public struct LiveTelemetry: Equatable, Sendable {
     /// bytes at once, while time it shared with a body counted earlier is already in the earlier
     /// reading.
     public let relayMediaReceivingMs: Int64?
+    /// Silo fork: on the same relay, the bytes (after each body's first chunk) of the media bodies
+    /// that completed without an error or a cancellation, were at least 256 KiB, and arrived over at
+    /// least 10 ms from their first chunk to their last, as a running total. Short bodies count here,
+    /// unlike in `relayMediaReceivedBytes`. A ratio of differences between two readings can overstate
+    /// the link's rate: a body that overlapped one counted earlier adds all its bytes, while the time
+    /// they shared is already in the earlier reading. nil without a relay.
+    public let relayMediaSegmentBytes: Int64?
+    /// Silo fork: the milliseconds the bodies in `relayMediaSegmentBytes` spent arriving, each from its
+    /// first chunk to its last, with time in which several were arriving counted once.
+    public let relayMediaSegmentReceivingMs: Int64?
+    /// Silo fork: how many bodies `relayMediaSegmentBytes` counts.
+    public let relayMediaSegmentCount: Int64?
     public let audioBridgeLiveBytes: Int
     public let rssMb: Int
 
@@ -138,6 +150,9 @@ public struct LiveTelemetry: Equatable, Sendable {
         demuxerBytesFetched: Int64,
         relayMediaReceivedBytes: Int64? = nil,
         relayMediaReceivingMs: Int64? = nil,
+        relayMediaSegmentBytes: Int64? = nil,
+        relayMediaSegmentReceivingMs: Int64? = nil,
+        relayMediaSegmentCount: Int64? = nil,
         audioBridgeLiveBytes: Int,
         rssMb: Int
     ) {
@@ -165,6 +180,9 @@ public struct LiveTelemetry: Equatable, Sendable {
         self.demuxerBytesFetched = demuxerBytesFetched
         self.relayMediaReceivedBytes = relayMediaReceivedBytes
         self.relayMediaReceivingMs = relayMediaReceivingMs
+        self.relayMediaSegmentBytes = relayMediaSegmentBytes
+        self.relayMediaSegmentReceivingMs = relayMediaSegmentReceivingMs
+        self.relayMediaSegmentCount = relayMediaSegmentCount
         self.audioBridgeLiveBytes = audioBridgeLiveBytes
         self.rssMb = rssMb
     }

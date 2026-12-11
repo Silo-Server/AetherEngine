@@ -19,19 +19,41 @@ import Foundation
 /// keeps the rate a lower bound. Unlike Android's windowed `takeKbps`, these are running totals, so a
 /// host that diffs two readings can see a body that reached 1 s add its bytes without the time it
 /// shared with a body counted before the earlier reading.
+///
+/// The segment totals count short bodies the receiving totals leave out, for a host that needs a
+/// rate from a link fast enough to deliver every segment in a burst. A body counts there once it has
+/// completed: at least `minimumSegmentBytes`, arriving over at least `minimumSegmentReceivingMs` from
+/// its first chunk to its last, and ended without an error or a cancellation. A span of a millisecond
+/// or two is one burst off a warm connection and says nothing about the link. Overlapping time counts
+/// once here too, in a coverage of its own.
 final class RelayTransferMeter: @unchecked Sendable {
     struct Totals: Equatable, Sendable {
         var bytes: Int64 = 0
         var receivingMs: Int64 = 0
+        /// Bytes (after each body's first chunk) of the completed media bodies that count as segments.
+        /// A ratio of differences between two readings can overstate the link's rate: a body that
+        /// overlapped one counted earlier adds all its bytes but only the time not covered yet.
+        var segmentBytes: Int64 = 0
+        /// Union receiving milliseconds of those bodies, each from its first chunk to its last.
+        var segmentReceivingMs: Int64 = 0
+        /// How many completed media bodies count as segments.
+        var segmentCount: Int64 = 0
     }
 
     /// A body that receives for less than this does not count.
     static let minimumReceivingMs: Int64 = 1_000
+    /// A completed body smaller than this (256 KiB) does not count as a segment.
+    static let minimumSegmentBytes: Int64 = 262_144
+    /// A completed body whose first and last chunks arrived less than this apart does not count as a
+    /// segment.
+    static let minimumSegmentReceivingMs: Int64 = 10
 
     /// One body being received. Its fields are the meter's, read and written under its lock.
     final class Transfer {
         fileprivate var firstMs: Int64?
         fileprivate var lastMs: Int64 = 0
+        /// Total bytes received, including the first chunk (for size thresholding only).
+        fileprivate var totalBytes: Int64 = 0
         /// Bytes after the first chunk.
         fileprivate var bytes: Int64 = 0
         /// How far this body is already counted, once it is.
@@ -45,6 +67,7 @@ final class RelayTransferMeter: @unchecked Sendable {
     /// The spans already counted, merged, oldest first. Only recent ones can overlap a new span, so
     /// the list is trimmed to `coverageMemoryMs` behind the latest end.
     private var covered: [(start: Int64, end: Int64)] = []
+    private var segmentCovered: [(start: Int64, end: Int64)] = []
     private static let coverageMemoryMs: Int64 = 600_000
 
     init(clock: @escaping @Sendable () -> Int64 = RelayTransferMeter.uptimeMs) {
@@ -81,6 +104,7 @@ final class RelayTransferMeter: @unchecked Sendable {
         let now = clock()
         lock.lock()
         defer { lock.unlock() }
+        transfer.totalBytes += Int64(bytes)
         guard let first = transfer.firstMs else {
             transfer.firstMs = now
             transfer.lastMs = now
@@ -90,10 +114,25 @@ final class RelayTransferMeter: @unchecked Sendable {
         transfer.lastMs = max(transfer.lastMs, now)
         guard transfer.lastMs - first >= Self.minimumReceivingMs else { return }
         let from = transfer.countedThroughMs ?? first
-        counted.receivingMs += cover(from: from, to: transfer.lastMs)
+        counted.receivingMs += Self.cover(from: from, to: transfer.lastMs, into: &covered)
         counted.bytes += transfer.bytes - transfer.countedBytes
         transfer.countedThroughMs = transfer.lastMs
         transfer.countedBytes = transfer.bytes
+    }
+
+    /// The body's task ended with `error`. A body that completed (no error, no cancellation) adds to
+    /// the segment totals when it is a segment by the type's rules; any other adds nothing.
+    func finish(_ transfer: Transfer, error: Error?) {
+        guard error == nil else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let first = transfer.firstMs,
+              transfer.totalBytes >= Self.minimumSegmentBytes,
+              transfer.lastMs - first >= Self.minimumSegmentReceivingMs
+        else { return }
+        counted.segmentReceivingMs += Self.cover(from: first, to: transfer.lastMs, into: &segmentCovered)
+        counted.segmentBytes += transfer.bytes
+        counted.segmentCount += 1
     }
 
     /// Everything counted so far on this relay.
@@ -104,7 +143,7 @@ final class RelayTransferMeter: @unchecked Sendable {
     }
 
     /// Adds `start...end` to the covered spans and returns how much of it was not covered yet.
-    private func cover(from start: Int64, to end: Int64) -> Int64 {
+    private static func cover(from start: Int64, to end: Int64, into covered: inout [(start: Int64, end: Int64)]) -> Int64 {
         guard end > start else { return 0 }
         var added = end - start
         var merged = (start: start, end: end)

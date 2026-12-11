@@ -1024,6 +1024,7 @@ private final class UpstreamPump: NSObject, URLSessionDataDelegate, @unchecked S
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let timedTransfer { transferMeter?.finish(timedTransfer, error: error) }
         condition.lock()
         if failure == nil { failure = error }
         finished = true
