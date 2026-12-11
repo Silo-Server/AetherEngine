@@ -121,6 +121,10 @@ Changes carried from previous Silo builds follow.
 
 ### Fixed
 
+- **A zero-length ASS event no longer shows for 5 s (AE#1254).** An ASS or SSA packet with no duration (Matroska's
+  `BlockDuration` 0, which mkvmerge writes for an event whose Start equals its End) now yields no cue, as libass and
+  VLC show nothing for it. Karaoke templates leave hundreds of these, and each one sat over the next lines for 5 s.
+  The 5 s fallback stays for bitmap subtitles and every other codec whose events can be open-ended.
 - **The package builds for Mac Catalyst again (AE#1250).** `NormalizationTap` and `BinauralRenderer` use
   `UnsafeMutableAudioBufferListPointer`, which comes from the CoreAudio overlay. iOS and tvOS pull it in through
   AVFoundation and AudioToolbox, Catalyst does not, so both files now import CoreAudio like the other audio files.
