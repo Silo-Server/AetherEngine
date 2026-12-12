@@ -24,13 +24,8 @@ struct SubtitleDrainCursor: Sendable {
     /// cleared by `stopSubtitleDrainer` and by every track switch, and those are the same points
     /// that empty the channel's cue array.
     var retained: SubtitleResolutionStatement.Retention? = nil
-    /// #362: the near side of a hole in the stored window this tick stopped at, the harvest
-    /// sequence there, and the ticks it may still stop there. Anchored on a position rather than a
-    /// flag, so a hole that fills in stages starts a fresh budget at each new boundary instead of
-    /// inheriting a spent one.
-    var harvestGapAt: Double? = nil
-    var harvestGapSequence: UInt64 = 0
-    var harvestGapTicksLeft: Int = 0
+    /// #362: the near side of a hole in the stored window this tick stopped at.
+    var harvestGap: SubtitleOverlayDrainer.HarvestGapHold? = nil
 }
 
 enum SubtitleDrainPlan: Equatable, Sendable {
@@ -112,6 +107,16 @@ enum SubtitleOverlayDrainer {
         return max(cap, min(catchUpCap, low))
     }
 
+    /// AE#1174: whether a tick the cap cut short runs again at once instead of on the next 0.5 s beat.
+    /// The cap alone is a ceiling of about 512 packets a second, and typeset ASS at 60 events a frame
+    /// needs about 1,440. Only while the cursor is short of `playhead + horizon`, so the rest of the
+    /// lead still fills over the beats as #271 intends. A batch stopped by a harvest hole or a window
+    /// decoded whole is not `capped`.
+    static func needsCatchUp(capped: Bool, lastDecodedPts: Double, playhead: Double,
+                             horizon: Double) -> Bool {
+        capped && lastDecodedPts < playhead + horizon
+    }
+
     /// #362: where a tick has to stop because the stored window has a hole the harvest is still
     /// filling, rather than a stretch the author left empty. Returns how many entries may decode,
     /// the position the hold is anchored on and the harvest sequence there, or nil when the window
@@ -137,9 +142,9 @@ enum SubtitleOverlayDrainer {
     /// Stopping at the near side costs nothing visible: the drain runs a 60 s lead ahead of the
     /// playhead, a hole is only honoured while its FAR side lies past `notBefore` (the playhead plus
     /// a short release lead), so everything at or behind the playhead decodes whole and the landing
-    /// region with it, and the caller crosses the hole anyway once its tick budget is spent. #941
-    /// moved this from the near side: a refill at about 1x keeps the playhead just behind the
-    /// filling run, past the last packet before the hole while the hole itself is still ahead. What it does change is the cursor's claim: a tick that stopped at a hole no longer
+    /// region with it. #941 moved this from the near side: a refill at about 1x keeps the playhead
+    /// just behind the filling run, past the last packet before the hole while the hole itself is
+    /// still ahead. What it does change is the cursor's claim: a tick that stopped at a hole no longer
     /// reports determination past it, which is the honest reading and the one #250 asks for.
     ///
     /// `resumeFrom` is the packet the cursor sits on, i.e. the last one a steady tick decoded, and
@@ -166,20 +171,73 @@ enum SubtitleOverlayDrainer {
                               sequenceAt: (Int) -> UInt64,
                               resumeFrom: (pts: Double, sequence: UInt64)?,
                               notBefore: Double,
-                              isRead: (Double, Double) -> Bool = { _, _ in true },
-                              provesRead: (Double, Double) -> Bool = { _, _ in false })
+                              isRead: ((Double, Double) -> Bool)? = nil,
+                              provesRead: ((Double, Double) -> Bool)? = nil)
         -> (index: Int, at: Double, sequence: UInt64)? {
         guard count > 0 else { return nil }
         var previous = resumeFrom
         for index in 0..<count {
-            if let previous, previous.sequence > 0, ptsAt(index) > notBefore,
-               (sequenceAt(index) < previous.sequence && !provesRead(previous.pts, ptsAt(index)))
-                || !isRead(previous.pts, ptsAt(index)) {
-                return (index, previous.pts, previous.sequence)
+            if let previous, previous.sequence > 0, ptsAt(index) > notBefore {
+                let read = isRead?(previous.pts, ptsAt(index))
+                let descends = sequenceAt(index) < previous.sequence
+                if read == false || (descends && !(provesRead?(previous.pts, ptsAt(index)) ?? read ?? false)) {
+                    return (index, previous.pts, previous.sequence)
+                }
             }
             previous = (ptsAt(index), sequenceAt(index))
         }
         return nil
+    }
+
+    /// #362: the near side of a hole a tick stopped at, and the harvest sequence there.
+    struct HarvestGapHold: Equatable, Sendable {
+        var at: Double
+        var sequence: UInt64
+    }
+
+    /// #362: how far one tick may decode through its window, given the hold the previous tick left.
+    /// A hold stays while the window past it still begins with the island, until the island is
+    /// due (`releaseAt`, the playhead plus the release lead) or the filling run has read up to it;
+    /// otherwise the window is checked for a hole afresh.
+    ///
+    /// #941: there is no tick budget. Ticks run on wall time and kept counting while the playhead
+    /// stood still in a seek or a rebuffer, so the hold gave up and decoded the island over the sets
+    /// the refill was about to harvest (reported: 50..68 s lost, the set at 71 s published at
+    /// 44.86 s). The release lead already ends a hold exactly when its far side is due, and nothing
+    /// before that is on screen, so a hole the harvest never closes costs no visible delay either.
+    ///
+    /// AE#1104: `resetFrom` is the window start when this tick is a reset, nil on a steady tick.
+    /// A reset checks the ground in front of its first entry too, from that start clamped at 0
+    /// like every reader's read start. A backward seek past the
+    /// session's earliest reading leaves the store holding only what an earlier run read further
+    /// on, so the first stored entry is that island and the stretch from the window start to it is
+    /// unread. Decoding the island put the cursor on its far side, and the cues the readers then
+    /// found from the landing on were stored behind the cursor and never decoded (reported: opened
+    /// at 46.2 s, sought to 0, the cues from 7.25 to 25.25 s never arrived). Only where the ledger
+    /// speaks: harvest order has no pair to compare at a window boundary.
+    static func harvestGapStep(count: Int, ptsAt: (Int) -> Double,
+                               sequenceAt: (Int) -> UInt64,
+                               held: HarvestGapHold?,
+                               resumeFrom: (pts: Double, sequence: UInt64)?,
+                               resetFrom: Double?, releaseAt: Double,
+                               isRead: ((Double, Double) -> Bool)?,
+                               provesRead: ((Double, Double) -> Bool)? = nil) -> (decodeEnd: Int, hold: HarvestGapHold?) {
+        let isReset = resetFrom != nil
+        if let held, !isReset, count > 0, ptsAt(0) > releaseAt,
+           !harvestGapHoldResumes(firstSequence: sequenceAt(0), heldSequence: held.sequence,
+                                  firstPts: ptsAt(0), heldAt: held.at, isRead: isRead) {
+            return (0, held)
+        }
+        if let resetFrom, let isRead, count > 0, ptsAt(0) > releaseAt {
+            let from = max(0, resetFrom)
+            if !isRead(from, ptsAt(0)) { return (0, HarvestGapHold(at: from, sequence: 0)) }
+        }
+        if let cut = harvestGapCut(count: count, ptsAt: ptsAt, sequenceAt: sequenceAt,
+                                   resumeFrom: isReset ? nil : resumeFrom,
+                                   notBefore: releaseAt, isRead: isRead, provesRead: provesRead) {
+            return (cut.index, HarvestGapHold(at: cut.at, sequence: cut.sequence))
+        }
+        return (count, nil)
     }
 
     /// #362: whether a tick holding at a hole may resume. The window it now sees starts past the
@@ -188,15 +246,16 @@ enum SubtitleOverlayDrainer {
     /// than the one held at means the filling run has reached this position and everything from
     /// the hold to here is read; an older one is still the island on the far side of the hole.
     ///
-    /// #941: a newer sequence is necessary and not sufficient. A later reader re-harvesting the
-    /// island stamps it newer too, so the ledger has to agree that the ground from the hold up to
-    /// that entry was read.
+    /// #941: a newer sequence is not sufficient. A later reader re-harvesting the island stamps it
+    /// newer too, so the ledger has to agree that the ground from the hold up to that entry was
+    /// read. #1021: nor is it necessary. Where the ledger speaks it decides alone, the same rule as
+    /// `harvestGapCut`, so a run that read across the hold before the hold was taken releases it.
     static func harvestGapHoldResumes(firstSequence: UInt64?, heldSequence: UInt64,
                                       firstPts: Double? = nil, heldAt: Double = 0,
-                                      isRead: (Double, Double) -> Bool = { _, _ in true }) -> Bool {
-        guard let firstSequence, firstSequence > heldSequence else { return false }
-        guard let firstPts else { return true }
-        return isRead(heldAt, firstPts)
+                                      isRead: ((Double, Double) -> Bool)? = nil) -> Bool {
+        if let isRead, let firstPts { return isRead(heldAt, firstPts) }
+        guard let firstSequence else { return false }
+        return firstSequence > heldSequence
     }
 
     /// Whether a reconstruction pass should be finalized after its drain window has decoded.

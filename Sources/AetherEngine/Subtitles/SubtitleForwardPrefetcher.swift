@@ -26,6 +26,25 @@ enum SubtitleForwardPrefetcher {
     /// dense track does not take the store's lock per packet for it).
     static let coverageNoteStepSeconds: Double = 0.5
 
+    /// AE#1022: where a session reads after each positioning, and whether it then parks.
+    ///
+    /// Every session reads from `behindSeconds` before the landing. The pump repositions on a
+    /// video keyframe at or before the target, so a bitmap set that began before that keyframe is
+    /// never read by it, and one it does read has no proven ground behind it, which the #416
+    /// landing check refuses. Behind covers the drain's own backscan, the furthest back a landing
+    /// line is ever looked for.
+    ///
+    /// With `aheadSeconds` set the session reads that far past the landing and parks there until
+    /// the next positioning instead of following the playhead. That is the role for a bitmap track
+    /// nothing reads ahead of (AE#1015): the landing is served, and the source is not read a second
+    /// time during playback.
+    struct LandingWindow: Equatable, Sendable {
+        let behindSeconds: Double
+        let aheadSeconds: Double?
+
+        func readStart(for landing: Double) -> Double { max(0, landing - behindSeconds) }
+    }
+
     /// Where a positioning attempt landed. The byte estimate is a fallback, not a failure: the
     /// reader keeps working from wherever it put the cursor, it just cannot trust timestamps.
     enum Positioning: Equatable {
@@ -37,36 +56,55 @@ enum SubtitleForwardPrefetcher {
     /// Position a side-reader demuxer at `seconds`, the one place the rules live (memory rule: all
     /// side readers share every positioning fix). Bounded timestamp seek on the routed subtitle axis
     /// (#234), byte-estimate fallback with the same budget when the container cannot seek by time.
+    ///
+    /// The anchor is picked per move from `anchorCandidates`, because which routed stream can anchor
+    /// depends on the target (AE#1142: a sparse track's index does not reach every position). The
+    /// result names the stream that was used, for the log.
     static func reposition(
         demuxer: Demuxer,
         to seconds: Double,
-        anchorStreamIndex: Int32,
+        anchorCandidates: [Int32],
         fallbackDuration: Double,
         timeout: TimeInterval
-    ) -> Positioning {
+    ) -> (positioning: Positioning, anchor: Int32) {
         let seekTo = max(0, seconds - anchorBackscanSeconds)
-        if demuxer.seekBounded(to: seekTo, anchorStreamIndex: anchorStreamIndex, timeout: timeout) {
-            return .seek
+        let anchor = demuxer.sideReaderSeekAnchor(among: anchorCandidates, forSeconds: seekTo)
+        if demuxer.seekBounded(to: seekTo, anchorStreamIndex: anchor, timeout: timeout) {
+            return (.seek, anchor)
         }
         demuxer.markTimestampSeekUnreliable()
         let duration = demuxer.duration > 0 ? demuxer.duration : fallbackDuration
-        return demuxer.seekByteEstimate(to: seekTo, knownDuration: duration, timeout: timeout)
-            ? .byteEstimate : .failed
+        let estimated = demuxer.seekByteEstimate(to: seekTo, knownDuration: duration, timeout: timeout)
+        return (estimated ? .byteEstimate : .failed, anchor)
+    }
+
+    /// #416/#941: what a reposition tells the coverage ledger. Only a completed timestamp seek says
+    /// where the reader sits (at or before `seconds`, so the anchor under-claims). A byte estimate
+    /// lands near the target on either side, and a failed or timed-out seek leaves the cursor
+    /// wherever it was, which after a backward jump is the far side of the stretch it was sent to
+    /// read. Anchoring either on the request let the next progress step claim that stretch.
+    static func noteRepositionCoverage(_ landed: Positioning, at seconds: Double,
+                                       store: SubtitlePacketStore) {
+        if landed == .seek {
+            store.noteHarvestAnchor(.prefetch, at: seconds)
+        } else {
+            store.noteHarvestPositionLost(.prefetch)
+        }
     }
 
     /// #240: an anchor change handed to a RUNNING prefetch session, in place of tearing it down.
     ///
     /// A playhead jump used to rebuild the whole session: a fresh demuxer open, the Matroska
-    /// cue-index prewarm (a seek to mid-file whose only purpose is to make libavformat parse the
+    /// cue-index prewarm (a seek whose only purpose is to make libavformat parse the
     /// index that lives at EOF) and the positioning seek. Since the bounded ranges of #220 every one
     /// of those seeks opens a fresh 32 MiB range and the origin delivers all of it, so a rebuild
     /// costs tens of megabytes of link before a single cue is harvested, once per jump, on exactly
     /// the constrained link where a seek is already struggling. The running session already holds an
     /// open demuxer with a parsed index; moving its cursor is one seek.
     ///
-    /// The anchor stream and the seek budget are captured from the session that created the box, so
-    /// an in-place move cannot drift from the session-start rules (#234: a -1 seek elects the pacing
-    /// stream by score and lands on a video keyframe in a different Matroska cluster).
+    /// The anchor candidates and the seek budget are captured from the session that created the
+    /// box, so an in-place move cannot drift from the session-start rules (#234: a -1 seek elects the
+    /// pacing stream by score and lands on a video keyframe in a different Matroska cluster).
     final class SideReaderReanchor: @unchecked Sendable {
         /// A pending move plus the seek generation that asked for it (#250). The generation rides
         /// along because the session survives the seek: a fence captured at session start goes
@@ -77,14 +115,14 @@ enum SubtitleForwardPrefetcher {
             var seekGeneration: UInt64
         }
 
-        let anchorStreamIndex: Int32
+        let anchorCandidates: [Int32]
         let fallbackDuration: Double
         let seekTimeout: TimeInterval
         private let lock = NSLock()
         private var pending: Anchor?
 
-        init(anchorStreamIndex: Int32, fallbackDuration: Double, seekTimeout: TimeInterval) {
-            self.anchorStreamIndex = anchorStreamIndex
+        init(anchorCandidates: [Int32], fallbackDuration: Double, seekTimeout: TimeInterval) {
+            self.anchorCandidates = anchorCandidates
             self.fallbackDuration = fallbackDuration
             self.seekTimeout = seekTimeout
         }
@@ -233,6 +271,9 @@ enum SubtitleForwardPrefetcher {
         link: SideReaderLinkArbiter? = nil,
         reanchor: SideReaderReanchor? = nil,
         fence: SubtitleResolutionStatement.Fence = .init(),
+        landingWindow: LandingWindow? = nil,
+        landing: Double = 0,
+        landingWindowRead: (@Sendable () async -> Void)? = nil,
         playhead: @Sendable () async -> Double?
     ) async -> Outcome {
         guard var playheadSnapshot = await playhead() else {
@@ -242,6 +283,15 @@ enum SubtitleForwardPrefetcher {
         var timeBaseCache: [Int32: AVRational] = [:]
         var timeBaseFailures = 0
         var exit = Exit.cancelled
+        /// AE#1022: the landing the read window is measured from, moved by each re-anchor.
+        var currentLanding = landing
+        /// AE#1022: the window around `currentLanding` has not been reported read yet.
+        var landingReadOwed = landingWindow?.aheadSeconds != nil
+        /// Where the read parks: past the landing for a session with `aheadSeconds`, `leadSeconds`
+        /// past the playhead otherwise.
+        func parkEdge() -> Double {
+            landingWindow?.aheadSeconds.map { currentLanding + $0 } ?? playheadSnapshot + leadSeconds
+        }
         /// #416: the last read position reported to the store's coverage ledger. Reported in steps
         /// rather than per packet: the ledger only has to be able to tell a hole of authored size
         /// from continuous reading, and a step keeps this off the store's lock on a dense track.
@@ -263,34 +313,29 @@ enum SubtitleForwardPrefetcher {
             // bytes too. The lead is measured from the last read position, which is what the reader
             // has actually banked; a session that has read nothing yet counts as lead 0 and is let
             // through by the floor rule, so positioning is never blocked behind a busy pump forever.
-            if let link, valveGrantedUntil.map({ DispatchTime.now() > $0 }) ?? true {
-                var yielded: Double = 0
-                while !Task.isCancelled,
-                      link.shouldYield(
-                        // #496: a pending move counts as freshly anchored. The grace exists so a
-                        // reader positioned somewhere new fills against a busy video path, and a
-                        // reader the viewer has just moved is in exactly that state; without this
-                        // the request waits behind up to a full yield cap while the region in front
-                        // of the playhead is harvested by nobody. A seek in flight still wins, that
-                        // rule sits above the grace.
-                        inAnchorGrace: DispatchTime.now() < anchorGraceUntil
-                            || reanchor?.hasPending == true,
-                        yieldedSeconds: yielded) {
-                    if yielded == 0 { SubtitlePrefetchTelemetry.recordLinkYield(true) }
-                    // The playhead moves while we wait, so the lead shrinks: a reader parked behind
-                    // a busy pump returns to fetching on its own once it falls under the floor.
-                    guard let fresh = await playhead() else { break readLoop }
-                    playheadSnapshot = fresh
-                    do { try await Task.sleep(nanoseconds: link.pollNanoseconds) } catch { break readLoop }
-                    yielded += link.pollSeconds
-                }
-                if yielded > 0 { SubtitlePrefetchTelemetry.recordLinkYield(false, seconds: yielded) }
-                if yielded >= link.maxYieldSeconds {
-                    valveGrantedUntil = DispatchTime.now() + link.valveGrantSeconds
+            if let link {
+                // #496: a pending move counts as freshly anchored. The grace exists so a reader
+                // positioned somewhere new fills against a busy video path, and a reader the viewer
+                // has just moved is in exactly that state; without this the request waits behind up
+                // to a full yield cap while the region in front of the playhead is harvested by
+                // nobody. A seek in flight still wins, that rule sits above the grace.
+                guard let waited = await SideReaderLoop.yieldLink(
+                    link, valveGrantedUntil: &valveGrantedUntil,
+                    inAnchorGrace: {
+                        DispatchTime.now() < anchorGraceUntil || reanchor?.hasPending == true
+                    },
+                    playhead: playhead,
+                    onWaitStart: { SubtitlePrefetchTelemetry.recordLinkYield(true) })
+                else { break readLoop }
+                // The playhead moves while we wait, so the lead shrinks: a reader parked behind a
+                // busy pump returns to fetching on its own once it falls under the floor.
+                if let fresh = waited.playhead { playheadSnapshot = fresh }
+                if waited.seconds > 0 { SubtitlePrefetchTelemetry.recordLinkYield(false, seconds: waited.seconds) }
+                if waited.tookValve {
                     SubtitlePrefetchTelemetry.recordLinkValveGrant()
                     EngineLog.emit(
                         "[AetherEngine] #151 forward prefetch yielded the link for "
-                        + "\(Int(yielded))s; taking \(Int(link.valveGrantSeconds))s of it back "
+                        + "\(Int(waited.seconds))s; taking \(Int(link.valveGrantSeconds))s of it back "
                         + "(the video path is not releasing it)",
                         category: .engine)
                 }
@@ -301,33 +346,34 @@ enum SubtitleForwardPrefetcher {
             // and since the bounded ranges of #220 every one of those seeks costs a full 32 MiB
             // range off the link. A seek burst rebuilt the session once per jump.
             if let reanchor, let target = reanchor.take() {
-                let landed = reposition(demuxer: demuxer, to: target.seconds,
-                                        anchorStreamIndex: reanchor.anchorStreamIndex,
-                                        fallbackDuration: reanchor.fallbackDuration,
-                                        timeout: reanchor.seekTimeout)
+                let readFrom = landingWindow?.readStart(for: target.seconds) ?? target.seconds
+                currentLanding = target.seconds
+                landingReadOwed = landingWindow?.aheadSeconds != nil
+                let (landed, anchor) = reposition(demuxer: demuxer, to: readFrom,
+                                                  anchorCandidates: reanchor.anchorCandidates,
+                                                  fallbackDuration: reanchor.fallbackDuration,
+                                                  timeout: reanchor.seekTimeout)
                 EngineLog.emit(
                     "[AetherEngine] #151 forward prefetch re-anchored in place at "
-                    + "\(String(format: "%.2f", target.seconds))s (\(landed))",
+                    + "\(String(format: "%.2f", target.seconds))s (\(landed)) anchor=\(anchor)",
                     category: .engine)
                 // #250: the banked position is now this seek's, and the pre-seek one is void.
                 // Stamped here rather than at request time so the window between the two reads
                 // as unresolved instead of validating a position the seek has not reached yet.
                 SubtitlePrefetchTelemetry.recordReanchor(seekGeneration: target.seekGeneration)
                 // #416: the run that was reading up to here is over, and everything between where
-                // it got to and this anchor is ground nobody read. Stated as the anchor the reader
-                // ASKED for, not where the seek landed: a subtitle-axis seek lands at or before the
-                // request, so this under-claims by up to one authored gap and never over-claims.
-                store.noteHarvestAnchor(.prefetch, at: target.seconds)
+                // it got to and this anchor is ground nobody read. #941: anchored only on a seek
+                // that completed, see noteRepositionCoverage.
+                noteRepositionCoverage(landed, at: readFrom, store: store)
                 lastCoverageNoted = -Double.infinity
                 anchorGraceUntil = DispatchTime.now()
                     + (link?.anchorGraceSeconds ?? SideReaderLinkPolicy.anchorGraceSeconds)
                 if let fresh = await playhead() { playheadSnapshot = fresh }
             }
 
-            let next: UnsafeMutablePointer<AVPacket>?
-            do {
-                next = try demuxer.readPacket()
-            } catch {
+            let pkt: UnsafeMutablePointer<AVPacket>
+            switch SideReaderLoop.readNext(demuxer) {
+            case .failed(let error):
                 // #231: a transport failure on the side reader, a stall that exhausts the read
                 // deadline, a reconnect that gives up. Distinct from EOF, and restartable.
                 EngineLog.emit(
@@ -335,16 +381,17 @@ enum SubtitleForwardPrefetcher {
                     + "\(error)",
                     category: .engine)
                 exit = .readFailed
-                break
-            }
-            guard let pkt = next else {
+                break readLoop
+            case .endOfFile:
                 // AE#955: the run read everything there is. Without this the ledger ends at the
                 // last progress step, short of the duration, so a span that runs to the end of the
                 // program never read as read and the OCR pre-fill in the last
                 // `subtitleOCRLeadSeconds` of a film waited forever.
                 store.noteHarvestReach(.prefetch, through: .greatestFiniteMagnitude)
                 exit = .endOfFile
-                break
+                break readLoop
+            case .packet(let next):
+                pkt = next
             }
             let streamIdx = pkt.pointee.stream_index
             let isTarget = streamIndices.contains(streamIdx)
@@ -400,7 +447,7 @@ enum SubtitleForwardPrefetcher {
                 lastCoverageNoted = position
             }
             var didPark = false
-            while !Task.isCancelled, position > playheadSnapshot + leadSeconds {
+            while !Task.isCancelled, position > parkEdge() {
                 // #496: a backward seek leaves the read position far past the new playhead, so this
                 // condition stays true for as long as the viewer stays behind it, and the loop never
                 // reaches the point where the move is taken. The pending move is what voids the
@@ -409,14 +456,34 @@ enum SubtitleForwardPrefetcher {
                 if !didPark {
                     didPark = true
                     SubtitlePrefetchTelemetry.recordPark(true)
+                    // AE#1022: the claim reaches the park position, not the last step below it. A
+                    // landing window is only a couple of seconds past the landing, and a step short
+                    // of it could leave a seam the pump's run does not close.
+                    if position > lastCoverageNoted {
+                        store.noteHarvestProgress(.prefetch, through: position)
+                        lastCoverageNoted = position
+                    }
+                    // AE#1022: a landing line refused for want of this ground is waiting on it.
+                    if landingReadOwed {
+                        landingReadOwed = false
+                        await landingWindowRead?()
+                    }
                 }
                 guard let fresh = await playhead() else { break readLoop }
                 playheadSnapshot = fresh
-                if position <= playheadSnapshot + leadSeconds { break }
+                if position <= parkEdge() { break }
                 do { try await Task.sleep(nanoseconds: parkPollNanoseconds) } catch { break readLoop }
             }
             if didPark { SubtitlePrefetchTelemetry.recordPark(false) }
         }
         return Outcome(exit: exit, harvested: harvested)
     }
+}
+
+/// AE#1022: what a forward prefetch session is for. `readAhead` fills the store past the playhead
+/// for an advance offset or the OCR worker (#151). `landingWindow` only reads around each landing
+/// and otherwise stays parked, for a bitmap track nothing reads ahead of (AE#1015).
+enum SubtitleForwardPrefetchRole: Equatable, Sendable {
+    case readAhead
+    case landingWindow
 }

@@ -17,7 +17,26 @@ public struct BoundedStillFrame: @unchecked Sendable {
 /// full-res), `preview` (frame-accurate, downscaled) and `thumbnail` (keyframe-snapped, fast). Lazy: context opens on
 /// first use; blocking FFmpeg work runs on a dedicated serial queue, not the cooperative pool.
 /// Create one per URL; for the playing item prefer `AetherEngine.makeFrameExtractor()`.
-public actor FrameExtractor {
+/// What a still request produced. `.yielded` means the request stood back (a starved playback
+/// pipeline, a cancel, a newer request) and is worth repeating; `.unavailable` covers every other way
+/// no image came back.
+public enum StillOutcome: @unchecked Sendable {
+    case image(CGImage)
+    case yielded
+    case unavailable
+
+    public var image: CGImage? {
+        if case .image(let image) = self { return image }
+        return nil
+    }
+}
+
+/// Anything that hands out keyframe stills by time, so a scanner can be driven by a fake in tests.
+public protocol StillSource: Sendable {
+    func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome
+}
+
+public actor FrameExtractor: StillSource {
     private let context: FrameDecodeContext
     private let cache: FrameCache
     private let decodeQueue: DispatchQueue
@@ -44,13 +63,52 @@ public actor FrameExtractor {
     /// work instead of lazily reopening a closed context.
     private var isShutDown = false
 
-    private var idleInterval: Duration = .seconds(10)
+    private var idleInterval: Duration
+    /// Resident extractors close sooner: a scrub moves on within seconds, and each open 4K decoder
+    /// holds 100 to 160 MB (AE#1059). `releaseDecoder()` is the faster path the engine takes.
+    nonisolated static let residentIdleInterval: Duration = .seconds(3)
+    /// Coded pixel area of the decoder as of the last finished queue job, 0 while closed. Read by
+    /// the engine's scrub decoder budget.
+    private(set) var openDecoderPixelArea = 0
+    /// The area the source decoded at the last time it was open, kept across a close so the budget
+    /// can count a decoder before it reopens.
+    private(set) var knownDecoderPixelArea = 0
+    /// Queue jobs submitted but not yet reported back. While one runs the decoder may be opening,
+    /// and `openDecoderPixelArea` cannot say so yet.
+    private(set) var queueJobsInFlight = 0
+    /// Stamped on the queue, so a report that reenters the actor late never overwrites a newer one.
+    private final class QueueStamp: @unchecked Sendable { var value = 0 }
+    private let queueStamp = QueueStamp()
+    private var lastReportedStamp = 0
+    /// What the scrub decoder budget counts for this extractor: the open area, or the last known
+    /// one while a queue job may be opening the decoder. 0 when nothing is or may be open.
+    var budgetedDecoderPixelArea: Int {
+        queueJobsInFlight > 0 ? max(openDecoderPixelArea, knownDecoderPixelArea) : openDecoderPixelArea
+    }
+    var decoderMayBeOpen: Bool { openDecoderPixelArea > 0 || queueJobsInFlight > 0 }
+
+    /// Counts this extractor's decoder as possibly open from the moment a caller decides to decode,
+    /// before the job reaches the queue. Without it two concurrent budget passes each see the other's
+    /// incoming decoder as closed and both open it (AE#1059). Paired with `endDecodeReservation()`.
+    func reserveDecode() { queueJobsInFlight += 1 }
+    func endDecodeReservation() { queueJobsInFlight -= 1 }
     private var idleTask: Task<Void, Never>?
     private var residentApproximation: (width: Int, frame: ScrubFrame)?
     nonisolated let residentIdentity: String?
     func clearResidentPreviewCache() {
         currentToken?.cancel()
         residentApproximation = nil
+    }
+
+    /// Closes the decoder and demuxer but keeps the cached stills, so a repeat request for this
+    /// segment still answers without a decode. The next decode reopens lazily. Queued behind any
+    /// decode in flight, which therefore finishes first.
+    func releaseDecoder() async {
+        guard !isShutDown, decoderMayBeOpen else { return }
+        idleTask?.cancel()
+        idleTask = nil
+        let context = self.context
+        await runOnQueue { context.close() }
     }
 
     /// Only used with a one-segment DataIOReader. No URL or provider fallback.
@@ -94,8 +152,10 @@ public actor FrameExtractor {
         return result
     }
 
-    private init(context: FrameDecodeContext, yieldWhile: (@Sendable () -> Bool)?, residentIdentity: String? = nil) {
+    private init(context: FrameDecodeContext, yieldWhile: (@Sendable () -> Bool)?, residentIdentity: String? = nil,
+                 idleInterval: Duration = .seconds(10)) {
         self.context = context
+        self.idleInterval = idleInterval
         self.residentIdentity = residentIdentity
         self.yieldWhile = yieldWhile
         self.cache = FrameCache(
@@ -120,26 +180,39 @@ public actor FrameExtractor {
     /// AE#792: an extractor over the session's own source, whose requests follow
     /// `updateRequestHeaders(_:)` like the session's other readers.
     init(url: URL, requestHeaderStore: RequestHeaderStore, selectTitleID: Int?,
-         yieldWhile: (@Sendable () -> Bool)?) {
+         decryption: ClearKeyDecryption?, yieldWhile: (@Sendable () -> Bool)?) {
         self.init(context: FrameDecodeContext(url: url, httpHeaders: requestHeaderStore.current,
                                               selectTitleID: selectTitleID,
-                                              requestHeaderStore: requestHeaderStore),
+                                              requestHeaderStore: requestHeaderStore,
+                                              decryption: decryption),
+                  yieldWhile: yieldWhile)
+    }
+
+    /// An extractor over a clone of the session's own custom reader, with the session's keys (AE#1180).
+    init(reader: IOReader, formatHint: String?, selectTitleID: Int?, decryption: ClearKeyDecryption?,
+         yieldWhile: (@Sendable () -> Bool)?) {
+        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
+                                              selectTitleID: selectTitleID, decryption: decryption),
                   yieldWhile: yieldWhile)
     }
 
     /// Construct over a custom `IOReader` source (a clone with its own cursor).
-    /// The extractor owns the reader and closes it on teardown.
+    /// The extractor owns the reader and closes it on teardown. `selectTitleID` picks the disc title
+    /// when the reader is a disc (a `DiscDirectoryReader` or an ISO); nil is the main title, and it is
+    /// inert for any other source (AE#1170).
     public init(reader: IOReader, formatHint: String? = nil,
+                selectTitleID: Int? = nil,
                 yieldWhile: (@Sendable () -> Bool)? = nil) {
-        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint),
+        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
+                                              selectTitleID: selectTitleID),
                   yieldWhile: yieldWhile)
     }
 
     init(residentReader: IOReader, formatHint: String, identity: String,
-         residentBudget: Duration = .milliseconds(750)) {
+         residentBudget: Duration = .milliseconds(750), toneMapper: HDRToneMapper? = nil) {
         self.init(context: FrameDecodeContext(reader: residentReader, formatHint: formatHint,
-                                              residentBudget: residentBudget),
-                  yieldWhile: nil, residentIdentity: identity)
+                                              residentBudget: residentBudget, toneMapper: toneMapper),
+                  yieldWhile: nil, residentIdentity: identity, idleInterval: Self.residentIdleInterval)
     }
 
     /// Yield decision for elective thumbnail/preview extraction. The disposable decode's demuxer pulls
@@ -161,18 +234,24 @@ public actor FrameExtractor {
     // MARK: - Public API
 
     public func thumbnail(at seconds: Double, maxWidth: Int = 320) async -> CGImage? {
+        await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil).image
+    }
+
+    /// Same still as `thumbnail(at:maxWidth:)`, but says whether a missing image yielded to a starved
+    /// pipeline (worth asking again later) or could not be produced.
+    public func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
         await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil)
     }
 
     /// Produce a frame-accurate, downscaled still for interactive scrubbing.
     /// Like thumbnails, uncached previews yield while the playback pipeline is starved.
     public func preview(at seconds: Double, maxWidth: Int = 320) async -> CGImage? {
-        await produce(at: seconds, mode: .preview, targetWidth: maxWidth, maxSize: nil)
+        await produce(at: seconds, mode: .preview, targetWidth: maxWidth, maxSize: nil).image
     }
 
     public func snapshot(at seconds: Double, maxSize: CGSize? = nil) async -> CGImage? {
         // targetWidth is inert for snapshot; FrameDecodeContext.clampedWidth governs size.
-        await produce(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: maxSize)
+        await produce(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: maxSize).image
     }
 
     /// AE#711 follow-up: the frame `offset` seconds after the first one this source decodes, for a
@@ -184,7 +263,7 @@ public actor FrameExtractor {
         let context = self.context
         let image = await runOnQueue { () -> CGImage? in
             do { try context.ensureOpen() } catch {
-                EngineLog.emit("[FrameExtractor] open failed: \(error)", category: .swPlayback)
+                FrameDecodeContext.logOpenFailure(error)
                 return nil
             }
             return context.decodeFrame(at: 0, mode: .snapshot, targetWidth: 0, maxSize: maxSize,
@@ -212,7 +291,7 @@ public actor FrameExtractor {
         let result = await runOnQueue { () -> (image: CGImage, decodedSeconds: Double?)? in
             if token.isCancelled || isCancelled() { return nil }
             do { try context.ensureOpen() } catch {
-                EngineLog.emit("[FrameExtractor] open failed: \(error)", category: .swPlayback)
+                FrameDecodeContext.logOpenFailure(error)
                 return nil
             }
             var decoded: Double?
@@ -292,9 +371,11 @@ public actor FrameExtractor {
 
     // MARK: - Core
 
-    private func produce(at seconds: Double, mode: FrameMode, targetWidth: Int, maxSize: CGSize?) async -> CGImage? {
+    private func produce(at seconds: Double, mode: FrameMode, targetWidth: Int, maxSize: CGSize?) async -> StillOutcome {
         // Audit BIT-105: a 0/0 scrub fraction or `CMTime.indefinite.seconds` is a host bug, not a position.
-        guard !isShutDown, !Task.isCancelled, seconds.isFinite, seconds >= 0 else { return nil }
+        guard !isShutDown, seconds.isFinite, seconds >= 0 else { return .unavailable }
+        // Cancelled or superseded is not a failed still: a caller that keeps sampling asks again.
+        guard !Task.isCancelled else { return .yielded }
         // A valid request owns the scrub intent even when its image is already cached or it
         // yields to playback. Retire the preceding decode before either early return.
         currentToken?.cancel()
@@ -307,14 +388,14 @@ public actor FrameExtractor {
             if !isShutDown, currentToken === token { scheduleIdleClose() }
         }
         if let hit = cache.get(mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize) {
-            return hit
+            return .image(hit)
         }
         // Elective thumbnails/previews yield to a starved playback pipeline (snapshots are deliberate
         // one-shot user actions and stay ungated). Checked after the cache: hits are free.
         if mode.isElective, yieldWhile?() == true {
             EngineLog.emit("[FrameExtractor] \(mode) yielded: playback pipeline starved",
                            category: .swPlayback, level: .verbose)
-            return nil
+            return .yielded
         }
         let context = self.context
         let result = await withTaskCancellationHandler {
@@ -326,7 +407,7 @@ public actor FrameExtractor {
                 do {
                     try context.ensureOpen()
                 } catch {
-                    EngineLog.emit("[FrameExtractor] open failed: \(error)", category: .swPlayback)
+                    FrameDecodeContext.logOpenFailure(error)
                     return FrameResult(image: nil)
                 }
                 let image = context.decodeFrame(
@@ -352,26 +433,49 @@ public actor FrameExtractor {
         }
         // Cancellation can win after the decode's last check, or while its result waits to
         // reenter this actor. Never publish/cache that result or reset a newer request's idle timer.
-        guard !isShutDown, !Task.isCancelled, !token.isCancelled else { return nil }
-        if let image = result.image {
-            cache.set(image, mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize)
-        }
-        return result.image
+        guard !isShutDown else { return .unavailable }
+        guard !Task.isCancelled, !token.isCancelled else { return .yielded }
+        guard let image = result.image else { return .unavailable }
+        cache.set(image, mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize)
+        return .image(image)
     }
 
     /// Run blocking work on the serial queue, awaiting the result without blocking the actor's executor.
     private func runOnQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+        let context = self.context
+        let stamp = queueStamp
+        queueJobsInFlight += 1
+        let (result, area, order) = await withCheckedContinuation {
+            (continuation: CheckedContinuation<(T, Int, Int), Never>) in
             decodeQueue.async {
-                continuation.resume(returning: work())
+                let result = work()
+                stamp.value += 1
+                continuation.resume(returning: (result, context.openDecoderPixelArea, stamp.value))
             }
         }
+        queueJobsInFlight -= 1
+        noteDecoderArea(area, order: order)
+        return result
+    }
+
+    private func noteDecoderArea(_ area: Int, order: Int) {
+        if area > 0 { knownDecoderPixelArea = area }
+        guard order > lastReportedStamp else { return }
+        lastReportedStamp = order
+        openDecoderPixelArea = area
     }
 
     /// Tests that wait for the idle close shorten it, so a starved runner does not spend the
     /// suite's time limit on a fixed ten-second sleep.
     func setIdleIntervalForTesting(_ interval: Duration) {
         idleInterval = interval
+    }
+
+    /// Tests that park a read on an I/O gate widen the still read deadline: a runner that stalls
+    /// past 8 s between parking and releasing it otherwise fails the read, not the logic under test.
+    func setReadDeadlineForTesting(_ seconds: TimeInterval) async {
+        let context = self.context
+        await runOnQueue { context.readDeadlineSeconds = seconds }
     }
 
     /// Restart the idle countdown (called after every request). After `idleInterval`
@@ -393,9 +497,12 @@ public actor FrameExtractor {
     private func idleClose() {
         cache.clear()
         residentApproximation = nil
+        openDecoderPixelArea = 0
         let context = self.context
+        let stamp = queueStamp
         // Fire-and-forget: best-effort, no caller awaits it; runOnQueue would block the actor for nothing.
-        decodeQueue.async { context.close() }
+        // The stamp moves so an earlier job's late report cannot mark the closed decoder open again.
+        decodeQueue.async { context.close(); stamp.value += 1 }
     }
 }
 

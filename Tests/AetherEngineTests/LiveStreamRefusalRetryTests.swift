@@ -14,7 +14,7 @@ import Foundation
 /// Scale and budget go to each reader at init: process-wide hooks raced between these tests, which
 /// run in parallel, and handed one test's one-second budget to its neighbour.
 /// The wait itself is a pure rule, tested as one.
-@Suite("Live stream reader rides out refusals", .offCooperativePool, .timeLimit(.minutes(2)))
+@Suite("Live stream reader rides out refusals", .offCooperativePool, .timeLimit(.minutes(3)))
 struct LiveStreamRefusalRetryTests {
 
     // MARK: - Loopback origin
@@ -26,6 +26,10 @@ struct LiveStreamRefusalRetryTests {
             var headers: [String: String] = [:]
             var body = Data()
             var contentType = "video/mp2t"
+            /// Write only this much of `body`, wait `holdBeforeCut`, then close: a connection that
+            /// breaks mid-response (the declared length stays the whole body's).
+            var cutAfter: Int? = nil
+            var holdBeforeCut: TimeInterval = 0
         }
 
         let port: UInt16
@@ -84,12 +88,16 @@ struct LiveStreamRefusalRetryTests {
             header += "Content-Length: \(response.body.count)\r\nConnection: close\r\n\r\n"
             _ = header.withCString { write(conn, $0, strlen($0)) }
             response.body.withUnsafeBytes { raw in
+                let end = min(raw.count, response.cutAfter ?? raw.count)
                 var offset = 0
-                while offset < raw.count {
-                    let n = write(conn, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+                while offset < end {
+                    let n = write(conn, raw.baseAddress!.advanced(by: offset), end - offset)
                     guard n > 0 else { return }
                     offset += n
                 }
+            }
+            if response.cutAfter != nil, response.holdBeforeCut > 0 {
+                Thread.sleep(forTimeInterval: response.holdBeforeCut)
             }
         }
     }
@@ -106,20 +114,23 @@ struct LiveStreamRefusalRetryTests {
     }
 
     private static func makeLiveReader(
-        _ url: URL, backoffScale: Double = 0.02, refusalBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget
+        _ url: URL, label: String = "live", backoffScale: Double = 0.02,
+        refusalBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget
     ) -> AVIOReader {
-        AVIOReader(url: url, label: "live", prefetchEnabled: true, isLive: true,
+        AVIOReader(url: url, label: label, prefetchEnabled: true, isLive: true,
                    backoffScale: backoffScale, liveRefusalRetryBudget: refusalBudget)
     }
 
     /// Reads until `expectedBytes` have come through or the reader fails; the bytes, and the code
-    /// the read ended with when it did not deliver them.
+    /// the read ended with when it did not deliver them. The last read asks only for what is left: a
+    /// reader that already prefetched the next connection hands over a whole 64 KB, and on a loaded
+    /// runner that overshot `chunk.count * 16` with no failure (CI, 2026-11-21).
     private static func drain(_ reader: AVIOReader, expectedBytes: Int) -> (bytes: Int, failure: Int32?) {
         let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 64 * 1024)
         defer { buf.deallocate() }
         var total = 0
         while total < expectedBytes {
-            let n = reader.read(into: buf, size: 64 * 1024)
+            let n = reader.read(into: buf, size: Int32(min(64 * 1024, expectedBytes - total)))
             if n <= 0 { return (total, n) }
             total += Int(n)
         }
@@ -375,5 +386,128 @@ struct LiveStreamRefusalRetryTests {
 
         let failure = #expect(throws: AVIOReaderError.self) { try reader.open() }
         #expect(failure == .hlsPlaylistOnRawLivePath)
+    }
+
+    // MARK: - Short answers that are not refusals
+
+    /// StreamX, 2026-11-19: a channel that is still spinning up answers every request 200 with
+    /// "Channel starting.\n". Labelled as TS, or sent without a length, it is no AE#925 suspect, so
+    /// its 18 bytes counted as a delivering connection and the reader asked again at once: 46,000
+    /// requests in 40 s on loopback, 4,330 in 19 s in their field run.
+    private static let startingNotice = Data("Channel starting.\n".utf8)
+
+    @Test("a live source answering every request with a few bytes is paced and given up on")
+    func tinyAnswersAreBoundedAndGivenUp() throws {
+        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: Self.startingNotice) })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: 256 * 1024)
+
+        #expect(drained.failure == FFmpegErr.eio, "read \(drained.bytes) B without failing")
+        // The never-productive ladder: four paced retries, then out. Slack for the open's own request.
+        #expect(origin.requestCount <= 8, "\(origin.requestCount) requests for \(drained.bytes) B")
+    }
+
+    /// What a charged reconnect writes for this reader. Every rung of the ladder logs one of these,
+    /// so their absence is the property itself; a wall-clock bound stood in for it and tripped once
+    /// in the full suite at 18 s while the reader logged nothing of the kind (2026-12-05).
+    private static func chargedReconnects(_ tap: EngineLogCapture, label: String) -> [String] {
+        let marks = ["faulted", "conn ended at", "stall", "exhausted", "gave up", "no delivery for", "trickle"]
+        return tap.lines.filter { line in
+            line.contains("] \(label) ") && marks.contains { line.contains($0) }
+        }
+    }
+
+    @Test("a live source that ends every connection after real data keeps playing at full pace")
+    func healthyShortConnectionsStayOffTheLadder() throws {
+        // 128 KB: past what any notice is, short of minReconnectProgress, the low-bitrate shape.
+        let chunk = Self.streamBytes(count: 700)
+        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
+        defer { origin.stop() }
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: chunk.count * 16)
+
+        // Sixteen connections: past the never-productive cap and past the full twelve, so a charged
+        // ladder would have given up, not just slowed down.
+        #expect(drained.failure == nil)
+        #expect(drained.bytes == chunk.count * 16)
+        let charged = Self.chargedReconnects(tap, label: label)
+        #expect(charged.isEmpty, "\(charged)")
+        // A source closing its own connections is not a drop the producer should hear about.
+        #expect(reader.lastUnplannedReconnectAt == nil)
+    }
+
+    @Test("a live connection that breaks after real data reconnects at once and is stamped as unplanned")
+    func brokenConnectionAfterDataIsStamped() throws {
+        // 200 KB of a declared 1 MB, then the socket closes: URLSession ends it with an error. The
+        // hold lets the reader drain what came first, so the end lands on an empty window, the
+        // free reconnect path.
+        let first = Self.streamBytes(count: 5_600)
+        let cut = 188 * 1_100
+        let next = Self.streamBytes(count: 700)
+        let origin = try #require(ScriptedOrigin { index in
+            index == 0
+                ? .init(status: 200, body: first, cutAfter: cut, holdBeforeCut: 0.3)
+                : .init(status: 200, body: next)
+        })
+        defer { origin.stop() }
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: cut + next.count)
+
+        #expect(drained.failure == nil)
+        #expect(drained.bytes == cut + next.count)
+        // The live producer reads this stamp to tie a backward PTS jump to a transcode respawn.
+        #expect(reader.lastUnplannedReconnectAt != nil)
+        #expect(origin.requestCount >= 2)
+    }
+
+    @Test("a reader that lags a healthy live source does not charge its connection ends")
+    func laggingReaderDoesNotChargeHealthyEnds() throws {
+        let chunk = Self.streamBytes(count: 700)
+        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
+        defer { origin.stop() }
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        // Small reads with a pause each: every connection ends while the window still holds its
+        // bytes, which is the serve path's refill rather than the empty window's. Before, each of
+        // those ends was logged as a faulted connection and charged to the unproductive streak.
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 16 * 1024)
+        defer { buf.deallocate() }
+        var total = 0
+        while total < chunk.count * 6 {
+            Thread.sleep(forTimeInterval: 0.01)
+            let n = reader.read(into: buf, size: Int32(min(16 * 1024, chunk.count * 6 - total)))
+            if n <= 0 { break }
+            total += Int(n)
+        }
+
+        #expect(total == chunk.count * 6)
+        // The ends this test is about: the reader was still behind when the source closed.
+        let endedAhead = tap.lines.filter { $0.contains("] \(label) live source: connection ended gen=") && !$0.contains("buffered=0KB") }
+        #expect(!endedAhead.isEmpty, "every connection ended on an empty window; the serve path was not reached")
+        let charged = Self.chargedReconnects(tap, label: label)
+        #expect(charged.isEmpty, "\(charged)")
     }
 }

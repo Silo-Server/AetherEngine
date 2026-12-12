@@ -73,6 +73,10 @@ final class HLSOriginRelay: @unchecked Sendable {
     /// and a lazy var raced by two of them can build two sessions where only one is ever
     /// invalidated.
     private let session: URLSession
+    /// Set by `stop()` under `stateLock` before the session is invalidated. A task created on an
+    /// invalidated session raises an uncaught NSException, and the server's threads can still be
+    /// inside a request when the relay is stopped (a stop or a reopen while AVPlayer fetches).
+    private var stopped = false
 
     private let authorization: HTTPRequestAuthorization?
     private let authorizationTimeout: TimeInterval
@@ -85,7 +89,6 @@ final class HLSOriginRelay: @unchecked Sendable {
     /// Media relays have no lifetime deadline. Expiry wakes both network pumps and host callbacks.
     private let deadline: Date?
     private var deadlineWorkItem: DispatchWorkItem?
-    private var stopped = false
     private var authorizationWaits: [UUID: HTTPAuthorizationWait] = [:]
     private var pumps: [UUID: UpstreamPump] = [:]
 
@@ -106,6 +109,10 @@ final class HLSOriginRelay: @unchecked Sendable {
     }
     private var _cappedFetchCount = 0
 
+    /// `LoadOptions.timelineOrigin`: every media playlist this relay serves gets the gap prefix that
+    /// puts the stream on the item's timeline (`RemoteHLSTimelineGap`). nil serves them as rewritten.
+    let timelineOrigin: Double?
+
     /// - Parameters:
     ///   - resourceTimeout: the cap on one transfer's whole lifetime; nil leaves it uncapped, for a
     ///     body that legitimately takes minutes (a server extracting a subtitle track while it serves it).
@@ -115,12 +122,14 @@ final class HLSOriginRelay: @unchecked Sendable {
          deadline: Date? = nil, rawResources: Bool = false,
          onRequestFailure: (@Sendable () -> Void)? = nil,
          maximumHeldBodyBytes: Int = HLSOriginRelay.maximumHeldBodyBytes,
-         maximumPendingBytes: Int = HLSOriginRelay.maximumPendingBytes) {
+         maximumPendingBytes: Int = HLSOriginRelay.maximumPendingBytes,
+         timelineOrigin: Double? = nil) {
         self.rawResources = rawResources
         self.onRequestFailure = onRequestFailure
         self.authorization = authorization
         self.authorizationTimeout = authorizationTimeout
         self.deadline = deadline
+        self.timelineOrigin = timelineOrigin
         heldBodyLimit = maximumHeldBodyBytes
         pendingLimit = maximumPendingBytes
         let config = URLSessionConfiguration.ephemeral
@@ -134,7 +143,7 @@ final class HLSOriginRelay: @unchecked Sendable {
         config.timeoutIntervalForRequest = idleTimeout ?? min(30, (resourceTimeout ?? 60) / 2)
         if let resourceTimeout { config.timeoutIntervalForResource = resourceTimeout }
         session = URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
         if let deadline {
             let expiry = DispatchWorkItem { [weak self] in self?.stop() }
             deadlineWorkItem = expiry
@@ -196,10 +205,11 @@ final class HLSOriginRelay: @unchecked Sendable {
         // ask the host and get back the answer that hides what is being measured. The redirect rule
         // still applies (audit NET-108).
         let session = URLSession(
-            configuration: config, delegate: EngineTLS.redirectDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.redirectDelegate,
+            delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        var request = URLRequest(url: origin)
+        var request = URLRequest(engineURL: origin)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         do {
@@ -432,9 +442,17 @@ final class HLSOriginRelay: @unchecked Sendable {
                         contentType: fetched.contentType ?? "application/octet-stream",
                         contentRange: fetched.contentRange))
             }
-            let rewritten = rewritePlaylist(
+            var rewritten = rewritePlaylist(
                 String(decoding: fetched.body, as: UTF8.self), relativeTo: fetched.url,
                 authority: Self.rewriteAuthority(host: host), port: port, token: token)
+            // After the rewrite, so the gap entries keep their relative, local-only URIs.
+            if let timelineOrigin {
+                do {
+                    rewritten = try RemoteHLSTimelineGap.prefixed(rewritten, origin: timelineOrigin)
+                } catch {
+                    return .answer(Response(status: 502, body: Data(), contentType: "text/plain", contentRange: nil))
+                }
+            }
             // A rewritten body has a different length than the range that produced it, so the
             // partial framing cannot survive. Playlists are small and nothing ranges them.
             return .answer(
@@ -527,7 +545,7 @@ final class HLSOriginRelay: @unchecked Sendable {
                 }
             } catch { reportRequestFailure(); return .failed }
             retryHeaders = nil
-            var request = URLRequest(url: url)
+            var request = URLRequest(engineURL: url)
             for (key, value) in resolved {
                 // Header ownership is independent of case. The application cannot change byte
                 // selection, routing, or framing by returning a header dictionary.
@@ -551,7 +569,8 @@ final class HLSOriginRelay: @unchecked Sendable {
                 // A failed socket write can be an intentional AVIO seek/prefetch cancellation;
                 // it does not mean the origin refused the resource.
                 return result
-            case .redirect(let destination):
+            case .redirect(let location):
+                let destination = RedirectHeaderPolicy.upgradedDowngrade(location, from: url) ?? location
                 redirects += 1
                 guard redirects <= 10, Self.originKey(for: destination) != nil else {
                     reportRequestFailure()

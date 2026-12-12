@@ -27,6 +27,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
     private var _ignoresRange = false
     private var _stalled: Set<String> = []
     private var _stallsSuffixRanges = false
+    private var _cuts: [String: Int] = [:]
 
     init?() {
         guard let listener = LoopbackListener(backlog: 32) else { return nil }
@@ -57,6 +58,16 @@ final class RangeFilesOrigin: @unchecked Sendable {
         get { lock.withLock { _stallsSuffixRanges } }
         set { lock.withLock { _stallsSuffixRanges = newValue } }
     }
+
+    /// The next `count` ranged answers on `path` that do not start at byte 0 announce the whole range
+    /// and send only its first half before the connection closes: a body cut off part-way. Whether the
+    /// client is handed the half before it sees the early end is up to its network stack.
+    func cutOff(_ path: String, count: Int = 1) {
+        lock.withLock { _cuts[path, default: 0] += count }
+    }
+
+    /// Cuts asked for with `cutOff` and not made yet.
+    var cutsLeft: Int { lock.withLock { _cuts.values.reduce(0, +) } }
 
     var requests: [Request] { lock.withLock { _requests } }
 
@@ -141,11 +152,17 @@ final class RangeFilesOrigin: @unchecked Sendable {
             }
         }
         let body = size == 0 ? Data() : file.data.subdata(in: start..<(end + 1))
+        let cut = partial && start > 0 && body.count > 1 && lock.withLock { () -> Bool in
+            guard let left = _cuts[path], left > 0 else { return false }
+            _cuts[path] = left - 1
+            return true
+        }
         var head = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
         head += "Content-Type: \(file.contentType)\r\nContent-Length: \(body.count)\r\n"
         if partial { head += "Content-Range: bytes \(start)-\(end)/\(size)\r\n" }
         head += "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"
-        send(fd, Data(head.utf8) + (method == "HEAD" ? Data() : body))
+        send(fd, Data(head.utf8) + (method == "HEAD" ? Data() : cut ? body.prefix(body.count / 2) : body))
+
     }
 
     private func send(_ fd: Int32, _ data: Data) {

@@ -7,6 +7,8 @@ import AetherLibavutil
 /// The remix (channel cap, centre lift) happens before this, in the caller's resampler. The graph
 /// takes that interleaved Float32 and runs, in order:
 ///
+/// - the loudness target's gain (`LoudnessNormalizer`, AE#1036), applied here in Swift before the
+///   graph sees the samples, and only while the full chain (and with it the limiter) is built.
 /// - `dialoguenhance` + `pan` on a stereo output whose source has no centre: the filter extracts
 ///   the dialogue into a third channel and `pan` folds it back onto both sides at the asked gain.
 ///   Measured against a mid/side lift on a stereo mix of centred speech and wide music, it separates
@@ -46,15 +48,26 @@ final class AudioShapingGraph {
     let latency: Int
     /// The latency of the chain actually built; 0 once `reset()` fell back to the passthrough.
     private var builtLatency = 0
+    /// Whether the full chain is built, limiter included; false on the passthrough fallback.
+    private var builtFull = false
+    /// AE#1036; nil without a loudness target. Outlives `reset()`, so a seek keeps the measurement.
+    let normalizer: LoudnessNormalizer?
+    private var gained: [Float] = []
+    /// The loudness target's gain in force, in dB; nil without a target.
+    var loudnessGainDB: Double? { normalizer?.gainDB }
 
     private var graph: UnsafeMutablePointer<AVFilterGraph>?
     private var source: UnsafeMutablePointer<AVFilterContext>?
     private var sink: UnsafeMutablePointer<AVFilterContext>?
     private var inputSamples: Int64 = 0
     private var trimRemaining = 0
-    private var ended = false
+    /// True once `drain` ran; the graph takes no input until `reset()`.
+    private(set) var ended = false
     /// Caller pts per queued input chunk, in samples; nil where the caller had none.
     private var pending: [(pts: Int64?, count: Int)] = []
+
+    /// Whether this graph runs `dialoguenhance`.
+    var enhancesDialogue: Bool { latency > 0 }
 
     /// Whether `dialoguenhance` runs: stereo out, no front centre in the source to lift directly.
     static func usesStereoDialogueEnhance(shaping: AudioShaping, outputChannels: Int32, sourceHasCentre: Bool) -> Bool {
@@ -102,10 +115,10 @@ final class AudioShapingGraph {
     /// nil when the graph cannot be built (a filter missing from the FFmpeg build, an option it
     /// refuses); the caller then plays unshaped and says so.
     init?(shaping: AudioShaping, sampleRate: Int32, layout: UnsafePointer<AVChannelLayout>,
-          sourceHasCentre: Bool, outputFormat: AVSampleFormat) {
-        var described = [CChar](repeating: 0, count: 64)
-        guard av_channel_layout_describe(layout, &described, described.count) >= 0 else { return nil }
-        let layoutDescription = String(cString: described)
+          sourceHasCentre: Bool, outputFormat: AVSampleFormat, normalizer carried: LoudnessNormalizer? = nil) {
+        // Through the demuxer's describe, whose buffer fits a 16-channel custom layout: a 64-byte one cut
+        // a 9.1.6 bed's speaker list short, abuffer refused the string, and the bed played unshaped.
+        guard let layoutDescription = Demuxer.channelLayoutDescription(layout) else { return nil }
         let enhance = Self.usesStereoDialogueEnhance(shaping: shaping, outputChannels: layout.pointee.nb_channels,
                                                       sourceHasCentre: sourceHasCentre)
         self.chain = Self.chain(shaping: shaping, stereoDialogueEnhance: enhance,
@@ -115,11 +128,16 @@ final class AudioShapingGraph {
         self.channels = layout.pointee.nb_channels
         self.layoutDescription = layoutDescription
         self.latency = enhance ? Self.dialogueEnhanceLatency(sampleRate: sampleRate) : 0
+        self.normalizer = carried ?? shaping.clamped.loudnessTargetLUFS.map {
+            LoudnessNormalizer(targetLUFS: $0, maxGainDB: AudioShaping.maxLoudnessGainDB,
+                               sampleRate: sampleRate, layout: layout)
+        }
         av_channel_layout_copy(&inputLayout, layout)
         guard build(chain, latency: latency) else {
             free()
             return nil
         }
+        builtFull = true
     }
 
     deinit {
@@ -166,7 +184,12 @@ final class AudioShapingGraph {
     /// Drop everything in flight, for a seek or a restart: the filters keep history (the limiter's
     /// lookahead, the compressor's envelope, the enhancer's window) that belongs to the old position.
     func reset() {
-        guard !build(chain, latency: latency) else { return }
+        normalizer?.resetFilters()
+        if build(chain, latency: latency) {
+            builtFull = true
+            return
+        }
+        builtFull = false
         if build(passthroughChain, latency: 0) {
             EngineLog.emit("[AudioShaping] filter graph could not be rebuilt; audio passes unshaped", category: .session)
         } else {
@@ -182,7 +205,16 @@ final class AudioShapingGraph {
                  emit: ([UnsafeMutableRawPointer?], Int, Int64?) -> Void) {
         guard frames > 0, !ended, graph != nil else { return }
         pending.append((pts, frames))
-        push(samples, frames: frames)
+        if let normalizer, builtFull {
+            let count = frames * Int(channels)
+            if gained.count < count { gained = [Float](repeating: 0, count: count) }
+            gained.withUnsafeMutableBufferPointer { out in
+                normalizer.process(samples, into: out.baseAddress!, frames: frames)
+                push(UnsafePointer(out.baseAddress!), frames: frames)
+            }
+        } else {
+            push(samples, frames: frames)
+        }
         pull(emit: emit)
     }
 

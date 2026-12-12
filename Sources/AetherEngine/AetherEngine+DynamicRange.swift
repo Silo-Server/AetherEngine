@@ -57,7 +57,8 @@ extension AetherEngine {
     /// `servingMasterPlaylist`: an AirPlay receiver that refused an HDR master is handed `media.m3u8`
     /// while the session goes on serving the master locally.
     func mountedLoopbackRouteVideoFormat(session: HLSVideoEngine, primaryMasterMounted: Bool) -> VideoFormat {
-        Self.loopbackRouteVideoFormat(
+        routeLeftPrimaryMaster = session.servedDolbyVisionNeedsMasterBrand && !primaryMasterMounted
+        return Self.loopbackRouteVideoFormat(
             clampedFormat: sessionClampedVideoFormat,
             servedRange: session.servedVideoRange,
             dolbyVisionNeedsMasterBrand: session.servedDolbyVisionNeedsMasterBrand,
@@ -131,9 +132,24 @@ extension AetherEngine {
         titleChanged ? DynamicRangeSourceInputs(stream: reopenedVideoStream) : nil
     }
 
+    /// A `hdr10PlusHandling` correction. The HDR10+ the outgoing session saw says nothing about what the
+    /// rebuilt one presents, and a rebuild keeps the evidence otherwise, so a switch to `.strip` went on
+    /// reading `.hdr10Plus` and refusing video processing. The rebuilt session detects HDR10+ again where it
+    /// keeps it (`.keep`, or an AV1 source the native path does not strip). `.hdr10Plus` only ever comes
+    /// from that evidence, so `.hdr10` is the label without it.
+    func forgetHDR10PlusEvidence() {
+        sourceCarriesHDR10PlusMetadata = false
+        if sourceVideoFormat == .hdr10Plus { sourceVideoFormat = .hdr10 }
+        if routeVideoFormat == .hdr10Plus { routeVideoFormat = .hdr10 }
+        if videoFormat == .hdr10Plus { videoFormat = .hdr10 }
+    }
+
     /// Adopt a reopened title's source inputs. The HDR10+ evidence belonged to the outgoing title; the
     /// rebuilt session detects the new one's T.35 payload itself.
     func adoptRebuildSourceInputs(_ inputs: DynamicRangeSourceInputs) {
+        // First: the `sourceDVProfile` sinks may read `sessionDolbyVisionHandling`, and the outgoing title's
+        // RPU reading would correct the new title's record there (AE#532). The new title has not been read.
+        sourceDolbyVisionRPUProfile = nil
         sourceDVBLCompatID = inputs.dvBLCompatID
         sourceDolbyVisionBaseLayerPresentable = inputs.baseLayerPresentable
         sourceVideoFormat = inputs.format
@@ -191,7 +207,9 @@ extension AetherEngine {
         routeFormat: VideoFormat,
         presentedFormat: VideoFormat,
         panelNeedsConfirmation: Bool,
-        hdrSentToPanel: Bool
+        hdrSentToPanel: Bool,
+        displayShowsHDR: Bool = true,
+        panelAssertedHDR: Bool = false
     ) -> VideoDynamicRangeState? {
         switch route {
         case .none:
@@ -199,8 +217,12 @@ extension AetherEngine {
         case .audio:
             return .confirmed(.sdr)
         case .remoteBypass:
-            // AVFoundation plays the origin and reports the item's own range; `videoFormat` mirrors it.
-            return .confirmed(presentedFormat)
+            // AVFoundation plays the origin and reports the item's own range; `videoFormat` mirrors it
+            // unclamped. A display not eligible for HDR gets it tone-mapped, and on tvOS nothing proves the
+            // panel took it unless the host asserts it.
+            guard displayShowsHDR, presentedFormat != .sdr else { return .confirmed(.sdr) }
+            guard panelNeedsConfirmation, !panelAssertedHDR else { return .confirmed(presentedFormat) }
+            return .unconfirmedSent(presentedFormat)
         case .software:
             // Nothing is offered to the panel here that it can refuse: on a panel in SDR the system
             // tone-maps the layer, and the panel probe republishes `videoFormat` if it turns out HDR.
@@ -225,12 +247,16 @@ extension AetherEngine {
         // no observed table (nil) is no evidence either way, unlike `sessionDisplayEligibleForHDR`.
         let displayShowsHDR = Self.dynamicRangeNeedsPanelConfirmation || loadedOptions.panelIsInHDRMode
             || sessionObservedDisplayCaps?.assertingDolbyVision(loadedOptions.panelPresentsDolbyVision).supportsHDR != false
-        guard let next = Self.dynamicRangeState(
+        // Nothing plays after a failure, whatever a late mirror (the remote item's format) still writes.
+        let failed: Bool = if case .error = state { true } else { false }
+        guard let next = failed ? .confirmed(.sdr) : Self.dynamicRangeState(
             route: videoRoute,
             routeFormat: displayShowsHDR ? routeVideoFormat : .sdr,
             presentedFormat: videoFormat,
             panelNeedsConfirmation: Self.dynamicRangeNeedsPanelConfirmation,
-            hdrSentToPanel: nativeVideoSession?.servingMasterPlaylist == true
+            hdrSentToPanel: nativeVideoSession?.servingMasterPlaylist == true,
+            displayShowsHDR: displayShowsHDR,
+            panelAssertedHDR: loadedOptions.panelIsInHDRMode
         ), next != dynamicRangeState else { return }
         EngineLog.emit(
             "[AetherEngine] dynamicRangeState \(dynamicRangeState) -> \(next) (route=\(videoRoute.rawValue) "
@@ -241,8 +267,8 @@ extension AetherEngine {
 
     /// The session left its primary master (the startup gate's reduced master or media fallback, or a
     /// display refusal's media fallback). Neither carries the SUPPLEMENTAL-CODECS brand, so a
-    /// cross-compatible Dolby Vision route now presents its base layer; recompute either way, since the
-    /// master flag and the refusal are inputs too.
+    /// cross-compatible Dolby Vision route now presents its base layer, and the macOS label upgrade may not
+    /// raise it again. Recompute either way, since whether the master is served is an input too.
     func noteSessionLeftPrimaryMaster(_ session: HLSVideoEngine) {
         noteSessionLeftPrimaryMaster(
             servedRange: session.servedVideoRange,
@@ -251,6 +277,7 @@ extension AetherEngine {
 
     func noteSessionLeftPrimaryMaster(servedRange: HLSVideoRange, dolbyVisionNeedsMasterBrand: Bool) {
         if dolbyVisionNeedsMasterBrand {
+            routeLeftPrimaryMaster = true
             let base = Self.baseLayerRouteVideoFormat(routeVideoFormat, servedRange: servedRange)
             routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(base) : base
         }
@@ -260,13 +287,14 @@ extension AetherEngine {
     /// Back to the idle value, on stop and at the start of a new load. The route's own format goes first,
     /// so the `videoFormat` reset that follows cannot recompute a stale route into the published state.
     /// `publishing` false keeps the published state for a session-preserving reload that passes through
-    /// `load()` (a URL source's AirPlay swap or background return, `nextLoadKeepsDynamicRange`), which,
+    /// `load()` (a URL source's AirPlay swap or background return, `loadKeepsDynamicRange`), which,
     /// like the custom-source rebuild, keeps it until its route remounts; a failure publishes SDR in
     /// `publishError`.
     func resetDynamicRangeState(publishing: Bool) {
         sessionClampedVideoFormat = .sdr
         sessionVideoBaseTransfer = AVCOL_TRC_UNSPECIFIED
         routeVideoFormat = .sdr
+        routeLeftPrimaryMaster = false
         if publishing { dynamicRangeState = .confirmed(.sdr) }
     }
 

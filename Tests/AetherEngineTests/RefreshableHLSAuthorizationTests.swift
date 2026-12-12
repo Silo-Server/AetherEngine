@@ -19,6 +19,25 @@ struct RefreshableHLSAuthorizationTests {
     }
 
     @MainActor
+    @Test("A software preference cannot bypass the HLS request provider",
+          arguments: [DecodePath.automatic, .software])
+    func authorizedPlaylistStaysOnRelay(path: DecodePath) async throws {
+        let origin = try await AuthorizationOrigin()
+        defer { origin.stop() }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let options = LoadOptions(
+            httpHeaders: ["X-Static": "unused"],
+            httpRequestAuthorization: HTTPRequestAuthorization { _, _ in ["X-Provider": "current"] },
+            nativeRemoteHLS: true, autoplay: false, preferredDecodePath: path)
+        try await engine.load(url: origin.url("/media.m3u8"), options: options)
+        #expect(engine.remoteHLSSubtitleProxy?.server.relay != nil)
+        #expect(!engine.currentEscalationAvailability.finitePlaylist)
+        // Ingest probes finish before load returns. AVPlayer may already have started its own fetch.
+        #expect(origin.requests.allSatisfy { $0["x-provider"] == "current" && $0["x-static"] == nil })
+    }
+
+    @MainActor
     @Test("A required relay failure cannot silently load the original URL")
     func unavailableRequiredRelayFailsLoad() async throws {
         let engine = try AetherEngine()

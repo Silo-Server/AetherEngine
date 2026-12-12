@@ -6,6 +6,8 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 import AetherEngine
+import os
+import Vision
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -55,7 +57,9 @@ struct AudioShapingSwitchRequest {
     let delayMilliseconds: Int
 }
 
-/// `off`, or a comma list of `ch=N`, `dialogue=DB` and `night` (the engine's night preset).
+/// `off`, or a comma list of `ch=N`, `dialogue=DB`, `night` (the engine's night preset),
+/// `gain=DB` (a plain gain: a 1:1 compressor with that makeup), `loudness=LUFS` (AE#1036) and
+/// `lfe=DB` (the LFE level in a fold that drops it, AE#1044) and `binaural` (headphone render).
 func parseAudioShapingSpec(_ spec: String) -> AudioShaping? {
     var shaping = AudioShaping()
     guard spec != "off" else { return shaping }
@@ -65,6 +69,12 @@ func parseAudioShapingSpec(_ spec: String) -> AudioShaping? {
         case ("ch", let v?): guard let n = Int(v) else { return nil }; shaping.maxChannels = n
         case ("dialogue", let v?): guard let db = Double(v) else { return nil }; shaping.dialogueGainDB = db
         case ("night", nil): shaping.compressor = .night
+        case ("gain", let v?):
+            guard let db = Double(v) else { return nil }
+            shaping.compressor = .init(thresholdDB: 0, ratio: 1, makeupGainDB: db)
+        case ("loudness", let v?): guard let lufs = Double(v) else { return nil }; shaping.loudnessTargetLUFS = lufs
+        case ("lfe", let v?): guard let db = Double(v) else { return nil }; shaping.lfeMixDB = db
+        case ("binaural", nil): shaping.binaural = true
         default: return nil
         }
     }
@@ -90,6 +100,7 @@ enum LoadOptionChange {
     case preferredAudioLanguages([String])
     case decodePath(DecodePath)
     case dolbyVisionHandling(DolbyVisionHandling)
+    case untaggedVideoColor(UntaggedVideoColor)
     case preferDualLayerDolbyVision(Bool)
     case isLive(Bool)
     case autoplay(Bool)
@@ -101,6 +112,7 @@ enum LoadOptionChange {
         case .preferredAudioLanguages(let langs): return "preferredAudioLanguages=\(langs.joined(separator: ","))"
         case .decodePath(let path): return "preferredDecodePath=\(path.rawValue)"
         case .dolbyVisionHandling(let handling): return "dolbyVisionHandling=\(handling.rawValue)"
+        case .untaggedVideoColor(let color): return "untaggedVideoColor=\(color)"
         case .preferDualLayerDolbyVision(let flag): return "preferDualLayerDolbyVision=\(flag)"
         case .isLive(let value): return "isLive=\(value)"
         case .autoplay(let value): return "autoplay=\(value)"
@@ -114,6 +126,7 @@ enum LoadOptionChange {
         case .preferredAudioLanguages(let langs): options.preferredAudioLanguages = langs
         case .decodePath(let path): options.preferredDecodePath = path
         case .dolbyVisionHandling(let handling): options.dolbyVisionHandling = handling
+        case .untaggedVideoColor(let color): options.untaggedVideoColor = color
         case .preferDualLayerDolbyVision(let flag): options.preferDualLayerDolbyVision = flag
         case .isLive(let value): options.isLive = value
         case .autoplay(let value): options.autoplay = value
@@ -126,26 +139,35 @@ enum LoadOptionChange {
 /// and optionally activate an embedded subtitle track (`--subs <codec-or-lang>`)
 /// and log every overlay cue that arrives. Repro harness for "loads but never
 /// plays" reports and for live teletext end-to-end validation (#107).
-func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveCushion: Double? = nil, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool = false, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, startPosition: Double? = nil, mallocCensus: Bool = false, forceSoftware: Bool = false, softwareEscalation: Bool = true,
+func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool = false, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, mallocCensus: Bool = false, forceSoftware: Bool = false, softwareEscalation: Bool = true,
                     censusThresholdMB: Int? = nil, censusHz: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false,
                     sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil,
-                    teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil,
+                    teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, subtitleReach: SubtitleReachRequest? = nil,
                     audioDelayMs: Int = 0, audioDelaySwitches: [AudioDelaySwitchRequest] = [],
                     audioShaping: AudioShaping = AudioShaping(), audioShapingSwitches: [AudioShapingSwitchRequest] = [],
                     pausedMount: Bool = false,
                     optionCorrection: LoadOptionCorrectionRequest? = nil,
-                    sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = false, objectAudioRendering: ObjectAudioRendering = .off, declaredDuration: Double? = nil,
+                    sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = true, objectAudioRendering: ObjectAudioRendering = .off, rendersDTSX: Bool = true, declaredDuration: Double? = nil,
                     httpHeaders: [String: String] = [:],
+                    decryption: ClearKeyDecryption? = nil,
                     deinterlaceFieldRate: DeinterlaceFieldRate = .field,
+                    deinterlaceDecomb: Bool = false,
+                    inverseTelecine: InverseTelecineMode = .auto,
                     assertDolbyVision: Bool = false,
                     preserveASSMarkup: Bool = false,
                     skipAttachments: Bool = false,
                     probeSizeBytes: Int64? = nil,
                     maxAnalyzeDurationMicros: Int64? = nil,
+                    attachmentsAtOpen: Bool = false,
+                    attachmentsAtFirstFrame: Bool = false,
+                    serveIFrames: Bool = false,
+                    bitmapText: Bool = false,
                     dolbyVisionHandling: DolbyVisionHandling = .automatic, preferDualLayerDolbyVision: Bool = false,
                     dualLayerRoute: DualLayerRoute = .softwareHost,
-                    upscalesLowResolutionVideo: Bool = false,
-                    attachSurface: Bool = false, record: URL? = nil) -> Int32 {
+                    upscalesLowResolutionVideo: Bool = false, upscaleScaler: UpscaleScaler = .automatic, upscalesFullHDVideo: Bool = false,
+                    ewaLanczos: EWALanczosSettings? = nil,
+                    videoProcessing: VideoProcessingOptions? = nil,
+                    attachSurface: Bool = false, record: URL? = nil, readinessBudget: Double? = nil, timelineOrigin: Double? = nil) -> Int32 {
     EngineLog.handler = { print($0) }
     if mallocCensus {
         AetherEngine.setLargeAllocationCensusEnabled(
@@ -167,7 +189,7 @@ func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liv
     // CFRunLoopRun, not a blocking semaphore: AetherEngine is @MainActor, so parking the main thread would deadlock the executor.
     let box = UncheckedBox<Int32?>(nil)
     Task { @MainActor in
-        box.value = await playSmokeTest(url: url, seconds: seconds, live: live, forceSoftware: forceSoftware, softwareEscalation: softwareEscalation, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: fastZap, liveStartImmediately: liveStartImmediately, liveCushion: liveCushion, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, startPosition: startPosition, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars, audioSwitch: audioSwitch, teletextPage: teletextPage, teletextSwitch: teletextSwitch, audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches, audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches, pausedMount: pausedMount, optionCorrection: optionCorrection, sequentialOrigin: sequentialOrigin, maxConcurrentRequests: maxConcurrentRequests, heldConnection: heldConnection, progressiveSegments: progressiveSegments, objectAudioRendering: objectAudioRendering, preferDualLayerDolbyVision: preferDualLayerDolbyVision, dualLayerRoute: dualLayerRoute, upscalesLowResolutionVideo: upscalesLowResolutionVideo, attachSurface: attachSurface, declaredDuration: declaredDuration, httpHeaders: httpHeaders, deinterlaceFieldRate: deinterlaceFieldRate, assertDolbyVision: assertDolbyVision, preserveASSMarkup: preserveASSMarkup, skipAttachments: skipAttachments, probeSizeBytes: probeSizeBytes, maxAnalyzeDurationMicros: maxAnalyzeDurationMicros, dolbyVisionHandling: dolbyVisionHandling, record: record)
+        box.value = await playSmokeTest(url: url, seconds: seconds, live: live, forceSoftware: forceSoftware, softwareEscalation: softwareEscalation, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: fastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: startPosition, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars, audioSwitch: audioSwitch, teletextPage: teletextPage, teletextSwitch: teletextSwitch, subtitleReach: subtitleReach, audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches, audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches, pausedMount: pausedMount, optionCorrection: optionCorrection, sequentialOrigin: sequentialOrigin, maxConcurrentRequests: maxConcurrentRequests, heldConnection: heldConnection, progressiveSegments: progressiveSegments, objectAudioRendering: objectAudioRendering, rendersDTSX: rendersDTSX, preferDualLayerDolbyVision: preferDualLayerDolbyVision, dualLayerRoute: dualLayerRoute, upscalesLowResolutionVideo: upscalesLowResolutionVideo, upscaleScaler: upscaleScaler, upscalesFullHDVideo: upscalesFullHDVideo, ewaLanczos: ewaLanczos, videoProcessing: videoProcessing, attachSurface: attachSurface, declaredDuration: declaredDuration, httpHeaders: httpHeaders, decryption: decryption, deinterlaceFieldRate: deinterlaceFieldRate, deinterlaceDecomb: deinterlaceDecomb, inverseTelecine: inverseTelecine, assertDolbyVision: assertDolbyVision, preserveASSMarkup: preserveASSMarkup, skipAttachments: skipAttachments, probeSizeBytes: probeSizeBytes, maxAnalyzeDurationMicros: maxAnalyzeDurationMicros, attachmentsAtOpen: attachmentsAtOpen, attachmentsAtFirstFrame: attachmentsAtFirstFrame, serveIFrames: serveIFrames, bitmapText: bitmapText, dolbyVisionHandling: dolbyVisionHandling, record: record, readinessBudget: readinessBudget, timelineOrigin: timelineOrigin)
         CFRunLoopStop(CFRunLoopGetMain())
     }
     CFRunLoopRun()
@@ -493,13 +515,22 @@ private func seekIntentDrill(
 }
 
 @MainActor
-private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware: Bool = false, softwareEscalation: Bool = true, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveCushion: Double? = nil, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, startPosition: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false, sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil, teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, audioDelayMs: Int = 0, audioDelaySwitches: [AudioDelaySwitchRequest] = [], audioShaping: AudioShaping = AudioShaping(), audioShapingSwitches: [AudioShapingSwitchRequest] = [], pausedMount: Bool = false, optionCorrection: LoadOptionCorrectionRequest? = nil, sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = false, objectAudioRendering: ObjectAudioRendering = .off, preferDualLayerDolbyVision: Bool = false, dualLayerRoute: DualLayerRoute = .softwareHost, upscalesLowResolutionVideo: Bool = false, attachSurface: Bool = false, declaredDuration: Double? = nil, httpHeaders: [String: String] = [:], deinterlaceFieldRate: DeinterlaceFieldRate = .field, assertDolbyVision: Bool = false, preserveASSMarkup: Bool = false, skipAttachments: Bool = false, probeSizeBytes: Int64? = nil, maxAnalyzeDurationMicros: Int64? = nil, dolbyVisionHandling: DolbyVisionHandling = .automatic, record: URL? = nil) async -> Int32 {
+private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware: Bool = false, softwareEscalation: Bool = true, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false, sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil, teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, subtitleReach: SubtitleReachRequest? = nil, audioDelayMs: Int = 0, audioDelaySwitches: [AudioDelaySwitchRequest] = [], audioShaping: AudioShaping = AudioShaping(), audioShapingSwitches: [AudioShapingSwitchRequest] = [], pausedMount: Bool = false, optionCorrection: LoadOptionCorrectionRequest? = nil, sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = true, objectAudioRendering: ObjectAudioRendering = .off, rendersDTSX: Bool = true, preferDualLayerDolbyVision: Bool = false, dualLayerRoute: DualLayerRoute = .softwareHost, upscalesLowResolutionVideo: Bool = false, upscaleScaler: UpscaleScaler = .automatic, upscalesFullHDVideo: Bool = false, ewaLanczos: EWALanczosSettings? = nil, videoProcessing: VideoProcessingOptions? = nil, attachSurface: Bool = false, declaredDuration: Double? = nil, httpHeaders: [String: String] = [:], decryption: ClearKeyDecryption? = nil, deinterlaceFieldRate: DeinterlaceFieldRate = .field, deinterlaceDecomb: Bool = false, inverseTelecine: InverseTelecineMode = .auto, assertDolbyVision: Bool = false, preserveASSMarkup: Bool = false, skipAttachments: Bool = false, probeSizeBytes: Int64? = nil, maxAnalyzeDurationMicros: Int64? = nil, attachmentsAtOpen: Bool = false, attachmentsAtFirstFrame: Bool = false, serveIFrames: Bool = false, bitmapText: Bool = false, dolbyVisionHandling: DolbyVisionHandling = .automatic, record: URL? = nil, readinessBudget: Double? = nil, timelineOrigin: Double? = nil) async -> Int32 {
     let engine: AetherEngine
     do {
         engine = try AetherEngine()
     } catch {
         print("engine init failed: \(error.localizedDescription)")
         return 1
+    }
+    if let name = liveReopenParameter {
+        engine.liveReopenURL = { url in liveReopenURL(url, freshening: name) }
+    }
+    // AE#929: the host's declared subtitle offset reach, which sizes the retained bitmap windows.
+    // AE#1031: per direction when asked.
+    if let subtitleReach, subtitleReach.isSet {
+        subtitleReach.apply(to: engine)
+        print("  SUBTITLE offset reach later=\(engine.maximumSubtitleDelaySeconds)s earlier=\(engine.maximumSubtitleAdvanceSeconds)s")
     }
 
     var cancellables = Set<AnyCancellable>()
@@ -510,7 +541,11 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     // host still carries. `DROP` and the closing `WINDOW` dump are what make a claim about what the
     // host holds measurable, which is the shape every report of this kind arrives in.
     var presentCueIDs: Set<Int> = []
+    var readCueIDs: Set<Int> = []
     var lastCues: [SubtitleCue] = []
+    engine.timelineGapSeek.sink { target in
+        print(String(format: "  TIMELINEGAP target=%.2f", target))
+    }.store(in: &cancellables)
     engine.$subtitleCues.sink { cues in
         let ids = Set(cues.map(\.id))
         for gone in presentCueIDs.subtracting(ids).sorted() {
@@ -521,6 +556,14 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         // closing dump of `cues` reports nothing carried and hides the whole session.
         if !cues.isEmpty { lastCues = cues }
         for cue in cues {
+            // AE#1114: the reading arrives as a republish of a cue already seen, so it gets its own line.
+            if let read = cue.recognizedText, !readCueIDs.contains(cue.id) {
+                readCueIDs.insert(cue.id)
+                let lines = read.lines.map { String(format: "'%@' %.2f", $0.text, $0.confidence) }
+                print(String(format: "  TEXT #%d %@ level=%@ language=%@ at=%.2f", cue.id,
+                             lines.isEmpty ? "(nothing readable)" : lines.joined(separator: " | "),
+                             "\(read.level)", read.language ?? "unpinned", engine.currentTime))
+            }
             if let prevEnd = seenCueEnds[cue.id] {
                 if prevEnd != cue.endTime {
                     seenCueEnds[cue.id] = cue.endTime
@@ -539,8 +582,26 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                 body = "'\(flat)' [\(colours) colour run(s)]"
             case .image: body = "[bitmap]"
             }
-            print(String(format: "  CUE #%d %.2f-%.2f %@", cue.id, cue.startTime, cue.endTime, body))
+            // AE#1021: the clock at arrival, so how far ahead of the playhead a cue lands is readable.
+            print(String(format: "  CUE #%d %.2f-%.2f %@ at=%.2f", cue.id, cue.startTime, cue.endTime, body,
+                         engine.currentTime))
         }
+    }.store(in: &cancellables)
+
+    // AE#1022: CUE says a cue ARRIVED, which is not what a viewer sees. A cue kept across a seek
+    // never arrives again, and one that arrives after its own end is never seen at all. ONSCREEN
+    // samples what a host overlay draws (the cues covering the playhead) four times a second and
+    // prints each change, which is the observable a landing report is measured in.
+    var lastOnScreen: [Double]? = nil
+    Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { _ in
+        let playhead = engine.sourceTime
+        let covering = engine.subtitleCues
+            .filter { $0.startTime <= playhead && $0.endTime > playhead }
+            .map(\.startTime).sorted()
+        guard covering != lastOnScreen else { return }
+        lastOnScreen = covering
+        let starts = covering.isEmpty ? "-" : covering.map { String(format: "%.2f", $0) }.joined(separator: ",")
+        print(String(format: "  ONSCREEN %@ at=%.2f", starts, playhead))
     }.store(in: &cancellables)
 
     // #315: the cover-lift edge, stamped from the load call. Both transitions are printed: the
@@ -556,6 +617,24 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                          ready ? "true" : "false", elapsed))
         }
         .store(in: &cancellables)
+    // AE#1129: when the fonts land, on the same clock. Empty publications are the load's reset.
+    engine.$fontAttachments
+        .filter { !$0.isEmpty }
+        .sink { fonts in
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1e9
+            let bytes = fonts.reduce(0) { $0 + $1.data.count }
+            print(String(format: "  FONTS count=%d bytes=%d t+%.2fs", fonts.count, bytes, elapsed))
+        }
+        .store(in: &cancellables)
+    // AE#1226: where the read stands, also for a file without fonts, where no FONTS line comes.
+    engine.$attachmentReadState
+        .removeDuplicates()
+        .dropFirst()
+        .sink { readState in
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1e9
+            print(String(format: "  ATTACHMENTS %@ t+%.2fs", String(describing: readState), elapsed))
+        }
+        .store(in: &cancellables)
 
     // AE#440: the 1 Hz tick samples `phase`, which is too coarse to tell a start signal from the
     // moment the rate actually rolls. Every edge, stamped from the same load clock as FIRSTFRAME,
@@ -566,6 +645,19 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         .sink { phase in
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1e9
             print(String(format: "  PHASE %@ t+%.2fs", String(describing: phase), elapsed))
+        }
+        .store(in: &cancellables)
+
+    // AE#1168: how far each rebuffer is from resuming, as a host would draw it.
+    engine.$rebufferProgress
+        .removeDuplicates()
+        .dropFirst()
+        .sink { reading in
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1e9
+            func fmt(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "-" }
+            guard let reading else { print(String(format: "  REBUFFER end t+%.2fs", elapsed)); return }
+            print(String(format: "  REBUFFER buffered=%@ target=%@ fraction=%@ t+%.2fs",
+                         fmt(reading.bufferedSeconds), fmt(reading.targetSeconds), fmt(reading.fraction), elapsed))
         }
         .store(in: &cancellables)
 
@@ -587,14 +679,27 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         .sink { u in
             print("  UPSCALE \(Int(u.sourceSize.width))x\(Int(u.sourceSize.height)) -> "
                   + "\(Int(u.targetSize.width))x\(Int(u.targetSize.height)) "
-                  + "ml=\(u.mlScale.map { String(format: "%g", $0) } ?? "-")"
+                  + "ml=\(u.mlScale.map { String(format: "%g", $0) } ?? "-") scaler=\(u.scaler)"
+                  + (u.ewaLanczos.map { " ewa=\($0.filter.libplaceboName)" } ?? "")
                   + (u.disabledReason.map { " disabled: \($0)" } ?? ""))
         }
         .store(in: &cancellables)
 
-    let options = LoadOptions(
+    // #957: the picture processing's own status, published on its first frame and again if it switches off.
+    engine.$activeVideoProcessing
+        .compactMap { $0 }
+        .removeDuplicates()
+        .sink { p in
+            print("  PROCESSING " + p.stages.map(\.rawValue).joined(separator: "+")
+                  + String(format: " %g nit (%@) -> %g nit", p.sourcePeakNits, p.sourcePeak.rawValue, p.targetPeakNits)
+                  + (p.disabledReason.map { " disabled: \($0)" } ?? ""))
+        }
+        .store(in: &cancellables)
+
+    var options = LoadOptions(
         suppressDisplayCriteria: true,
         httpHeaders: httpHeaders,
+        decryption: decryption,
         // AE#493: the Dolby Vision claim a macOS host has to make itself, because there is no per-mode
         // capability API to read there. Without the flag a Mac run cannot exercise the DV route at all,
         // which is how the reporter ended up A/B-ing a local patch instead of a session option.
@@ -604,14 +709,22 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         preferDualLayerDolbyVision: preferDualLayerDolbyVision,
         dualLayerRoute: dualLayerRoute,
         upscalesLowResolutionVideo: upscalesLowResolutionVideo,
+        upscaleScaler: upscaleScaler, upscalesFullHDVideo: upscalesFullHDVideo,
+        ewaLanczos: ewaLanczos,
+        videoProcessing: videoProcessing,
         panelPresentsDolbyVision: assertDolbyVision,
         objectAudioRendering: objectAudioRendering,
+        rendersDTSXObjectAudio: rendersDTSX,
         isLive: live,
         dvrWindowSeconds: dvrWindow,
         liveJoinProfile: fastZap ? .fastZap : .standard,
         liveEdgeCushionSeconds: liveCushion,
         liveJoinStartsImmediately: liveStartImmediately,
-        nativeRemoteHLS: nativeHLS,
+        liveRebufferResumeSeconds: liveRebufferResume,
+        liveJoinsAtPlaylistStart: liveJoinAtStart,                // AE#1090
+        nativeRemoteHLS: nativeHLS || timelineOrigin != nil,
+        nativeRemoteHLSReadinessBudgetSeconds: readinessBudget,   // AE#1123
+        timelineOrigin: timelineOrigin,
         // Sodalite#156: the native WebVTT renditions, i.e. the path a host uses whenever the picture
         // leaves its own layer (PiP, AirPlay, a wired display). `serve --native-subs` could stand the
         // renditions UP and `live --force-master` could route a channel behind them, but no VOD
@@ -623,6 +736,9 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         // nine-field event line and every other text codec shows extracted text, in one run.
         preserveASSMarkup: preserveASSMarkup,
         prepareNativeSubtitles: hostCalls.contains("nativesubs"),
+        recognizesBitmapSubtitleText: bitmapText,   // AE#1114
+        // AE#682: the I-frame rendition, and with it the ladder prefetching into it.
+        serveIFramePlaylist: serveIFrames,
         sequentialOrigin: sequentialOrigin,
         maxConcurrentSourceRequests: maxConcurrentRequests,
         heldSourceConnection: heldConnection,
@@ -630,6 +746,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         probesize: probeSizeBytes,
         maxAnalyzeDuration: maxAnalyzeDurationMicros,
         skipsContainerAttachments: skipAttachments,
+        readsContainerAttachmentsAtOpen: attachmentsAtOpen,
+        readsContainerAttachmentsAtFirstFrame: attachmentsAtFirstFrame,
         externalSubtitles: sidecars,
         progressiveSegmentDelivery: progressiveSegments,
         // AE#464 round 2: the reporter's mount. A host that drives transport itself loads with
@@ -643,11 +761,23 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         // separates "the deinterlaced path loses frames" from "it emits 2.5x as many of them" could
         // only be asked of a reporter. send_frame halves the output rate and changes nothing else.
         deinterlaceFieldRate: deinterlaceFieldRate,
+        deinterlaceDecomb: deinterlaceDecomb,                // AE#1230
+        inverseTelecine: inverseTelecine,                    // #853
         preferredDecodePath: forceSoftware ? .software : .automatic,
         escalatesToSoftwarePath: softwareEscalation,
         nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics,
         nativeVideoFrameRecovery: nativeVideoFrameRecovery
     )
+    if let segments = PlayCacheOverrides.forwardBufferSegments { options.forwardBufferSegments = segments }
+    if let budget = PlayCacheOverrides.sessionCacheByteBudget { options.sessionCacheByteBudget = budget }
+    // AE#1095: `stopreopen` keeps the stopped session's segments; `stopreopen:off` is the control arm.
+    let stopReopen = hostCalls.first(where: { $0.hasPrefix("stopreopen") }).map { call -> (tick: Double, retains: Bool) in
+        let spec = call.dropFirst("stopreopen".count)
+        let retains = !spec.hasSuffix(":off")
+        let tick = spec.split(separator: ":").first.flatMap { $0.hasPrefix("@") ? Double($0.dropFirst()) : nil } ?? 20
+        return (tick, retains)
+    }
+    if let stopReopen { options.retainsSessionCacheAfterStop = stopReopen.retains }
     // AE#629: the rescue a host used to see only as a route change.
     let escalationSub = engine.softwarePathEscalations.sink { event in
         let failure = event.absorbedFailure
@@ -717,6 +847,12 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     }
     #endif
 
+    // The first text recognition after macOS dropped Vision's compiled model takes about a minute
+    // (52.99 s measured, 0.05 s right after, in a new process too). An OCR drill that starts cold
+    // reads its +2/+4 tick readouts long before the pre-fill can finish and reports an empty
+    // rendition that is only the compile (AE#1052).
+    if hostCalls.contains(where: { $0.hasPrefix("nativerender") }) { warmUpTextRecognition() }
+
     do {
         let probe: SourceProbe?
         if liveIngest {
@@ -747,6 +883,32 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             print("  HOSTCALL reload in place")
             _ = try await engine.load(url: url, startPosition: startPosition, options: options)
         }
+        // AE#1095: the viewer who leaves to the detail page and presses Resume. The telemetry below
+        // then describes the reopened session.
+        if let stopReopen {
+            try await Task.sleep(for: .seconds(stopReopen.tick))
+            let position = engine.currentTime
+            engine.stop()
+            if stopReopen.retains {
+                // The park runs in the stop's detached cleanup.
+                for _ in 0..<50 where AetherEngine.retainedSessionCacheBytes == 0 {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            print(String(format: "  HOSTCALL stopreopen: stopped at %.2fs, retained %d MiB",
+                         position, AetherEngine.retainedSessionCacheBytes / (1 << 20)))
+            try await Task.sleep(for: .seconds(2))
+            let reopenStart = Date()
+            _ = try await engine.load(url: url, startPosition: position, options: options)
+            print(String(format: "  HOSTCALL stopreopen: reopened at %.2fs, load returned after %.0f ms",
+                         position, Date().timeIntervalSince(reopenStart) * 1000))
+            // The number a viewer feels: from the reopen to a clock that moves.
+            for _ in 0..<600 where engine.currentTime < position + 0.2 {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            print(String(format: "  HOSTCALL stopreopen: clock moving after %.0f ms (cur=%.2fs)",
+                         Date().timeIntervalSince(reopenStart) * 1000, engine.currentTime))
+        }
     } catch {
         print("LOAD FAILED: \(error)")
         return 1
@@ -769,7 +931,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
           + "bitrate=\(engine.sourceVideoBitrate) "
           + "fmt=\(engine.sourceVideoFormat)"
           + (engine.sourceDVProfile.map { " dvProfile=\($0)" } ?? "")
-          + (engine.dolbyVisionConversion.map { " dvConversion=\($0)" } ?? ""))
+          + (engine.dolbyVisionConversion.map { " dvConversion=\($0)" } ?? "")
+          + (engine.dolbyVisionFoldState.map { " dvFold=\($0)" } ?? ""))
 
     // AE#560: record the live source to a file, from the connection this session already holds.
     // A requested recording that produces nothing is a machine-checkable failure (exit 3), not a
@@ -810,15 +973,18 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // exists (the foreground retune's hold-paused policy). Resumed at tick 8.
             print("  HOSTCALL pause() right after load")
             engine.pause()
-        case "reloadlive", "reloadnext", "seekback", "overlapseek", "ratehold-tail", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
+        case "reloadlive", "reloadnext", "seekback", "overlapseek", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
             break  // reloadlive handled at load time, seekback/overlapseek/pauseseek in the telemetry loop
         case "nativesubs":
             break  // Sodalite#156, read at load time into LoadOptions.prepareNativeSubtitles
+        case "subsatload":
+            break  // read at load time, picks the --subs track before the first tick
         case let call where call.hasPrefix("seekfar") || call.hasPrefix("subsoff")
-            || call.hasPrefix("subson") || call.hasPrefix("nativerender") || call.hasPrefix("lanreload"):
+            || call.hasPrefix("subson") || call.hasPrefix("nativerender") || call.hasPrefix("lanreload")
+            || call.hasPrefix("stopreopen"):
             break  // #433 / Sodalite#156, all in the telemetry loop; `@N` picks the tick
         default:
-            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,reloadlive,reloadnext,seekback,seekfar,overlapseek,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson)")
+            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,reloadlive,reloadnext,seekback,seekfar,overlapseek,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson,subsatload,lanreload,stopreopen)")
         }
     }
     defer { if let frameExtractor { Task { await frameExtractor.shutdown() } } }
@@ -986,6 +1152,21 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     print("")
 
     var subsSelected = false
+    // AE#1021: `--host-calls subsatload` picks the `--subs` track as soon as `load` returns, before
+    // the first frame, the way a host restoring a remembered track does. The default tick-5 pick is
+    // a mid-session start, which takes a different path through the prefetch and the drain.
+    if let subsPick, hostCalls.contains("subsatload") {
+        let match = engine.subtitleTracks.first { track in
+            if let wanted = Int(subsPick) { return track.id == wanted }
+            return track.codec.localizedCaseInsensitiveContains(subsPick)
+                || (track.language?.localizedCaseInsensitiveContains(subsPick) ?? false)
+        }
+        if let match {
+            print("  SELECT (at load) subtitle id=\(match.id) codec=\(match.codec) clock=\(String(format: "%.2f", engine.currentTime))")
+            engine.selectSubtitleTrack(index: match.id)
+            subsSelected = true
+        }
+    }
     var seekPatternIndex = 0
     var seekLandings: [Double] = []
 
@@ -1066,8 +1247,14 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     var sawNativeVideo = false
     var sawFirstFrame = false
     var previousTickTime: Double? = engine.currentTime
+    // The label can change after load, when the init AVPlayer asks for decides it (the JOC probe).
+    var lastAudioPipeline = engine.activeAudioDecoder
     for tick in 1...ticks {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if engine.activeAudioDecoder != lastAudioPipeline {
+            lastAudioPipeline = engine.activeAudioDecoder
+            print("  audio pipeline now: \(lastAudioPipeline ?? "none")")
+        }
         if resumeAnchor != nil, tick <= 3 {
             resumeLowest = min(resumeLowest ?? .infinity, engine.currentTime)
         }
@@ -1083,6 +1270,15 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                           engine.bufferedPosition,
                           engine.duration)
         line += " rfd=\(engine.hasFirstFrameReadyForDisplay ? "y" : "n")"
+        // AE#929: decoded bitmap bytes the engine retains, the quantity the budget and the reach bound.
+        let retainedBitmaps = engine.subtitleCues.compactMap { cue -> Int? in
+            guard case .image(let image) = cue.body else { return nil }
+            return image.cgImage.bytesPerRow * image.cgImage.height
+        }
+        if !retainedBitmaps.isEmpty {
+            line += String(format: " bmp=%d/%.1fMB", retainedBitmaps.count,
+                           Double(retainedBitmaps.reduce(0, +)) / 1_000_000)
+        }
         sawFirstFrame = sawFirstFrame || engine.hasFirstFrameReadyForDisplay
         sawNativeVideo = sawNativeVideo || (engine.playbackBackend == .native && engine.sourceVideoCodecName != nil)
         if let presentProbe {
@@ -1394,7 +1590,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         // #220 repro affordance: a periodic short backward seek drives the subtitle drain
         // through .resetAndDecode and re-anchors the #151 forward prefetcher, the churn a
         // rebuffering remote source produces on its own. Steady-state runs cannot reach it.
-        if let seekEvery, seekEvery > 0, tick > 10, Double(tick).truncatingRemainder(dividingBy: seekEvery) == 0,
+        if let seekEvery, seekEvery > 0, tick > (seekAfter ?? 10), Double(tick).truncatingRemainder(dividingBy: seekEvery) == 0,
            seekLandings.count < (seekCount ?? .max) {
             // #240: `--seek-pattern` walks a list of absolute targets instead of the short
             // backward hop, because the two exercise different machinery. A 6 s rewind lands in
@@ -1894,4 +2090,57 @@ private func reportServedVTT(_ engine: AetherEngine, _ label: String, around pla
           + " picked=\(offsets[startIndex...].prefix(2).map(\.name).joined(separator: ",")) "
           + "of=\(offsets.count) relative=\(String(format: "%.1f", relative)) playhead=\(String(format: "%.1f", playhead))"
           + (checked > 0 && nonEmpty == 0 ? "   <- a caption box with nothing in it" : ""))
+}
+
+/// AE#1031: `--subtitle-offset-reach` sets both directions, `--subtitle-delay-reach` and
+/// `--subtitle-advance-reach` override one each.
+struct SubtitleReachRequest {
+    var offset: Double?
+    var delay: Double?
+    var advance: Double?
+
+    var isSet: Bool { offset != nil || delay != nil || advance != nil }
+
+    @MainActor
+    func apply(to engine: AetherEngine) {
+        if let offset { engine.maximumSubtitleOffsetSeconds = offset }
+        if let delay { engine.maximumSubtitleDelaySeconds = delay }
+        if let advance { engine.maximumSubtitleAdvanceSeconds = advance }
+    }
+}
+
+/// One recognition on a blank image, so Vision's model is compiled before the session needs it.
+private func warmUpTextRecognition() {
+    guard let ctx = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return }
+    ctx.setFillColor(gray: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+    guard let image = ctx.makeImage() else { return }
+    let began = Date()
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    try? VNImageRequestHandler(cgImage: image).perform([request])
+    print("  OCR warm-up: Vision text recognition ready after \(String(format: "%.2f", Date().timeIntervalSince(began))) s")
+}
+
+private let liveReopenCounter = OSAllocatedUnfairLock(initialState: 0)
+
+/// AE#1100: `url` with the query parameter `name` set to a value no earlier open used.
+func liveReopenURL(_ url: URL, freshening name: String) -> URL? {
+    guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+    let n = liveReopenCounter.withLock { value -> Int in value += 1; return value }
+    var items = parts.queryItems ?? []
+    let base = items.first(where: { $0.name == name })?.value ?? ""
+    items.removeAll { $0.name == name }
+    items.append(URLQueryItem(name: name, value: "\(base)r\(n)"))
+    parts.queryItems = items
+    print("  LIVEREOPEN \(name) -> \(base)r\(n)")
+    return parts.url
+}
+
+/// AE#1109: `play --forward-buffer-segments N --session-cache-mb N`, kept out of the long parameter
+/// list because only the prefetch repro reads them.
+enum PlayCacheOverrides {
+    nonisolated(unsafe) static var forwardBufferSegments: Int?
+    nonisolated(unsafe) static var sessionCacheByteBudget: Int?
 }

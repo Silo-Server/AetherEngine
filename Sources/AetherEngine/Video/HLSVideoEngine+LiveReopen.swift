@@ -1,4 +1,7 @@
 import Foundation
+import AetherLibavformat
+import AetherLibavcodec
+import AetherLibavutil
 
 extension HLSVideoEngine {
 
@@ -83,7 +86,7 @@ extension HLSVideoEngine {
         sourceReopenable: Bool
     ) -> Bool {
         switch reason {
-        case .segmentStall:
+        case .segmentStall, .decryptionRefused:
             return true
         case .sourceReplay, .eof, .readError, .keyframeStarvation:
             return !sourceReopenable
@@ -111,6 +114,15 @@ extension HLSVideoEngine {
         if sourceReopenableByURL { return .url }
         if hasCustomSourceReopenFactory { return .customFactory }
         return .none
+    }
+
+    var activeLiveReopenTransport: LiveReopenTransport {
+        restartLock.withLock {
+            Self.liveReopenTransport(
+                sourceReopenableByURL: sourceReopenableByURL,
+                hasCustomSourceReopenFactory: customSourceReopenFactory != nil && sideAudioDemuxer == nil
+            )
+        }
     }
 
     /// Shared budget for both live recovery arms (in-place muxer rebuild, reopen): bounded by PROGRESS,
@@ -171,9 +183,7 @@ extension HLSVideoEngine {
     /// AE#627: the engine's answer to `onLiveJoinWithoutEntryPoint` when the software path is not on
     /// offer. The reopens this skipped would have ended here too, a minute later.
     func giveUpLiveJoinWithoutEntryPoint() {
-        escalateLiveReopenExhaustion(transport: Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil))
+        escalateLiveReopenExhaustion(transport: activeLiveReopenTransport)
     }
 
     /// The whole escalation, so the two exhaustion sites (barren-cycle cap, reopen attempt cap)
@@ -202,15 +212,19 @@ extension HLSVideoEngine {
     /// consumer item or cache; the host owns the delay between exhausted recovery rounds.
     func retryLiveSourceRecovery() -> Bool {
         restartLock.lock()
-        let transport = Self.liveReopenTransport(sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let transport = Self.liveReopenTransport(
+            sourceReopenableByURL: sourceReopenableByURL,
+            hasCustomSourceReopenFactory: customSourceReopenFactory != nil && sideAudioDemuxer == nil)
         guard isLiveSession, !liveSourceRequiresNegotiation, let current = producer,
               liveRecoveryHasVerifiedReplay || (provider?.liveContinuationPoint().nextIndex ?? 0) > 0,
               transport != .none else {
             restartLock.unlock()
             return false
         }
-        guard liveRecoveryProducer !== current else {
+        // Audit HLS-202: only a parked session (halted at exhaustion) has anything to resume. A
+        // retry on a running one, or after the reopen already succeeded, is a successful no-op;
+        // acting on it would tear down the healthy producer and end a running recording.
+        guard provider?.liveProductionHalted == true, liveRecoveryProducer !== current else {
             restartLock.unlock()
             return true
         }
@@ -322,6 +336,16 @@ extension HLSVideoEngine {
         // request within the forward-wait window of the dead producer's front: the wedge detector
         // died with the pump and the provider's restart escalation judged by index distance alone,
         // so the tail request parked 30 s at a time into -12889 (rrgomes' seg719 trace).
+        if case .decryptionRefused(let kind) = reason, !isLiveSession {
+            EngineLog.emit(
+                "[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); "
+                + "a revive would read it again, surfacing it",
+                category: .session
+            )
+            let error: AetherEngineError = kind == .encryptedWithoutKey ? .encryptedWithoutKey : .decryptionFailed
+            surfaceVODSourceFailure(-1, error.errorDescription ?? kind.rawValue, kind: kind)
+            return
+        }
         if case .readError(let code) = reason, !isLiveSession {
             // A sequential origin admits no revive: the fresh demuxer can only reopen from byte 0
             // and then fails its anchor seek on the non-seekable pb, burning a connection slot on
@@ -387,15 +411,15 @@ extension HLSVideoEngine {
             return
         }
         guard isLiveSession else { return }
-        let reopenTransport = Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let reopenTransport = activeLiveReopenTransport
         if Self.shouldHaltLiveProduction(reason: reason, sourceReopenable: reopenTransport != .none) {
             provider?.markLiveProductionHalted()
         }
         switch reason {
-        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged:
-            // muxerFailed and needsAudioSampleEntryPrime never reach here (their arms above return first).
+        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged,
+             .decryptionRefused:
+            // muxerFailed, needsAudioSampleEntryPrime and decryptionRefused never reach here (their arms
+            // above return first).
             return
         case .sourceReplay:
             if reopenTransport == .none {
@@ -526,14 +550,17 @@ extension HLSVideoEngine {
             return
         }
         let metered = OriginRequestBudget.shared.refusedRecently(
-            sourceURL, within: Self.rateLimitVerdictWindowSeconds)
+            refusalBooksURL, within: Self.rateLimitVerdictWindowSeconds)
 
+        let reviveProgress = cache?.totalStoredCount ?? 0
         restartLock.lock()
-        let admitted = metered ? rateLimitReviveGate.admit() : readErrorReviveGate.admit()
+        let admitted = metered ? rateLimitReviveGate.admit() : readErrorReviveGate.admit(progress: reviveProgress)
         let attempts = metered ? rateLimitReviveGate.attempts : readErrorReviveGate.attempts
         let cap = metered ? 0 : readErrorReviveGate.maxAttempts
         let spent = metered ? rateLimitReviveGate.elapsedSeconds() : 0
         let budget = rateLimitReviveGate.budgetSeconds
+        let ceilingHit = !metered && readErrorReviveGate.refusedByCeiling
+        let ceiling = readErrorReviveGate.ceiling
         if admitted { mainDemuxerSuspectDead = true }
         restartLock.unlock()
         guard admitted else {
@@ -548,11 +575,21 @@ extension HLSVideoEngine {
                     + "across \(attempts) attempts); giving up. The source is REFUSING us, "
                     + "not lost: retrying this same request later is expected to work, and handing "
                     + "off to another player will meet the same refusal."
-                    + OriginRequestBudget.shared.refusalShapeNote(for: sourceURL),
+                    + OriginRequestBudget.shared.refusalShapeNote(for: refusalBooksURL),
                     category: .session
                 )
                 surfaceVODSourceFailure(code, "Source is rate limiting this session",
                                         kind: .sourceRateLimited)
+                return
+            }
+            if ceilingHit, let ceiling {
+                EngineLog.emit(
+                    "[HLSVideoEngine] AE#1085 VOD readError revive ceiling reached "
+                    + "(\(ceiling.maxRevives) revives already in the last \(Int(ceiling.windowSeconds))s); "
+                    + "giving up so the host decides whether to reopen this source",
+                    category: .session
+                )
+                surfaceVODSourceFailure(code, "Source read failed")
                 return
             }
             EngineLog.emit(
@@ -566,11 +603,7 @@ extension HLSVideoEngine {
             surfaceVODSourceFailure(code, "Source read failed")
             return
         }
-        let frozen = currentPlaybackPositionProvider?() ?? 0
-        let anchor = AetherEngine.recoveryAnchorPosition(
-            frozenPosition: frozen, pendingSeekTarget: recoverySeekTargetProvider?(),
-            currentRendered: frozen)
-        let idx = segmentIndexForPlaylistTime(anchor)
+        let (anchor, idx) = consumerRecoveryTarget()
 
         guard metered else {
             EngineLog.emit(
@@ -609,6 +642,44 @@ extension HLSVideoEngine {
             guard let self else { return }
             self.fireMeteredRevive(at: idx, deadProducer: deadProducer, sessionEpoch: sessionEpoch)
         }
+    }
+
+    /// Where a VOD revive re-anchors: a pending seek that never landed owns the aim, then the load's
+    /// start position while nothing has rendered yet, else the consumer's frozen position, mapped
+    /// to its segment index.
+    func consumerRecoveryTarget() -> (anchor: TimeInterval, index: Int) {
+        let frozen = currentPlaybackPositionProvider?() ?? 0
+        let pending = recoverySeekTargetProvider?()
+        let hasRendered = hasStartedRenderingProvider?() ?? true
+        let start = honouredStartSeconds
+        let anchor = Self.vodRecoveryAnchor(frozenPosition: frozen, pendingSeekTarget: pending,
+                                            hasRendered: hasRendered, startPosition: start)
+        if pending == nil, !hasRendered, let start {
+            EngineLog.emit(
+                "[HLSVideoEngine] AE#1126 revive before the first frame keeps the load's start position "
+                + "\(String(format: "%.2f", start))s (rendered position \(String(format: "%.2f", frozen))s)",
+                category: .session)
+        }
+        return (anchor, segmentIndexForPlaylistTime(anchor))
+    }
+
+    /// AE#1126: before the first frame the consumer has no position of its own. AVPlayer was mounted
+    /// at the load's start position and asks for a segment near it, so a revive that aimed at the
+    /// unset rendered position (0) restarted the producer at seg0 and lost the resume.
+    static func vodRecoveryAnchor(frozenPosition: Double, pendingSeekTarget: Double?,
+                                  hasRendered: Bool, startPosition: Double?) -> Double {
+        if pendingSeekTarget == nil, !hasRendered, let startPosition { return startPosition }
+        return AetherEngine.recoveryAnchorPosition(
+            frozenPosition: frozenPosition, pendingSeekTarget: pendingSeekTarget,
+            currentRendered: frozenPosition)
+    }
+
+    /// The start position `start()` anchored the first producer at, nil when it produced from 0 (no
+    /// start position, a live session, or a sequential origin that can only be read from byte 0).
+    var honouredStartSeconds: Double? {
+        guard !isLiveSession, !sequentialOriginPinsProducerToZero,
+              let start = initialStartSeconds, start > 0 else { return nil }
+        return start
     }
 
     /// AE#792 part 2: what a read error over a refused credential calls for. The store's revision says
@@ -664,8 +735,9 @@ extension HLSVideoEngine {
     }
 
     private func reviveAfterCredentialRenewal(refusal: RequestHeaderStore.CredentialRefusal) {
+        let reviveProgress = cache?.totalStoredCount ?? 0
         restartLock.lock()
-        let admitted = credentialReviveGate.admit()
+        let admitted = credentialReviveGate.admit(progress: reviveProgress)
         let attempts = credentialReviveGate.attempts
         if admitted { mainDemuxerSuspectDead = true }
         restartLock.unlock()
@@ -676,11 +748,7 @@ extension HLSVideoEngine {
             surfaceCredentialRefusal(refusal)
             return
         }
-        let frozen = currentPlaybackPositionProvider?() ?? 0
-        let anchor = AetherEngine.recoveryAnchorPosition(
-            frozenPosition: frozen, pendingSeekTarget: recoverySeekTargetProvider?(),
-            currentRendered: frozen)
-        let idx = segmentIndexForPlaylistTime(anchor)
+        let (anchor, idx) = consumerRecoveryTarget()
         EngineLog.emit(
             "[HLSVideoEngine] #792 request headers renewed after HTTP \(refusal.status); rebuilding the "
             + "producer at \(String(format: "%.2f", anchor))s -> seg\(idx) "
@@ -841,11 +909,7 @@ extension HLSVideoEngine {
             return
         }
 
-        let frozen = currentPlaybackPositionProvider?() ?? 0
-        let anchor = AetherEngine.recoveryAnchorPosition(
-            frozenPosition: frozen, pendingSeekTarget: recoverySeekTargetProvider?(),
-            currentRendered: frozen)
-        let idx = segmentIndexForPlaylistTime(anchor)
+        let (anchor, idx) = consumerRecoveryTarget()
         EngineLog.emit(
             "[HLSVideoEngine] AE#222 rebuilding producer + muxer with a \(prime.count) B audio moov prime at "
             + "\(String(format: "%.2f", anchor))s -> seg\(idx) (audio stream-copy preserved)",
@@ -856,9 +920,25 @@ extension HLSVideoEngine {
 
     /// #99: revive a VOD session whose pump died with muxerFailed. The restart path rebuilds the
     /// producer with a fresh muxer and calls audioBridge.startSegment() (which also rebuilds a
-    /// post-EOF-drained encoder), so the known transient causes heal. Aimed like the wedge re-anchor:
-    /// a pending never-landed seek target owns the recovery aim, else AVPlayer's real position.
+    /// post-EOF-drained encoder), so the known transient causes heal. Aimed by
+    /// `consumerRecoveryTarget()`: a pending never-landed seek target, the load's start position
+    /// before the first frame, else AVPlayer's real position.
+    /// A full segment volume before the first segment is stored ends the session without a revive.
     func handleVODMuxerFailure() {
+        // Before the first segment is stored, a full volume is not worth a revive: the rebuild
+        // fails the same way (AE#1124). Mid-session the latch can be set
+        // by a brief dip below the free reserve that eviction or the OS clears, so the revives run
+        // first and the cap-reached arm below names the full volume.
+        if cache?.storageExhausted == true, (cache?.totalStoredCount ?? 0) == 0 {
+            EngineLog.emit(
+                "[HLSVideoEngine] VOD muxerFailed on a full segment volume before any segment was stored; "
+                + "not reviving",
+                category: .session
+            )
+            surfaceVODSourceFailure(FFmpegErr.enospc, "Device storage is full: video segments cannot be written",
+                                    kind: .storageExhausted)
+            return
+        }
         restartLock.lock()
         let admitted = muxerFailureReviveGate.admit()
         let attempts = muxerFailureReviveGate.attempts
@@ -904,11 +984,7 @@ extension HLSVideoEngine {
             surfaceVODSourceFailure(FFmpegErr.einval, "Source audio cannot be muxed")
             return
         }
-        let frozen = currentPlaybackPositionProvider?() ?? 0
-        let anchor = AetherEngine.recoveryAnchorPosition(
-            frozenPosition: frozen, pendingSeekTarget: recoverySeekTargetProvider?(),
-            currentRendered: frozen)
-        let idx = segmentIndexForPlaylistTime(anchor)
+        let (anchor, idx) = consumerRecoveryTarget()
         EngineLog.emit(
             "[HLSVideoEngine] #99 VOD pump died with muxerFailed; rebuilding producer + muxer at "
             + "\(String(format: "%.2f", anchor))s -> seg\(idx) "
@@ -1161,9 +1237,7 @@ extension HLSVideoEngine {
 
     private func performLiveReopen(failedProducer: HLSSegmentProducer) async {
         guard retireLiveSourceConnection(failedProducer: failedProducer) else { return }
-        let transport = Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let transport = activeLiveReopenTransport
         for attempt in 1...Self.liveReopenMaxAttempts {
             guard currentProducerIs(failedProducer) else { return }
 
@@ -1179,8 +1253,15 @@ extension HLSVideoEngine {
             do {
                 switch transport {
                 case .url:
-                    try dem.open(url: sourceURL, extraHeaders: sourceHTTPHeaders,
-                                 profile: openProfile.withRequestHeaders(requestHeaders), isLive: true)
+                    // AE#1100: an origin that replays its session on the same URL gets a fresh one.
+                    let reopenURL = liveReopenURL?(sourceURL) ?? sourceURL
+                    if reopenURL != sourceURL {
+                        EngineLog.emit("[HLSVideoEngine] AE#1100 live reopen attempt \(attempt): on the URL the host handed over",
+                                       category: .session)
+                    }
+                    try dem.open(url: reopenURL, extraHeaders: sourceHTTPHeaders,
+                                 profile: openProfile.withRequestHeaders(requestHeaders)
+                                    .withLiveReopenURL(liveReopenURL), isLive: true)
                 case .customFactory:
                     // #199: fresh engine-created ingest reader over the same channel; the dead
                     // reader's construction inputs are immutable, so this rejoins at the live edge.
@@ -1194,6 +1275,8 @@ extension HLSVideoEngine {
                     }
                     freshReader = vend.reader
                     try dem.open(reader: vend.reader, formatHint: vend.formatHint, profile: openProfile, isLive: true)
+                    // Live reopen reuses the muxed producer layout and never attaches a companion side demuxer.
+                    (vend.reader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 case .none:
                     return  // handlePumpFinished already delegated this exit to host retune
                 }
@@ -1203,6 +1286,7 @@ extension HLSVideoEngine {
                     category: .session
                 )
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 continue
             }
@@ -1214,11 +1298,16 @@ extension HLSVideoEngine {
                     category: .session
                 )
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 continue
             }
+            if let audio = savedAudioConfig, sideAudioDemuxer == nil {
+                applyLiveEmptyAACDefaultIfNeeded(dem, streamIndex: audio.sourceStreamIndex)
+            }
             guard reopenedTrackLayoutMatches(dem, failedProducer: failedProducer) else {
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 // Saved muxer parameters and packet timestamps cannot describe a new layout.
                 if currentProducerIs(failedProducer) {
@@ -1260,6 +1349,33 @@ extension HLSVideoEngine {
         return true
     }
 
+    /// Live MPEG-TS probe (KiKA repro): `find_stream_info` (especially under `fpsProbeSize = 6`) can
+    /// finish before decoding an audio frame, leaving `sample_rate == 0`. Fill 48 kHz stereo AAC-LC
+    /// on both initial `prepare()` and `performLiveReopen` so ASC synthesis, stream-copy, and
+    /// `reopenedTrackLayoutMatches` agree across reopens.
+    func applyLiveEmptyAACDefaultIfNeeded(_ demuxer: Demuxer, streamIndex: Int32) {
+        guard isLiveSession, streamIndex >= 0 else { return }
+        let repaired = demuxer.withStream(at: streamIndex) { audioStream -> Bool in
+            guard audioStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AAC,
+                  audioStream.pointee.codecpar.pointee.sample_rate == 0 else { return false }
+            audioStream.pointee.codecpar.pointee.sample_rate = 48000
+            if audioStream.pointee.codecpar.pointee.ch_layout.nb_channels <= 0 {
+                av_channel_layout_default(&audioStream.pointee.codecpar.pointee.ch_layout, 2)
+            }
+            if audioStream.pointee.codecpar.pointee.profile < 0 {
+                audioStream.pointee.codecpar.pointee.profile = 1 // FF_PROFILE_AAC_LOW
+            }
+            return true
+        }
+        if repaired == true {
+            EngineLog.emit(
+                "[HLSVideoEngine] audio: AAC stream had no codec parameters from the live "
+                + "probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)",
+                category: .session
+            )
+        }
+    }
+
     func reopenedTrackLayoutMatches(_ dem: Demuxer, failedProducer: HLSSegmentProducer) -> Bool {
         restartLock.lock()
         defer { restartLock.unlock() }
@@ -1277,19 +1393,52 @@ extension HLSVideoEngine {
                     codec.width, codec.height)
         }
         guard let priorVideo, let nextVideo, priorVideo == nextVideo else { return false }
+        // fMP4 carries the parameter sets only in the init section, never in band, and the reopen keeps
+        // the saved ones. A live ingest reopen onto a changed init (the ingest ends its stream there)
+        // is a new layout unless the video configuration record is the same.
+        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+            let priorRecord = previous.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
+            guard priorRecord == nextRecord else {
+                EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 video configuration record changed", category: .session)
+                return false
+            }
+        }
         guard let audio = savedAudioConfig, sideAudioDemuxer == nil else { return true }
-        let priorAudio = previous.withStream(at: audio.sourceStreamIndex) { stream in
-            let codec = stream.pointee.codecpar.pointee
-            return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den,
-                    codec.sample_rate, codec.ch_layout.nb_channels)
+        let liveSession = isLiveSession
+        func audioSignature(_ source: Demuxer) -> (AVCodecID, Int32, Int32, Int32, Int32)? {
+            source.withStream(at: audio.sourceStreamIndex) { stream in
+                let codec = stream.pointee.codecpar.pointee
+                var sr = codec.sample_rate
+                var ch = codec.ch_layout.nb_channels
+                if liveSession, codec.codec_id == AV_CODEC_ID_AAC, sr == 0 {
+                    sr = 48000
+                    if ch <= 0 { ch = 2 }
+                }
+                return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den, sr, ch)
+            }
         }
-        let nextAudio = dem.withStream(at: audio.sourceStreamIndex) { stream in
-            let codec = stream.pointee.codecpar.pointee
-            return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den,
-                    codec.sample_rate, codec.ch_layout.nb_channels)
+        guard let priorAudio = audioSignature(previous),
+              let nextAudio = audioSignature(dem), priorAudio == nextAudio else { return false }
+        // The AAC AudioSpecificConfig of fMP4 also lives only in the init section: AAC-LC to HE-AAC at
+        // the same rate and channel count would otherwise be stream-copied under the saved config.
+        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+            let priorRecord = previous.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            guard priorRecord == nextRecord else {
+                EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 audio configuration changed", category: .session)
+                return false
+            }
         }
-        guard let priorAudio, let nextAudio else { return false }
-        return priorAudio == nextAudio
+        return true
+    }
+
+    /// The stream's codec extradata (avcC / hvcC record, or an audio codec's config) as bytes, empty
+    /// when it has none.
+    nonisolated static func codecConfigurationRecord(_ stream: UnsafeMutablePointer<AVStream>) -> Data {
+        guard let codec = stream.pointee.codecpar, let extradata = codec.pointee.extradata,
+              codec.pointee.extradata_size > 0 else { return Data() }
+        return Data(bytes: extradata, count: Int(codec.pointee.extradata_size))
     }
 
     /// NSLock unavailable from async contexts; this synchronous helper wraps the check.

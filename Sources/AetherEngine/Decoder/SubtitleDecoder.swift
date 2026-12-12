@@ -19,6 +19,8 @@ enum SubtitleDecoderError: Error, CustomStringConvertible, LocalizedError {
     /// the multi-stream result, so a caller can show them while it fetches again. A read that ends
     /// early is never reported as a complete file.
     case truncated(partial: [SidecarDecodeResult], code: Int32)
+    /// AE#984: the whole-body fetch of a text sidecar was answered with this status.
+    case httpStatus(Int)
 
     var description: String {
         switch self {
@@ -32,6 +34,7 @@ enum SubtitleDecoderError: Error, CustomStringConvertible, LocalizedError {
         case .truncated(let partial, let code):
             "SubtitleDecoder: source ended early (\(FFmpegErr.text(for: code))) after "
                 + "\(partial.map { String($0.cues.count) }.joined(separator: "/")) cues"
+        case .httpStatus(let status): "SubtitleDecoder: the sidecar was answered with HTTP \(status)"
         }
     }
 
@@ -97,14 +100,16 @@ enum SubtitleDecoder {
         idleTimeout: TimeInterval = sidecarIdleTimeout,
         preparationPolicy: ExternalSubtitlePreparationPolicy? = nil,
         sequentialSource: Bool = false,
-        keepsBitmapPackets: Bool = false
+        keepsBitmapPackets: Bool = false,
+        formatHint: String? = nil,
+        language: String? = nil
     ) async throws -> SidecarDecodeResult {
         let results = try await decode(
             url: url, httpHeaders: httpHeaders, httpRequestAuthorization: httpRequestAuthorization,
             preserveASSMarkup: preserveASSMarkup,
             requested: sourceStreamIndex.map { [$0] }, idleTimeout: idleTimeout,
             preparationPolicy: preparationPolicy, sequentialSource: sequentialSource,
-            keepsBitmapPackets: keepsBitmapPackets
+            keepsBitmapPackets: keepsBitmapPackets, formatHint: formatHint, languages: [language]
         )
         guard let only = results.first else { throw SubtitleDecoderError.noSubtitleStream }
         return only
@@ -114,7 +119,7 @@ enum SubtitleDecoder {
     /// registered one external track per embedded stream pays a single fetch instead of one per
     /// track. The result is POSITIONAL: element i holds the cues for `sourceStreamIndices[i]`, so a
     /// caller maps it straight back onto its own targets without resolving what a nil entry became.
-    /// A repeated index is decoded once and returned at each of its positions.
+    /// A repeated index is decoded once and returned at each of its positions. The language hints use the same order.
     ///
     /// `alsoPlainText` (#600): a stream that keeps its raw ASS markup also carries the plain-text
     /// reading of the same packets in `plainCues`, so one fetch serves both a styled overlay and a
@@ -126,18 +131,21 @@ enum SubtitleDecoder {
         preserveASSMarkup: Bool = false,
         alsoPlainText: Bool = false,
         sourceStreamIndices: [Int32?],
-        sequentialSource: Bool = false
+        sequentialSource: Bool = false,
+        formatHint: String? = nil,
+        languages: [String?] = []
     ) async throws -> [SidecarDecodeResult] {
         guard !sourceStreamIndices.isEmpty else { return [] }
         return try await decode(
             url: url, httpHeaders: httpHeaders, httpRequestAuthorization: httpRequestAuthorization,
             preserveASSMarkup: preserveASSMarkup, alsoPlainText: alsoPlainText,
             requested: sourceStreamIndices, idleTimeout: sidecarIdleTimeout,
-            sequentialSource: sequentialSource
+            sequentialSource: sequentialSource, formatHint: formatHint, languages: languages
         )
     }
 
     /// `requested` nil means "the container's first subtitle stream", the pre-#266 single-stream path.
+    /// `languages[i]` is the host's language for request i, used when that stream declares none.
     private static func decode(
         url: URL,
         httpHeaders: [String: String],
@@ -148,8 +156,22 @@ enum SubtitleDecoder {
         idleTimeout: TimeInterval,
         preparationPolicy: ExternalSubtitlePreparationPolicy? = nil,
         sequentialSource: Bool = false,
-        keepsBitmapPackets: Bool = false
+        keepsBitmapPackets: Bool = false,
+        formatHint: String? = nil, languages: [String?] = []
     ) async throws -> [SidecarDecodeResult] {
+        // A registered text track streams through AVIO so a cut can be resumed and partial cues
+        // recovered. A plain URL with no reader policy uses the bounded whole-body transport.
+        if !sequentialSource, preparationPolicy == nil, httpRequestAuthorization == nil,
+           idleTimeout == sidecarIdleTimeout, requested?.contains(where: { $0 != nil }) != true,
+           SidecarTextFetch.appliesTo(url, formatHint: formatHint) {
+            let local = try await SidecarTextFetch.download(url, headers: httpHeaders, formatHint: formatHint)
+            defer { try? FileManager.default.removeItem(at: local) }
+            return try await decode(
+                url: local, httpHeaders: [:], httpRequestAuthorization: nil,
+                preserveASSMarkup: preserveASSMarkup, alsoPlainText: alsoPlainText,
+                requested: requested, idleTimeout: idleTimeout,
+                keepsBitmapPackets: keepsBitmapPackets, languages: languages)
+        }
         // Task cancellation does not reach the dispatched decode. Bridge it explicitly via
         // CancelFlag so the decode loop + AVIO reader abort promptly.
         let token = CancelFlag()
@@ -163,7 +185,8 @@ enum SubtitleDecoder {
                     httpRequestAuthorization: httpRequestAuthorization,
                     preserveASSMarkup: preserveASSMarkup, alsoPlainText: alsoPlainText, requested: requested,
                     idleTimeout: idleTimeout, token: token, preparationPolicy: preparationPolicy,
-                    sequentialSource: sequentialSource, keepsBitmapPackets: keepsBitmapPackets)
+                    sequentialSource: sequentialSource, keepsBitmapPackets: keepsBitmapPackets,
+                    languages: languages)
             }.value
         } onCancel: {
             token.cancel()
@@ -181,7 +204,8 @@ enum SubtitleDecoder {
         token: CancelFlag,
         preparationPolicy: ExternalSubtitlePreparationPolicy?,
         sequentialSource: Bool,
-        keepsBitmapPackets: Bool
+        keepsBitmapPackets: Bool,
+        languages: [String?]
     ) throws -> [SidecarDecodeResult] {
         if token.isCancelled { throw CancellationError() }
         // Preserve AVIO's streaming/range access to subtitle containers. Only the relay
@@ -209,7 +233,7 @@ enum SubtitleDecoder {
                 url: decodeURL, httpHeaders: httpRequestAuthorization == nil ? httpHeaders : [:],
                 preserveASSMarkup: preserveASSMarkup, alsoPlainText: alsoPlainText, requested: requested,
                 idleTimeout: idleTimeout, cancel: token, preparationPolicy: preparationPolicy,
-                sequentialSource: sequential, keepsBitmapPackets: keepsBitmapPackets
+                sequentialSource: sequential, keepsBitmapPackets: keepsBitmapPackets, languages: languages
             )
         }
         let result: [SidecarDecodeResult]
@@ -243,13 +267,13 @@ enum SubtitleDecoder {
 
     /// Whether a sequential read's failure is one the ranged open can get past: the source broke off
     /// (an I/O error at open, or a read that ended short), the request went unanswered, or the origin
-    /// refused it with a status other than an authentication one, which a refresh owns.
+    /// refused it with a status other than an authentication failure or a missing resource.
     private static func rangedOpenMayRecover(_ error: Error) -> Bool {
         switch error {
         case SubtitleDecoderError.openFailed(let code): return code == FFmpegErr.eio
         case SubtitleDecoderError.truncated: return true
         case AVIOReaderError.noResponse: return true
-        case AVIOReaderError.httpStatus(let status): return ![401, 403, 407].contains(status)
+        case AVIOReaderError.httpStatus(let status): return ![401, 403, 404, 407, 410].contains(status)
         default: return false
         }
     }
@@ -329,10 +353,15 @@ enum SubtitleDecoder {
         let keepMarkup: Bool
         let assPlayRes: CGSize
         let assHeader: String?
+        /// AE#1127: events the muxer left in the header; decoded like packets after the read loop.
+        let headerEvents: [ASSHeaderEvent]
         let codedWidth: Int
         let codedHeight: Int
 
         let preparationPolicy: ExternalSubtitlePreparationPolicy?
+        /// The sidecar's declared language, which picks the code page for SubRip text that is not UTF-8.
+        /// Reads text that is not UTF-8 in the page its language names (`SubtitleTextCharset`).
+        var textReader: SubtitleTextCharset.Reader
         var textBytes = 0
         var limitExceeded = false
         var decodeFailed = false
@@ -345,9 +374,12 @@ enum SubtitleDecoder {
         /// Indices of image cues still "open" (PGS-style: ended by the next composition event).
         var pendingImageCueIndices: [Int] = []
         var lastPktPTS: Double = 0  // PTS anchor for flush events that have no packet of their own
+        private var loggedZeroLengthDrop = false
 
+        /// `languageHint` is the host's language for a file that declares none (a plain `.srt` never does).
         init(streamIndex: Int32, stream: UnsafeMutablePointer<AVStream>, preserveASSMarkup: Bool,
-             alsoPlainText: Bool = false, preparationPolicy: ExternalSubtitlePreparationPolicy? = nil) throws {
+             alsoPlainText: Bool = false, preparationPolicy: ExternalSubtitlePreparationPolicy? = nil,
+             languageHint: String? = nil) throws {
             guard let codecpar = stream.pointee.codecpar else {
                 throw SubtitleDecoderError.streamIndexNotSubtitle(index: streamIndex)
             }
@@ -362,12 +394,16 @@ enum SubtitleDecoder {
             let isASS = codecID == AV_CODEC_ID_ASS || codecID == AV_CODEC_ID_SSA
             let keepMarkup = preserveASSMarkup && isASS
             var assHeader: String? = nil
+            var headerEvents: [ASSHeaderEvent] = []
             var assPlayRes = SubtitleRectText.defaultASSPlayRes
             if let extradata = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0 {
                 let bytes = Data(bytes: extradata, count: Int(codecpar.pointee.extradata_size))
                 // Strip NUL bytes: extradata is often NUL-terminated; libass parses C-string-style and a NUL hides everything after it.
-                let header = String(data: bytes, encoding: .utf8)?
+                var header = String(data: bytes, encoding: .utf8)?
                     .replacingOccurrences(of: "\0", with: "")
+                if isASS, let text = header {
+                    (header, headerEvents) = ASSHeaderEvents.split(text)
+                }
                 if keepMarkup { assHeader = header }
                 // #233: a real ASS script declares the space its \pos coordinates live in; without one
                 // the line came from libavcodec's own conversion and uses the 384x288 default.
@@ -379,30 +415,29 @@ enum SubtitleDecoder {
             guard let codec = avcodec_find_decoder(codecpar.pointee.codec_id) else {
                 throw SubtitleDecoderError.noDecoder
             }
-            guard let ctx = avcodec_alloc_context3(codec) else {
+            let ctx: UnsafeMutablePointer<AVCodecContext>
+            do {
+                ctx = try FFmpegDecoderContext.open(
+                    codec: codec, codecpar: codecpar, maxPixels: FFmpegDecoderContext.maxSubtitlePixels)
+            } catch FFmpegDecoderContext.Failure.allocation {
                 throw SubtitleDecoderError.codecOpenFailed(code: -1)
-            }
-            // Throwing before `codecCtx` is assigned skips deinit, so unwind the context by hand.
-            var local: UnsafeMutablePointer<AVCodecContext>? = ctx
-            let paramsRet = avcodec_parameters_to_context(ctx, codecpar)
-            guard paramsRet >= 0 else {
-                avcodec_free_context(&local)
-                throw SubtitleDecoderError.codecOpenFailed(code: paramsRet)
-            }
-            let openRet = avcodec_open2(ctx, codec, nil)
-            guard openRet >= 0 else {
-                avcodec_free_context(&local)
-                throw SubtitleDecoderError.codecOpenFailed(code: openRet)
+            } catch FFmpegDecoderContext.Failure.parameters(let code) {
+                throw SubtitleDecoderError.codecOpenFailed(code: code)
+            } catch FFmpegDecoderContext.Failure.open(let code) {
+                throw SubtitleDecoderError.codecOpenFailed(code: code)
             }
 
             self.streamIndex = streamIndex
             self.codecCtx = ctx
+            self.textReader = SubtitleTextCharset.Reader(
+                language: SubtitleTextCharset.declaredLanguage(of: stream) ?? languageHint)
             let timeBase = stream.pointee.time_base
             self.tbSec = Double(timeBase.num) / Double(timeBase.den)
             self.keepMarkup = keepMarkup
             self.plainCues = keepMarkup && alsoPlainText ? [] : nil
             self.assPlayRes = assPlayRes
             self.assHeader = assHeader
+            self.headerEvents = headerEvents
             self.codedWidth = Int(codecpar.pointee.width)
             self.codedHeight = Int(codecpar.pointee.height)
         }
@@ -436,10 +471,39 @@ enum SubtitleDecoder {
             }
         }
 
+        /// AE#1127: the header's events as packets on the stream's own time base.
+        func decodeHeaderEvents(cancel: CancelFlag) {
+            guard !headerEvents.isEmpty, tbSec > 0, let pkt = av_packet_alloc() else { return }
+            defer {
+                var p: UnsafeMutablePointer<AVPacket>? = pkt
+                av_packet_free(&p)
+            }
+            for event in headerEvents {
+                if limitExceeded || decodeFailed || cancel.isCancelled { return }
+                guard let pts = SourceTimestampBounds.roundedTicks(event.startSeconds / tbSec),
+                      av_new_packet(pkt, Int32(event.payload.count)) >= 0 else { continue }
+                event.payload.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress, let dst = pkt.pointee.data {
+                        memcpy(dst, base, event.payload.count)
+                    }
+                }
+                pkt.pointee.pts = pts
+                pkt.pointee.dts = pts
+                pkt.pointee.duration = max(0, SourceTimestampBounds.roundedTicks(event.durationSeconds / tbSec) ?? 0)
+                decode(packet: pkt)
+                av_packet_unref(pkt)
+            }
+        }
+
         func decode(packet pkt: UnsafeMutablePointer<AVPacket>) {
             var sub = AVSubtitle()
             var gotSub: Int32 = 0
-            let ret = avcodec_decode_subtitle2(codecCtx, &sub, &gotSub, pkt)
+            let ret: Int32
+            if let utf8 = textReader.reencodedPayload(of: pkt, codecID: codecCtx.pointee.codec_id) {
+                ret = SubtitleTextCharset.decode(utf8, as: pkt, ctx: codecCtx, sub: &sub, gotSub: &gotSub)
+            } else {
+                ret = avcodec_decode_subtitle2(codecCtx, &sub, &gotSub, pkt)
+            }
             if preparationPolicy != nil && ret < 0 { decodeFailed = true; return }
             guard ret >= 0, gotSub != 0 else { return }
 
@@ -448,13 +512,17 @@ enum SubtitleDecoder {
                 : Double(pkt.pointee.pts) * tbSec
             lastPktPTS = pktPTS
             let startOffset = Double(sub.start_display_time) / 1000.0
-            let endOffset: Double
-            if sub.end_display_time > 0 {
-                endOffset = Double(sub.end_display_time) / 1000.0
-            } else if pkt.pointee.duration > 0 {
-                endOffset = Double(pkt.pointee.duration) * tbSec
-            } else {
-                endOffset = 5.0
+            let endOffset = SubtitleEventEnd.offset(endDisplayTimeMs: sub.end_display_time,
+                                                    packetDuration: pkt.pointee.duration,
+                                                    timeBaseSeconds: tbSec,
+                                                    startOffset: startOffset,
+                                                    codecID: codecCtx.pointee.codec_id)
+            if !loggedZeroLengthDrop,
+               SubtitleEventEnd.isZeroLengthEvent(endDisplayTimeMs: sub.end_display_time,
+                                                  packetDuration: pkt.pointee.duration,
+                                                  codecID: codecCtx.pointee.codec_id) {
+                loggedZeroLengthDrop = true
+                SubtitleEventEnd.logFirstDrop(at: pktPTS + startOffset, path: "sidecar")
             }
             let startTime = pktPTS + startOffset
             let endTime = pktPTS + endOffset
@@ -555,7 +623,7 @@ enum SubtitleDecoder {
                 let startOffset = Double(flushSub.start_display_time) / 1000.0
                 let endOffset = flushSub.end_display_time > 0
                     ? Double(flushSub.end_display_time) / 1000.0
-                    : startOffset + 5.0
+                    : startOffset + SubtitleEventEnd.openEndedFallbackSeconds
                 var lines: [String] = []
                 var plainLines: [String] = []
                 if flushSub.num_rects > 0, let rects = flushSub.rects {
@@ -617,8 +685,8 @@ enum SubtitleDecoder {
         }
 
         var result: SidecarDecodeResult {
-            SidecarDecodeResult(cues: cues.sorted { $0.startTime < $1.startTime }, assHeader: assHeader,
-                                plainCues: plainCues?.sorted { $0.startTime < $1.startTime })
+            SidecarDecodeResult(cues: cues.sortedByStart(\.startTime), assHeader: assHeader,
+                                plainCues: plainCues?.sortedByStart(\.startTime))
         }
     }
 
@@ -628,7 +696,7 @@ enum SubtitleDecoder {
         url: URL, httpHeaders: [String: String],
         preserveASSMarkup: Bool, alsoPlainText: Bool, requested: [Int32?]?, idleTimeout: TimeInterval,
         cancel: CancelFlag, preparationPolicy: ExternalSubtitlePreparationPolicy?,
-        sequentialSource: Bool, keepsBitmapPackets: Bool = false
+        sequentialSource: Bool, keepsBitmapPackets: Bool = false, languages: [String?] = []
     ) throws -> [SidecarDecodeResult] {
         if let preparationPolicy {
             #if DEBUG
@@ -730,6 +798,11 @@ enum SubtitleDecoder {
         // contexts go before the format context, matching the pre-#266 defer order. Covers the
         // throwing paths below too.
         defer { decodersByStream.removeAll() }
+        // The first language the host gave for a stream, so a repeated index still decodes once.
+        var languageHints: [Int32: String] = [:]
+        for (position, index) in resolved.enumerated() where position < languages.count {
+            if languageHints[index] == nil, let language = languages[position] { languageHints[index] = language }
+        }
         for index in resolved where decodersByStream[index] == nil && bitmapSources[index] == nil {
             guard let stream = fmt.pointee.streams[Int(index)] else {
                 throw SubtitleDecoderError.streamIndexNotSubtitle(index: index)
@@ -741,7 +814,8 @@ enum SubtitleDecoder {
             }
             decodersByStream[index] = try StreamDecode(
                 streamIndex: index, stream: stream, preserveASSMarkup: preserveASSMarkup,
-                alsoPlainText: alsoPlainText, preparationPolicy: preparationPolicy)
+                alsoPlainText: alsoPlainText, preparationPolicy: preparationPolicy,
+                languageHint: languageHints[index])
         }
 
         var reachedEOF = false
@@ -777,6 +851,7 @@ enum SubtitleDecoder {
         }
 
         for decoder in decodersByStream.values {
+            decoder.decodeHeaderEvents(cancel: cancel)
             decoder.flush(cancel: cancel)
             if decoder.limitExceeded { throw SubtitleDecoderError.textLimitExceeded }
             if preparationPolicy != nil && decoder.decodeFailed { throw SubtitleDecoderError.openFailed(code: -1) }

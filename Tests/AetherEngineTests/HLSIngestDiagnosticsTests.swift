@@ -41,6 +41,8 @@ final class HLSIngestDiagnosticsTests: XCTestCase {
             ("unresolvable segment URI", .invalidSegmentURI),
             ("media sequence out of range", .invalidMediaSequence),
             ("TARGETDURATION out of range", .invalidTargetDuration),
+            ("timeline origin out of range", .durationLimitExceeded),
+            ("timeline key tags exceed playlist budget", .playlistSizeLimitExceeded),
             ("EXTINF out of range", .invalidSegmentDuration),
             ("segment duration must be positive", .invalidSegmentDuration),
             ("program duration exceeds 1.0s", .durationLimitExceeded),

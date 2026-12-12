@@ -21,15 +21,18 @@ enum RemoteHLSTimestampAnchor {
         /// The `EXT-X-MAP` in force for that segment; nil for MPEG-TS.
         let initURL: URL?
         let segmentStart: Double
+        /// The gap the relay inserted before the first real segment.
+        var timelineOrigin: Double = 0
     }
 
-    /// Anchors below this, negative ones included, keep the plain body. Well under what a viewer can
+    /// Small offsets keep the plain body. Well under what a viewer can
     /// see on a subtitle, and it absorbs a first frame's composition offset in an fMP4 origin that
     /// already carries source time.
     static let negligibleSeconds = 0.1
 
-    /// The anchor the renditions are served with, given what the probe measured: the measurement when it
-    /// is positive, otherwise nil (the plain body).
+    /// With a timeline origin the source can start its clock at zero. Its timestamps then precede
+    /// the item clock by the inserted gap, and WebVTT must put that offset on the LOCAL side.
+    /// Without a gap a negative measurement means a keyframe restart and keeps the plain body.
     ///
     /// On a `-copyts` origin the probe observes one number, `D - G`, but the map has to be `D` alone:
     /// - `D` is the muxer delay, constant for the session, and it only moves timestamps later (ffmpeg
@@ -59,15 +62,14 @@ enum RemoteHLSTimestampAnchor {
     /// probing the segment after the start segment (same job, and AVPlayer requests it next) would read
     /// `D` directly. That holds only if the origin forces keyframes on slot boundaries, which a stream
     /// copy does not, so it would need a fallback there.
-    static func renditionAnchor(measured: Double) -> Double? {
-        measured < negligibleSeconds ? nil : measured
+    static func renditionAnchor(measured: Double, timelineOrigin: Double) -> Double? {
+        if timelineOrigin > 0, measured <= -negligibleSeconds { return measured }
+        return measured < negligibleSeconds ? nil : measured
     }
 
     /// Whole-probe budget: one deadline across every request the probe makes (the segment head and,
-    /// for fMP4, its init segment), on both the relay and the plain session path. Started when the
-    /// proxy is built, so it covers the origin producing the segment AVPlayer is about to ask for
-    /// anyway; it stays inside `RemoteHLSSubtitleProvider`'s `.vtt` wait so an answer is in before the
-    /// once-per-session rendition fetch gives up on it.
+    /// for fMP4, its init segment), on both the relay and the plain session path. A deferred probe
+    /// starts this budget once the player is ready.
     static let probeBudgetSeconds: TimeInterval = 20
 
     /// Bytes read from the head of the media segment: PAT, PMT and the first video PES, or the `moof`.
@@ -86,10 +88,11 @@ enum RemoteHLSTimestampAnchor {
     /// names the whole file, not the segment), an encrypted segment, or a URI with a variable this
     /// cannot resolve.
     static func target(mediaPlaylistBody: String, media: HLSMediaPlaylist, at url: URL,
-                       startPosition: Double?) -> Target? {
+                       startPosition: Double?, timelineOrigin: Double? = nil) -> Target? {
         guard !media.segments.isEmpty, !media.hasUnsupportedEncryption,
               !mediaPlaylistBody.contains("#EXT-X-BYTERANGE") else { return nil }
-        let position = max(0, startPosition ?? 0)
+        let origin = timelineOrigin ?? 0
+        let position = max(0, (startPosition ?? 0) - origin)
         var index = 0
         var start = 0.0
         var elapsed = 0.0
@@ -100,19 +103,16 @@ enum RemoteHLSTimestampAnchor {
             elapsed += segment.duration
         }
         let segment = media.segments[index]
-        guard segment.crypt == nil else { return nil }
+        guard segment.crypt == nil, segment.initSection?.crypt == nil,
+              segment.initSection?.byteRange == nil else { return nil }
 
-        // The parser keeps neither EXT-X-DEFINE nor the EXT-X-MAP URI, so both come off the same lines
-        // it reads, in the same order (a URI line is every non-tag line).
+        // EXT-X-DEFINE variables are resolved in both the segment and its init URI.
         let lines = mediaPlaylistBody
             .split(separator: "\n", omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         var variables: [String: String] = [:]
-        var map: String?
-        var mapForSegment: String?
-        var uriLines = 0
         for line in lines {
             if line.hasPrefix("#EXT-X-DEFINE:") {
                 if let name = HLSPlaylistParser.attribute("NAME", in: line),
@@ -122,21 +122,17 @@ enum RemoteHLSTimestampAnchor {
                           let value = queryItems.first(where: { $0.name == name })?.value {
                     variables[name] = value
                 }
-            } else if line.hasPrefix("#EXT-X-MAP:") {
-                map = HLSPlaylistParser.attribute("URI", in: line)
-            } else if !line.hasPrefix("#") {
-                if uriLines == index { mapForSegment = map; break }
-                uriLines += 1
             }
         }
         guard let segmentURL = resolve(segment.uri, variables: variables, against: url) else { return nil }
         var initURL: URL?
         if media.hasMap {
-            guard let mapURI = mapForSegment,
+            guard let mapURI = segment.initSection?.uri,
                   let resolved = resolve(mapURI, variables: variables, against: url) else { return nil }
             initURL = resolved
         }
-        return Target(segmentURL: segmentURL, initURL: initURL, segmentStart: start)
+        return Target(segmentURL: segmentURL, initURL: initURL, segmentStart: start + origin,
+                      timelineOrigin: origin)
     }
 
     /// `{$name}` substitution (RFC 8216bis §4.3), then the usual relative resolution. A reference left
@@ -154,7 +150,7 @@ enum RemoteHLSTimestampAnchor {
     // MARK: - Probe
 
     /// Reads the target's head (and its init segment for fMP4) and returns the anchor, or nil when it
-    /// is negligible, negative (`renditionAnchor(measured:)`) or cannot be read. Nil means the plain WebVTT body, which is what the renditions
+    /// is negligible, a keyframe restart, or cannot be read. Nil means the plain WebVTT body, which is what the renditions
     /// served before the anchor existed. A refreshable authorizer goes through a relay of its own, with
     /// the same redirect and credential policy as the playlist preflight; anything else uses a session
     /// on `EngineTLS`'s delegate, like the playlist reads. `budget` bounds the whole probe, not each
@@ -162,7 +158,7 @@ enum RemoteHLSTimestampAnchor {
     /// origin would otherwise take twice as long.
     static func probe(_ target: Target, credentials: CredentialScope,
                       authorization: HTTPRequestAuthorization?,
-                      budget: TimeInterval = probeBudgetSeconds) async -> Double? {
+                      userAgent: String? = nil, budget: TimeInterval = probeBudgetSeconds) async -> Double? {
         let deadline = Date().addingTimeInterval(budget)
         let relay = authorization.map {
             HLSOriginRelay(authorization: $0, authorizationTimeout: budget, resourceTimeout: budget,
@@ -175,9 +171,14 @@ enum RemoteHLSTimestampAnchor {
         @Sendable func head(_ url: URL, _ maximumBytes: Int) async throws -> Data {
             // Audit NAT-105: the segment and its init can sit on any host the playlist names, so the
             // host's credentials go only where the host sent them.
-            let headers = credentials.headers(for: url)
+            var headers = credentials.headers(for: url)
             if let relay { return try await relay.fetchHead(url, headers: headers, maximumBytes: maximumBytes) }
             guard let session else { throw URLError(.cancelled) }
+            // Jellyfin identifies the transcode job by the player's agent, as for the resume warm.
+            if let userAgent, !userAgent.isEmpty {
+                headers = headers.filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+                headers["User-Agent"] = userAgent
+            }
             return try await fetchHead(url, headers: headers, maximumBytes: maximumBytes, session: session)
         }
 
@@ -200,7 +201,7 @@ enum RemoteHLSTimestampAnchor {
                 "[AetherEngine] #316: origin media sits \(String(format: "%.3f", anchor)) s from its playlist "
                 + "timeline (\(target.segmentURL.lastPathComponent) at \(String(format: "%.3f", target.segmentStart)) s)",
                 category: .engine)
-            return renditionAnchor(measured: anchor)
+            return renditionAnchor(measured: anchor, timelineOrigin: target.timelineOrigin)
         } catch {
             if !Task.isCancelled {
                 EngineLog.emit(
@@ -235,14 +236,15 @@ enum RemoteHLSTimestampAnchor {
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+        return URLSession(configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+                          delegateQueue: nil)
     }
 
     /// Streams at most `maximumBytes` and abandons the rest, so an origin that ignores the range costs
     /// the same as one that honours it.
     private static func fetchHead(_ url: URL, headers: [String: String], maximumBytes: Int,
                                   session: URLSession) async throws -> Data {
-        var request = URLRequest(url: url)
+        var request = URLRequest(engineURL: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-\(maximumBytes - 1)", forHTTPHeaderField: "Range")
         let (bytes, response) = try await session.bytes(for: request)

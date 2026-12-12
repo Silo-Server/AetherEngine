@@ -3,7 +3,8 @@ name: CI
 # The gate every push and PR waits for: the tests on macOS with and without the optional components,
 # and the test target for the two simulator SDKs, as four parallel jobs. Everything that only builds
 # a further configuration (Release aetherctl, the device SDKs with every component, visionOS, the
-# probes) runs in `ci-extended.yml`, nightly and by hand before a release tag. The single macOS job
+# probes), and the suite's second pass on a one-thread cooperative pool, runs in `ci-extended.yml`,
+# nightly and by hand before a release tag. The single macOS job
 # that ran all of this in sequence took ~21 minutes per change; this split is ~10.
 on:
   push:
@@ -65,9 +66,12 @@ jobs:
       # `swift test` runs XCTest and then Swift Testing, and the Swift Testing summary line says
       # nothing about the XCTest half: a red XCTest case leaves that line green and the step exits 1.
       # `grep "error: -\["` finds the XCTest failure.
+      # The watchdog samples every test process if a step outlives 10 min (it takes 2-6), so a
+      # whole-process hang leaves its stacks in the log instead of running into the job timeout
+      # with nothing to read (2026-11-04 and 2026-11-06, both in this job).
       - name: swift test
         id: swift-tests
-        run: swift test --skip-build --skip "$AUTHORIZATION_TEST_SUITES"
+        run: Scripts/ci-hang-watchdog.sh 10 swift test --skip-build --skip "$AUTHORIZATION_TEST_SUITES"
 
       # These suites use short authorization deadlines. Run them in a separate process
       # so blocking work in the broader suite cannot starve their async resolvers.
@@ -76,16 +80,11 @@ jobs:
       # The shared filter partitions all tests without changing their deadlines or parallelism.
       - name: Authorization deadline regressions
         if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
-        run: swift test --skip-build --filter "$AUTHORIZATION_TEST_SUITES"
+        run: Scripts/ci-hang-watchdog.sh 10 swift test --skip-build --filter "$AUTHORIZATION_TEST_SUITES"
 
-      # The same Swift Testing suite on a ONE-thread cooperative pool. Anything that blocks a pool
-      # thread (a sync read, a semaphore, a `Task.detached` around engine I/O) starves every other
-      # test here deterministically, instead of a different victim timing out on some later run of
-      # the 3-core runner. See docs/architecture.md, "Blocking work and the cooperative pool".
-      - name: swift test (one-thread cooperative pool)
-        env:
-          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: swift test --skip-build --disable-xctest
+      # The one-thread cooperative pool pass runs nightly in ci-extended.yml, not here: each extra
+      # pass over the suite on every push was one more draw for an unrelated flake (2 of 6 flaky reds
+      # in 2026-11-04..06 were in it) and 5.5 min on the slowest job.
 
       # Standalone swiftc builds. They link FFmpegBuild out of `.build/checkouts`, so they ride in the
       # job that resolved it. Each script compiles a hand-picked file list, so a new reference in a
@@ -105,7 +104,8 @@ jobs:
           command -v ffmpeg >/dev/null || brew install ffmpeg
           bash Scripts/test-h264-partial-composition-controls.sh
 
-  # The optional components (TrueHDObjectAudio, DTSXObjectAudio, DualLayerDolbyVision) are off by
+  # The optional components (TrueHDObjectAudio, DTSXObjectAudio, DualLayerDolbyVision,
+  # DolbyVisionStillReshaping, DolbyVisionFelCurves) are off by
   # default, so the job above builds and tests without them. This one keeps the opt-in code compiling
   # and its tests running, in parallel instead of after the default run.
   test-macos-all-traits:
@@ -125,12 +125,7 @@ jobs:
         run: swift build --enable-all-traits --build-tests
 
       - name: swift test (all traits)
-        run: swift test --enable-all-traits --skip-build
-
-      - name: swift test (all traits, one-thread cooperative pool)
-        env:
-          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: swift test --enable-all-traits --skip-build --disable-xctest
+        run: Scripts/ci-hang-watchdog.sh 10 swift test --enable-all-traits --skip-build
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)
@@ -205,6 +200,9 @@ jobs:
 
       - name: Validate relative links and heading anchors in the published docs
         run: python3 Scripts/check-doc-links.py
+
+      - name: Every Swift source file is named in docs/source-map.md
+        run: python3 Scripts/check-source-map.py
 
       # The two waiting rules in CONTRIBUTING.md that a grep can check, each written after a red main
       # (a 30 minute hang with its log discarded, and rounds of starved waiters).

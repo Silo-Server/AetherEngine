@@ -66,25 +66,37 @@ func printUsage() {
     aetherctl: standalone AetherEngine repro harness
 
     Usage:
-      aetherctl probe [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-atmos] <url>
-      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
+      aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
+      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
-      aetherctl play [--fel [--fel-output]] [--upscale] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-cushion SECONDS] [--dvr-window N] [--subs <codec-or-lang>]
-                 [--assert-dv] [--dv-base-layer]
-                 [--start-position S] [--switch-audio <index>[@ms]]
+      aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
+      aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
+      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
+                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
+                 [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
-                 [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused]
+                 [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
+                 [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
+                 [--decryption-key [KID:]KEY]...
                  [--audio-shaping <spec>] [--switch-audio-shaping <spec>[@ms]]...
                  [--reload-applying <key>=<value>]... [--reload-applying-at <ms>]
                  [--drop-audio]
                  [--sequential-origin] [--declared-duration S]
-             [--max-concurrent-requests N] [--atmos-bed 7.1.4 [--bed-format apac|lpcm]]
-                     [--audio-stats] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext] <url>
+             [--max-concurrent-requests N] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto] [--no-dtsx-objects]]
+                     [--audio-stats] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext,subsatload,stopreopen@N[:off]] <url>
                      (full load+play session smoke test; --fel opts into the Profile 7
                       FEL dual-layer route (off by default, as in the engine, and only in
                       a build with the DualLayerDolbyVision trait); --upscale opts into
-                      upscaling sub-1080p SDR video to the display (#846);
+                      upscaling sub-1080p SDR video to the display (#846),
+                      --line-art with the line-art scaler for animation, which
+                      also takes 1080p and 10-bit SDR (AE#1039);
+                      --upscale-fullhd runs Lanczos-3 on SDR 1080p, and
+                      --ewa-lanczos ewa_lanczos[,antiring=X][,sigmoid] runs
+                      Lanczos plans (1080p, and 720p under --upscale) as
+                      libplacebo's EWA Lanczos;
+                      --tone-map NITS opts into the picture processing,
+                      tone mapping HDR10 brighter than NITS to it (#957);
                       --surface (or --window) presents
                       into a window; --cycle-el S flips the FEL residual every S
                       seconds, which needs --fel and a surface; --subs activates the first
@@ -104,7 +116,7 @@ func printUsage() {
                       --reload-applying corrects a LoadOption on the playing
                       session through #460's session-preserving reload, repeatable;
                       keys header.<Name>, audio-bridge, preferred-audio,
-                      decode-path, dolby-vision, prefer-dual-layer-dv, is-live
+                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, is-live
                       (is-live is there to show the refusal: a field that names the
                       session is refused, not silently ignored), default +20 s;
                       --sequential-origin declares a fake-range origin (one unranged
@@ -120,20 +132,28 @@ func printUsage() {
       aetherctl eltype [--parallel N]      (label<TAB>url lines on stdin)
       aetherctl elsurvey [--parallel N] [--points N]   (label<TAB>url lines on stdin; DualLayerDolbyVision trait)
       aetherctl elframe --at SECONDS --out DIR <url>   (DualLayerDolbyVision trait)
+      aetherctl felcurves <url> <out.rpu>              (FEL folded into per-scene P8.1 curves; DolbyVisionFelCurves trait)
+      aetherctl felcheck [--every N] [--step N] [--json FILE] <url>
+                                                       (fold vs mapping vs base layer, Delta E ITP per frame against the
+                                                        composed FEL picture; DolbyVisionFelCurves + DualLayerDolbyVision)
       aetherctl extract [--at <sec>] [--preview|--snapshot] [--width <px>] [--loops <n>] <url>
       aetherctl audio [--seconds N] <url>
       aetherctl audiotap [--duration S] [--out PATH.wav] [--remote | --software] [--dialogue] <url>
                          (#95: decode the loopback audio track to mono 48k WAV, print continuity stats;
                           --software runs a real session through the SW sink, exit 3 if it yields no audible PCM)
       aetherctl customio [--memory] [--forward-only] [--audio-only] [--reload] [--switch-audio] [--select-subs] [--extract] [--audio-index N] [--reload-decode-path automatic|software] <file>
-      aetherctl customio --live [--rate-kbps N] [--seconds N] [--dvr-window N] [--report-size] [--no-wrap] [--malloc-census] [--foundation-reader] [--host-carry none|removeFirst|subdata] [--reload-at S] [--cancel-latches] [--reload-decode-path automatic|software] [--reader-axis absolute|join|mismatched] [--join-offset-mb N] <file.ts>
+      aetherctl customio --live [--rate-kbps N] [--seconds N] [--dvr-window N] [--report-size] [--no-wrap] [--malloc-census] [--foundation-reader] [--host-carry none|removeFirst|subdata] [--reload-at S] [--cancel-latches] [--reload-decode-path automatic|software] [--reader-axis absolute|join|mismatched] [--join-offset-mb N] [--vod-sequential SECONDS] [--seek-during-load S] [--play-during-load] <file.ts>
                          (AE#445: a host-owned live spool behind MediaSource.custom, paced at the mux rate,
-                          never EOF, unknown size; prints physFP and its slope against that rate)
-      aetherctl live [--seconds N] [--seed <path>] [--dvr-window N] [--serve-only] [--measure-rss] [--report-cache-bytes] [--rewind-test] [--reload-test] [--sw] [--drop-after N] [--discontinuity-at N] [--realtime] [--realtime-rate X] [--standard-join] [--preroll N] [--rewind-hold N] [--gen-highbitrate-seed]
+                          never EOF, unknown size; prints physFP and its slope against that rate.
+                          AE#1117: --vod-sequential loads it as a closed recording with sequentialOrigin
+                          and that declared duration; pair it with --no-wrap. --seek-during-load
+                          issues a seek before the load returns, so the engine stashes and replays it;
+                          --play-during-load presses play() every 20 ms until the load returns)
+      aetherctl live [--seconds N] [--seed <path>] [--dvr-window N] [--serve-only] [--measure-rss] [--report-cache-bytes] [--rewind-test] [--reload-test] [--sw] [--drop-after N] [--discontinuity-at N] [--realtime] [--realtime-rate X] [--standard-join] [--live-cushion N] [--startup-grace S] [--single-segment-min S] [--preroll N] [--rewind-hold N] [--gen-highbitrate-seed]
                      [--freeze-after N] [--unfreeze-after N] [--rewind-before-freeze N] [--force-recovery-reload-at N] [--live-only] [--no-blocking-reload] [--force-master]
       aetherctl dvr [--path native|sw|both] [--seconds N] [--dvr-window N]
       aetherctl dualsubs <file> --primary <streamIndex> --secondary <streamIndex> [--seek <seconds>]
-      aetherctl hlsfixture <input.ts> [--port N] [--segment-seconds N] [--target-duration N] [--window N]
+      aetherctl hlsfixture (<input.ts> | --segments-dir <dir>) [--port N] [--segment-seconds N] [--target-duration N] [--window N]
                            [--master] [--discontinuity-at N] [--slow-refresh]
                            [--drop-segment N] [--encrypted] [--fmp4] [--self-test]
       aetherctl hlslive --segments a.ts,b.ts,c.ts [--seconds N] [--segment-seconds N] [--disc i,j]
@@ -162,6 +182,11 @@ func printUsage() {
                      AVPlayer composes the RPU itself. Only has an
                      effect together with --no-dv; a display that does
                      Dolby Vision keeps the P8.1 route.
+      --untagged-color hdr10|hlg
+                     LoadOptions.untaggedVideoColor (AE#1103), for
+                     probe and serve: show a 10-bit stream with no
+                     colour description at all as HDR10 or HLG. A
+                     stream that declares anything keeps it.
       --dv-base-layer
                      LoadOptions.dolbyVisionHandling = .baseLayerOnly:
                      present the HDR10 / HLG base layer of a Dolby
@@ -174,6 +199,11 @@ func printUsage() {
                      its route. Also accepted by `play`.
 
     Flags (play only):
+      --dv-base-layer-p7
+                     LoadOptions.dolbyVisionHandling =
+                     .baseLayerOnlyForProfile7 (AE#1157): the base layer
+                     for a Profile 7 source, every other profile as
+                     without the flag. Not with --dv-base-layer.
       --assert-dv    AE#493: set LoadOptions.panelPresentsDolbyVision,
                      the host's assertion that this display presents
                      Dolby Vision. macOS has no per-mode capability API
@@ -297,6 +327,8 @@ func printUsage() {
                 OK if the clock advanced or FAIL if it stayed silent.
                 Smoke-tests the FFmpeg decode -> AVSampleBufferAudioRenderer
                 pipeline end-to-end on macOS without a display layer.
+                --gain DB sets LoadOptions.normalizationGainDB and prints
+                the engine's normalization report before stopping.
 
       live      Start a synthetic endless MPEG-TS source (LiveFixture,
                 loopback HTTP, no Content-Length, monotonic PTS / PCR
@@ -320,7 +352,8 @@ func printUsage() {
 // MARK: - Object audio
 
 /// `--atmos-bed 7.1.4`: TrueHD Atmos or DTS:X rendered into that bed and delivered as APAC
-/// (`LoadOptions.objectAudioRendering`, #731), or with `--bed-format lpcm` as 24-bit PCM. Without it
+/// (`LoadOptions.objectAudioRendering`, #731), with `--bed-format lpcm` as 24-bit PCM, with `auto` as the
+/// route picks (`.render`). Without it
 /// the channel bridge plays them.
 private func objectAudioRendering(_ flag: String?, format: String? = nil) -> ObjectAudioRendering {
     guard let flag else { return .off }
@@ -334,8 +367,9 @@ private func objectAudioRendering(_ flag: String?, format: String? = nil) -> Obj
     switch format {
     case nil, "apac": return .apac(layout)
     case "lpcm": return .lpcm(layout)
+    case "auto": return .render(layout)
     default:
-        print("ERROR: --bed-format expects apac or lpcm, got '\(format!)'")
+        print("ERROR: --bed-format expects apac, lpcm or auto, got '\(format!)'")
         exit(64)
     }
 }
@@ -557,13 +591,24 @@ if first == "scrubpreview" {
     let stills = takeFlag("--stills", from: &rest)
     let maxRequests = takeIntFlag("--max-concurrent-requests", from: &rest)
     let forward = takeIntFlag("--forward-buffer-segments", from: &rest)
+    // #853: the stills come off the plain deinterlacer either way; this sets what the playing session runs
+    // beside them, so a run can compare the two.
+    let stillsInverseTelecine = takeStringFlag("--inverse-telecine", from: &rest)
+        .map { spec -> InverseTelecineMode in
+            guard let mode = InverseTelecineMode(rawValue: spec) else {
+                print("ERROR: --inverse-telecine takes auto|off|force, got '\(spec)'")
+                exit(64)
+            }
+            return mode
+        } ?? .auto
     if let kbps = takeIntFlag("--throttle-kbps", from: &rest) {
         AetherEngine.setSourceThrottleKbpsForTesting(kbps)
         print("[aetherctl] source throttle: \(kbps) kbit/s")
     }
     guard let urlArg = rest.first(where: { !$0.hasPrefix("--") }) else {
         print("Usage: aetherctl scrubpreview [--at s1,s2,...] [--warm S] [--keep DIR] [--throttle-kbps N] "
-              + "[--stills [--max-concurrent-requests N] [--forward-buffer-segments N]] <url>")
+              + "[--stills [--max-concurrent-requests N] [--forward-buffer-segments N] "
+              + "[--inverse-telecine auto|off|force]] <url>")
         exit(64)
     }
     rest.removeAll { $0 == urlArg }
@@ -571,7 +616,8 @@ if first == "scrubpreview" {
     let positions = at.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
     if stills {
         exit(runScrubStills(url: parseSourceURL(urlArg), positions: positions, warmSeconds: warm,
-                            maxConcurrentRequests: maxRequests, forwardBufferSegments: forward))
+                            maxConcurrentRequests: maxRequests, forwardBufferSegments: forward,
+                            inverseTelecine: stillsInverseTelecine))
     }
     exit(runScrubPreview(url: parseSourceURL(urlArg), positions: positions, warmSeconds: warm, keepDir: keep))
 }
@@ -619,7 +665,72 @@ if first == "elsurvey" {
     rejectStrayFlags(rest, subcommand: "elsurvey")
     exit(runElSurvey(parallel: parallel, points: points))
 }
+#else
+if first == "elframe" || first == "elsurvey" {
+    print("ERROR: \(first) needs the DualLayerDolbyVision trait (swift build --traits DualLayerDolbyVision)")
+    exit(64)
+}
 #endif
+
+#if DolbyVisionFelCurves
+// A FEL source folded into the luma curve of its Profile 8.1 RPUs (mapping kept), written out: felcurves <url> <out.rpu>.
+if first == "felcurves" {
+    let rest = Array(args.dropFirst(2))
+    guard rest.count == 2 else {
+        print("Usage: aetherctl felcurves <url> <out.rpu>")
+        exit(64)
+    }
+    exit(runFelCurves(url: parseSourceURL(rest[0]), outPath: rest[1]))
+}
+#else
+if first == "felcurves" {
+    print("ERROR: felcurves needs the DolbyVisionFelCurves trait (swift build --traits DolbyVisionFelCurves)")
+    exit(64)
+}
+#endif
+
+#if DolbyVisionFelCurves && DualLayerDolbyVision
+// The fold measured frame by frame against the composed FEL picture: felcheck [--every N] [--step N] [--json FILE] <url>.
+if first == "felcheck" {
+    var rest = Array(args.dropFirst(2))
+    let every = takeIntFlag("--every", from: &rest) ?? 1
+    let step = takeIntFlag("--step", from: &rest) ?? 2
+    let json = takeStringFlag("--json", from: &rest)
+    guard let urlArg = rest.first(where: { !$0.hasPrefix("--") }) else {
+        print("Usage: aetherctl felcheck [--every N] [--step N] [--json FILE] <url>")
+        exit(64)
+    }
+    rest.removeAll { $0 == urlArg }
+    rejectStrayFlags(rest, subcommand: "felcheck")
+    exit(runFelCheck(url: parseSourceURL(urlArg), every: every, step: step, jsonPath: json))
+}
+#else
+if first == "felcheck" {
+    print("ERROR: felcheck needs the DolbyVisionFelCurves and DualLayerDolbyVision traits")
+    exit(64)
+}
+#endif
+
+// Per-frame cost of the software path's frame work, against a baseline (AE#957).
+if first == "bench" {
+    var rest = Array(args.dropFirst(2))
+    let iterations = takeIntFlag("--iterations", in: 10...100_000, from: &rest) ?? 300
+    let jsonPath = takeStringFlag("--json", from: &rest)
+    let baseline = takeStringFlag("--baseline", from: &rest)
+    let tolerance = (takeDoubleFlag("--tolerance", in: 1...500, from: &rest) ?? 20) / 100
+    var compare: (String, String)?
+    if takeFlag("--compare", from: &rest) {
+        guard rest.count == 2 else {
+            print("Usage: aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]")
+            exit(64)
+        }
+        compare = (rest[0], rest[1])
+        rest.removeAll()
+    }
+    rejectStrayFlags(rest, subcommand: "bench")
+    exit(runBench(iterations: iterations, jsonPath: jsonPath, baselinePath: baseline, tolerance: tolerance,
+                  compare: compare))
+}
 
 // FEL / MEL for many sources at once: `label<TAB>url` lines on stdin.
 if first == "eltype" {
@@ -703,6 +814,10 @@ if first == "live" {
     let fastZap = !standardJoin
     // --live-cushion N: LoadOptions.liveEdgeCushionSeconds.
     let liveFixtureCushion = takeDoubleFlag("--live-cushion", from: &rest)
+    // --startup-grace S / --single-segment-min S: LoadOptions.liveStartupGraceSeconds and
+    // liveStartupSingleSegmentMinimumSeconds, the two fastZap first-serve levers.
+    let startupGrace = takeDoubleFlag("--startup-grace", from: &rest)
+    let singleSegmentMinimum = takeDoubleFlag("--single-segment-min", from: &rest)
     // --preroll N: backlog seconds the paced fixture bursts before 1x pacing (default 30).
     // 0 models a strict-realtime origin with no backlog (the AE#195 slow-join case).
     let preroll = takeDoubleFlag("--preroll", from: &rest)
@@ -761,7 +876,9 @@ if first == "live" {
                  reloadTest: reloadTest,
                  forceSoftware: forceSW, dropAfter: dropAfter,
                  discontinuityAt: discontinuityAt, realtime: realtime || realtimeRate != nil,
-                 fastZap: fastZap, liveCushion: liveFixtureCushion, pacingPreroll: preroll, pacingRate: realtimeRate,
+                 fastZap: fastZap, liveCushion: liveFixtureCushion,
+                 startupGrace: startupGrace, singleSegmentMinimum: singleSegmentMinimum,
+                 pacingPreroll: preroll, pacingRate: realtimeRate,
                  originLead: originLead,
                  freezeAfter: freezeAfter, unfreezeAfter: unfreezeAfter,
                  rewindBeforeFreeze: rewindBeforeFreeze,
@@ -779,12 +896,18 @@ if first == "play" {
     // AE#293: the nativeRemoteHLS bypass, the path the #168 carriage watchdog and the carriage probe
     // live on. Pair with --live; without it the m3u8 goes to the raw live path, which rejects it.
     let nativeHLS = takeFlag("--native-hls", from: &rest)
+    // AE#1123: LoadOptions.nativeRemoteHLSReadinessBudgetSeconds, the bypass's #334 ceiling on silence.
+    let readinessBudget = takeDoubleFlag("--readiness-budget", in: 0...maxRunSeconds, from: &rest)
     // AE#495: stand in for a host that has answered `EngineTLS.serverTrustEvaluator`, which is what
     // decides whether a remote https master is relayed through the loopback origin instead of being
     // handed to AVPlayer (which asks no delegate and cannot be told about a private certificate).
     // Without it the relay had no harness at all: every run here reaches an origin the system
     // already trusts, which is the one case the relay is deliberately not used for.
     let trustAnyCertificate = takeFlag("--trust-any-certificate", from: &rest)
+    // AE#1196: stand in for a host that sends its sources through a proxy of its own
+    // (`EngineNetwork.proxyConfigurations`). With `--native-hls` it is also what mounts the relay
+    // for an origin the system trusts, since AVPlayer cannot be given a proxy.
+    let socks5Proxy = takeStringFlag("--socks5", from: &rest)
     let liveIngest = takeFlag("--live-ingest", from: &rest)
     // AE#374: the join profile a host ships, against an origin of its own rather than the built-in
     // fixture `live` carries. fastZap plus an external HLS origin is the shape a downstream player
@@ -807,10 +930,18 @@ if first == "play" {
     let liveStartImmediately = playLiveStartImmediately ? true : !playNoLiveStartImmediately
     // LoadOptions.liveEdgeCushionSeconds: how far behind the live edge the session plays.
     let liveCushion = takeDoubleFlag("--live-cushion", from: &rest)
+    // AE#1168: LoadOptions.liveRebufferResumeSeconds, the engine's own end to a mid-stream live stall.
+    let liveRebufferResume = takeDoubleFlag("--live-rebuffer-resume", from: &rest)
+    // AE#1090: LoadOptions.liveJoinsAtPlaylistStart, "start from the beginning" on a recording in
+    // progress. Pair with `hlsfixture --recording-backlog N`.
+    let liveJoinAtStart = takeFlag("--live-join-at-start", from: &rest)
     let dvrWindow = takeDoubleFlag("--dvr-window", from: &rest)
     let subsPick = takeStringFlag("--subs", from: &rest)
     let hostCalls = takeStringFlag("--host-calls", from: &rest).map { $0.split(separator: ",").map(String.init) } ?? []
     let audioStats = takeFlag("--audio-stats", from: &rest)
+    // AE#1100: answers `liveReopenURL` by rewriting this query parameter to a fresh value per reopen,
+    // the way a host mints a new HDHomeRun SessionID.
+    let liveReopenParameter = takeStringFlag("--live-reopen-param", from: &rest)
     let seekEvery = takeDoubleFlag("--seek-every", from: &rest)
     // #240: absolute far-seek targets, cycled one per --seek-every tick (e.g. 600,30,302,640).
     let seekPattern = takeStringFlag("--seek-pattern", from: &rest)
@@ -819,6 +950,9 @@ if first == "play" {
     // shape needs both halves: the burst leaves the store in the state under test, and only the
     // playing half shows what the overlay carries through it.
     let seekCount = takeIntFlag("--seek-count", from: &rest)
+    // AE#1128: the first seek may come before the producer has a measured march rate, which only a
+    // seek in the first seconds of playback reaches. Seeks fire past this tick (default 10).
+    let seekAfter = takeIntFlag("--seek-after", from: &rest)
     let mallocCensus = takeFlag("--malloc-census", from: &rest)
     let playForceSW = takeFlag("--sw", from: &rest)
     let playSoftwareEscalation = !takeFlag("--no-sw-escalation", from: &rest)
@@ -828,7 +962,15 @@ if first == "play" {
     let playAssertDV = takeFlag("--assert-dv", from: &rest)
     // `LoadOptions.dolbyVisionHandling = .baseLayerOnly`: the base layer of a Dolby Vision source, the
     // Dolby Vision left out of the container. The harness for a record the bitstream contradicts.
-    let playDVHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest) ? .baseLayerOnly : .automatic
+    // AE#1157: `--dv-base-layer-p7` is the same, for a Profile 7 source only.
+    let playDVBaseLayerP7 = takeFlag("--dv-base-layer-p7", from: &rest)
+    let playDVBaseLayer = takeFlag("--dv-base-layer", from: &rest)
+    if playDVBaseLayer && playDVBaseLayerP7 {
+        print("ERROR: --dv-base-layer and --dv-base-layer-p7 exclude each other")
+        exit(64)
+    }
+    let playDVHandling: DolbyVisionHandling = playDVBaseLayer
+        ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
     // Dolby Vision Profile 7 FEL dual-layer decoding, opt-in like the engine's own
@@ -840,7 +982,31 @@ if first == "play" {
     // software host's (needs --fel).
     let playFelOutput = takeFlag("--fel-output", from: &rest)
     // #846: `LoadOptions.upscalesLowResolutionVideo`, off by default as in the engine.
-    let playUpscale = takeFlag("--upscale", from: &rest)
+    // AE#1039: `LoadOptions.upscaleScaler = .lineArt`; implies --upscale.
+    let playLineArt = takeFlag("--line-art", from: &rest)
+    let playUpscale = takeFlag("--upscale", from: &rest) || playLineArt
+    // `LoadOptions.upscalesFullHDVideo`: Lanczos for 1080p sources, off by default as in the engine.
+    let playUpscaleFullHD = takeFlag("--upscale-fullhd", from: &rest)
+    // `LoadOptions.ewaLanczos`: EWA in place of the separable Lanczos-3, as
+    // `FILTER[,antiring=X][,sigmoid]` with libplacebo's filter names.
+    var playEWALanczos: EWALanczosSettings?
+    if let spec = takeStringFlag("--ewa-lanczos", from: &rest) {
+        guard let settings = EWALanczosSettings(aetherctlSpec: spec) else {
+            print("ERROR: --ewa-lanczos takes ewa_lanczos, ewa_lanczossharp or ewa_lanczos4sharpest, then "
+                  + "optionally ,antiring=0..1 and ,sigmoid; got '\(spec)'")
+            exit(64)
+        }
+        playEWALanczos = settings
+    }
+    // #957: `LoadOptions.videoProcessing` with this target peak; off by default as in the engine.
+    var playVideoProcessing: VideoProcessingOptions?
+    if let spec = takeStringFlag("--tone-map", from: &rest) {
+        guard let nits = Double(spec), nits.isFinite, nits > 0 else {
+            print("ERROR: --tone-map takes a target peak in nit above 0, got '\(spec)'")
+            exit(64)
+        }
+        playVideoProcessing = VideoProcessingOptions(targetPeakNits: nits)
+    }
     let playSurfaceFlag = takeFlag("--surface", from: &rest)
     let playWindowFlag = takeFlag("--window", from: &rest)
     let playAttachSurface = playSurfaceFlag || playWindowFlag
@@ -906,6 +1072,21 @@ if first == "play" {
     } else {
         playFieldRate = .field
     }
+    // AE#1230: `LoadOptions.deinterlaceDecomb`, bwdecomb_videotoolbox in bwdif_videotoolbox's place.
+    let playDecomb = takeFlag("--deinterlace-decomb", from: &rest)
+    // #853: `LoadOptions.inverseTelecine`. `.auto` samples SD NTSC MPEG-2 at load and matches fields on
+    // film; `off` is the deinterlacer alone; `force` matches fields without the sample.
+    let playInverseTelecineSpec = takeStringFlag("--inverse-telecine", from: &rest)
+    let playInverseTelecine: InverseTelecineMode
+    if let playInverseTelecineSpec {
+        guard let parsed = InverseTelecineMode(rawValue: playInverseTelecineSpec) else {
+            print("ERROR: --inverse-telecine takes auto|off|force, got '\(playInverseTelecineSpec)'")
+            exit(64)
+        }
+        playInverseTelecine = parsed
+    } else {
+        playInverseTelecine = .auto
+    }
     // AE#462: force the audio pipeline to fail so the video-only drop is observable end to end.
     // There is no fixture for it: the drop needs a codec this build has no decoder for (AC-4 is the
     // realistic one), and a threshold that plausible is worth less than the real published value.
@@ -934,12 +1115,22 @@ if first == "play" {
     // drain cycle. This is the knob for an origin that refuses new requests in windows: run it
     // against one and count the ranges in its own log, or read `conn start ... held` here.
     let heldConnection = takeFlag("--held-connection", from: &rest)
-    // LoadOptions.progressiveSegmentDelivery: serve each VOD segment while it is written. Pair it
-    // with a throttled origin to see the startup difference; on a fast source nothing changes.
-    let progressiveSegments = takeFlag("--progressive-segments", from: &rest)
+    // LoadOptions.progressiveSegmentDelivery, on by default since AE#1129. --no-progressive-segments
+    // is the other arm of an A/B against a throttled origin; --progressive-segments stays accepted
+    // so older recipes still parse.
+    if takeFlag("--progressive-segments", from: &rest) {
+        print("NOTE: --progressive-segments is the default now; --no-progressive-segments is the other arm")
+    }
+    let progressiveSegments = !takeFlag("--no-progressive-segments", from: &rest)
+    // AE#1109: the opt-in whole-source prefetch, which is what leaves a resident band behind a
+    // resume for a backward seek to restart under.
+    PlayCacheOverrides.forwardBufferSegments = takeIntFlag("--forward-buffer-segments", from: &rest)
+    PlayCacheOverrides.sessionCacheByteBudget = takeIntFlag("--session-cache-mb", from: &rest).map { $0 << 20 }
     // #731: TrueHD Atmos or DTS:X rendered into a bed as APAC; the 1 Hz line then reports its objects.
     let playObjectAudio = objectAudioRendering(
         takeStringFlag("--atmos-bed", from: &rest), format: takeStringFlag("--bed-format", from: &rest))
+    // AE#1060: TrueHD Atmos renders, DTS keeps the 7.1 channel bridge.
+    let playRendersDTSX = !takeFlag("--no-dtsx-objects", from: &rest)
     let declaredDuration = takeDoubleFlag("--declared-duration", from: &rest)
     // #311: install the software frame-time observer and read the presentation timebase, so the
     // per-frame boundaries and the clock a host would pace an overlay against are both observable.
@@ -979,6 +1170,11 @@ if first == "play" {
                                   delayMilliseconds: parts.count == 2 ? (Int(parts[1]) ?? 20) : 20)
     }
     let teletextPage = takeIntFlag("--teletext-page", from: &rest)
+    // AE#1031: the two directions can be set apart; a direction left out keeps the offset reach.
+    let subtitleReach = SubtitleReachRequest(
+        offset: takeDoubleFlag("--subtitle-offset-reach", in: 0...600, from: &rest),
+        delay: takeDoubleFlag("--subtitle-delay-reach", in: 0...600, from: &rest),
+        advance: takeDoubleFlag("--subtitle-advance-reach", in: 0...600, from: &rest))
     // #364: `<page|auto>[@ms]`. The default delay is 20 s, not the audio switch's 20 ms: this one has
     // to land on a channel that is already showing a teletext track, else the run proves nothing the
     // load option did not already prove.
@@ -1014,11 +1210,12 @@ if first == "play" {
             delayMilliseconds: parts.count == 2 ? (Int(parts[1]) ?? 20_000) : 20_000))
     }
     // AE#923: `--audio-shaping <spec>` is the load option, `--switch-audio-shaping <spec>[@ms]` the
-    // runtime setter. A spec is `off` or a comma list of `ch=N`, `dialogue=DB`, `night`.
+    // runtime setter. A spec is `off` or a comma list of `ch=N`, `dialogue=DB`, `night`, `gain=DB`,
+    // `loudness=LUFS`, `lfe=DB`, `binaural`.
     var audioShaping = AudioShaping()
     if let spec = takeStringFlag("--audio-shaping", from: &rest) {
         guard let parsed = parseAudioShapingSpec(spec) else {
-            print("ERROR: --audio-shaping takes off or ch=N,dialogue=DB,night; got '\(spec)'")
+            print("ERROR: --audio-shaping takes off or ch=N,dialogue=DB,night,gain=DB,loudness=LUFS,lfe=DB,binaural; got '\(spec)'")
             exit(64)
         }
         audioShaping = parsed
@@ -1035,6 +1232,8 @@ if first == "play" {
     }
     // AE#464 round 2: mount with `autoplay = false`, the shape of a host that owns transport.
     let pausedMount = takeFlag("--paused", from: &rest)
+    // LoadOptions.timelineOrigin: the HLS URL shows the item from this second on (implies nativeRemoteHLS).
+    let timelineOrigin = takeDoubleFlag("--timeline-origin", from: &rest)
     // AE#587: LoadOptions.preserveASSMarkup, documented as ASS/SSA only. The report that it leaks
     // into SubRip could only be argued from the source because no harness set the flag at all.
     let preserveASSMarkup = takeFlag("--preserve-ass-markup", from: &rest)
@@ -1043,6 +1242,16 @@ if first == "play" {
     let skipAttachments = takeFlag("--skip-attachments", from: &rest)
     let probeSizeBytes = takeIntFlag("--probesize", from: &rest).map(Int64.init)
     let maxAnalyzeDurationMicros = takeIntFlag("--max-analyze-duration", from: &rest).map(Int64.init)
+    // AE#1129: LoadOptions.readsContainerAttachmentsAtOpen, the read at open the default moved behind
+    // the first frame. The FONTS line says when `fontAttachments` filled, against FIRSTFRAME.
+    let attachmentsAtOpen = takeFlag("--attachments-at-open", from: &rest)
+    // AE#1202: LoadOptions.readsContainerAttachmentsAtFirstFrame, the side read without the cushion wait.
+    let attachmentsAtFirstFrame = takeFlag("--attachments-at-first-frame", from: &rest)
+    // AE#682: LoadOptions.serveIFramePlaylist on a full session, where the still ladder runs and
+    // fills the rendition ahead of AVKit (`[StillLadder] reading through the I-frame rendition`).
+    let playServesIFrames = takeFlag("--iframes", from: &rest)
+    // AE#1114: LoadOptions.recognizesBitmapSubtitleText; the cue log prints a TEXT line per read.
+    let playBitmapText = takeFlag("--bitmap-text", from: &rest)
     // #460: `--reload-applying <key>=<value>`, repeatable, with one shared delay. The delay is a
     // separate flag rather than teletext's `@ms` suffix because a header value can carry an `@`.
     // Default +20 s for the same reason the teletext switch uses it: the correction has to land on
@@ -1072,6 +1281,13 @@ if first == "play" {
                 exit(64)
             }
             optionChanges.append(.decodePath(path))
+        } else if key == "untagged-color" {
+            let colors: [String: UntaggedVideoColor] = ["standard": .standard, "hdr10": .hdr10, "hlg": .hlg]
+            guard let color = colors[value] else {
+                print("ERROR: --reload-applying untagged-color takes standard|hdr10|hlg, got '\(value)'")
+                exit(64)
+            }
+            optionChanges.append(.untaggedVideoColor(color))
         } else if key == "dolby-vision" {
             guard let handling = DolbyVisionHandling(rawValue: value) else {
                 print("ERROR: --reload-applying dolby-vision takes \(DolbyVisionHandling.allCases.map(\.rawValue).joined(separator: "|")), got '\(value)'")
@@ -1117,6 +1333,41 @@ if first == "play" {
         playHeaders[String(spec[..<colon]).trimmingCharacters(in: .whitespaces)] =
             String(spec[spec.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
     }
+    // AE#1180: LoadOptions.decryption, repeatable as `--decryption-key [KID:]KEY` (32 hex digits each).
+    // Without a key ID it is the default key.
+    func hexData(_ text: Substring) -> Data? {
+        guard text.count.isMultiple(of: 2) else { return nil }
+        var bytes = Data()
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+    var playDefaultKey: Data?
+    var playKeysByKeyID: [Data: Data] = [:]
+    while let spec = takeStringFlag("--decryption-key", from: &rest) {
+        let parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(hexData)
+        switch (parts.count, parts.first ?? nil, parts.last ?? nil) {
+        case (1, let key?, _): playDefaultKey = key
+        case (2, let keyID?, let key?): playKeysByKeyID[keyID] = key
+        default:
+            print("ERROR: --decryption-key expects KEY or KID:KEY in hex")
+            exit(64)
+        }
+    }
+    let playDecryption: ClearKeyDecryption?
+    if playDefaultKey == nil, playKeysByKeyID.isEmpty {
+        playDecryption = nil
+    } else if let keys = ClearKeyDecryption(defaultKey: playDefaultKey, keysByKeyID: playKeysByKeyID) {
+        playDecryption = keys
+    } else {
+        print("ERROR: --decryption-key: every key and key ID is 16 bytes (32 hex digits)")
+        exit(64)
+    }
     // AE#551: warm the source before loading it, which is what a host does for the next episode.
     // Bare `--prewarm` takes the engine's default budget, `--prewarm-bytes N` names one. Measuring
     // this needs a real origin: against loopback the round trip it removes costs nothing to begin
@@ -1138,6 +1389,14 @@ if first == "play" {
         // The blunt answer the engine documents, which is the one a harness wants: every origin.
         EngineTLS.serverTrustEvaluator = { _ in true }
         print("[aetherctl] AE#495: accepting any server certificate for this run")
+    }
+    if let socks5Proxy {
+        guard let configuration = socks5ProxyConfiguration(socks5Proxy) else {
+            print("ERROR: --socks5 takes HOST:PORT, got \(socks5Proxy)")
+            exit(64)
+        }
+        EngineNetwork.proxyConfigurations = [configuration]
+        print("[aetherctl] AE#1196: every engine request goes through the SOCKS5 proxy at \(socks5Proxy)")
     }
     if prewarmRequested || prewarmBytes != nil {
         let target = parseSourceURL(urlArg)
@@ -1161,10 +1420,11 @@ if first == "play" {
         }
         done.wait()
     }
-    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveCushion: liveCushion, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
+    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
                  teletextPage: teletextPage, teletextSwitch: teletextSwitch,
+                 subtitleReach: subtitleReach,
                  audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches,
                  audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches,
                  pausedMount: pausedMount,
@@ -1173,20 +1433,33 @@ if first == "play" {
                  heldConnection: heldConnection,
                  progressiveSegments: progressiveSegments,
                  objectAudioRendering: playObjectAudio,
+                 rendersDTSX: playRendersDTSX,
                  declaredDuration: declaredDuration,
                  httpHeaders: playHeaders,
+                 decryption: playDecryption,
                  deinterlaceFieldRate: playFieldRate,
+                 deinterlaceDecomb: playDecomb,
+                 inverseTelecine: playInverseTelecine,
                  assertDolbyVision: playAssertDV,
                  preserveASSMarkup: preserveASSMarkup,
                  skipAttachments: skipAttachments,
                  probeSizeBytes: probeSizeBytes,
                  maxAnalyzeDurationMicros: maxAnalyzeDurationMicros,
+                 attachmentsAtOpen: attachmentsAtOpen,
+                 attachmentsAtFirstFrame: attachmentsAtFirstFrame,
+                 serveIFrames: playServesIFrames,
+                 bitmapText: playBitmapText,
                  dolbyVisionHandling: playDVHandling,
                  preferDualLayerDolbyVision: playPreferDualLayerDV,
                  dualLayerRoute: playFelOutput ? .avPlayerOutput : .softwareHost,
                  upscalesLowResolutionVideo: playUpscale,
+                 upscaleScaler: playLineArt ? .lineArt : .automatic,
+                 upscalesFullHDVideo: playUpscaleFullHD,
+                 ewaLanczos: playEWALanczos,
+                 videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
-                 record: playRecord))
+                 record: playRecord,
+                 readinessBudget: readinessBudget, timelineOrigin: timelineOrigin))
 }
 
 if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].contains(first) {
@@ -1207,10 +1480,33 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     var probeDetail: ProbeDetail = []
     if takeFlag("--detect-hdr10plus", from: &rest) { probeDetail.insert(.hdr10Plus) }
     if takeFlag("--detect-hdr-vivid", from: &rest) { probeDetail.insert(.hdrVivid) }
+    if takeFlag("--detect-dv-el", from: &rest) { probeDetail.insert(.dolbyVisionEnhancementLayer) }
     if takeFlag("--detect-atmos", from: &rest) { probeDetail.insert(.atmos) }
     let inMemory = takeFlag("--memory", from: &rest)
     let forwardOnly = takeFlag("--forward-only", from: &rest)
     let customAudioIndex = takeIntFlag("--audio-index", from: &rest).map(Int32.init)
+    // `--title N`: probe a disc title other than the main one (AE#1172).
+    let probeTitleID = takeIntFlag("--title", from: &rest)
+    if probeTitleID != nil, first != "probe" {
+        print("ERROR: --title applies to probe only")
+        exit(64)
+    }
+    // `--playlist 00800.mpls`: probe a Blu-ray title by its playlist file (AE#1171).
+    let probePlaylist = takeStringFlag("--playlist", from: &rest)
+    if probePlaylist != nil, first != "probe" {
+        print("ERROR: --playlist applies to probe only")
+        exit(64)
+    }
+    // `--untagged-color hdr10|hlg`: LoadOptions.untaggedVideoColor (AE#1103), for probe and serve.
+    let untaggedColor: UntaggedVideoColor
+    switch takeStringFlag("--untagged-color", from: &rest) {
+    case nil, "standard": untaggedColor = .standard
+    case "hdr10": untaggedColor = .hdr10
+    case "hlg": untaggedColor = .hlg
+    case let other?:
+        print("ERROR: --untagged-color takes standard|hdr10|hlg, got '\(other)'")
+        exit(64)
+    }
     // `--stereo auto|mono|sbs|ou`: serve a 3D source the way visionOS gets it, from any system.
     let serveStereo: StereoPresentation? = takeStringFlag("--stereo", from: &rest).map {
         switch $0 {
@@ -1228,6 +1524,15 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let customDvrWindow = takeDoubleFlag("--dvr-window", from: &rest)
     let customReportsSize = takeFlag("--report-size", from: &rest)
     let customNoWrap = takeFlag("--no-wrap", from: &rest)
+    // AE#1117: the same spool as a closed recording instead of a live edge. The value is the
+    // declared duration; the load goes out VOD with sequentialOrigin, which is how a host that
+    // reads a finished HLS playlist itself hands it over.
+    let customVodSequential = takeDoubleFlag("--vod-sequential", from: &rest)
+    // AE#1117 round 2: a seek the host issues while the load is still in flight, which the engine
+    // stashes and replays once the session settles. Theamo seeks to 0 at every start and resume.
+    let customSeekDuringLoad = takeDoubleFlag("--seek-during-load", from: &rest)
+    // AE#1117 round 3: play() pressed while the load is in flight, the other half of Theamo's start.
+    let customPlayDuringLoad = takeFlag("--play-during-load", from: &rest)
     let customMallocCensus = takeFlag("--malloc-census", from: &rest)
     // AE#445 round 2: the reader arm is the measurement's subject, so it is a flag rather than a
     // fixed choice. Default reads with pread and allocates nothing, which is the reporter's shape
@@ -1277,6 +1582,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let extractFlag = takeFlag("--extract", from: &rest)
     let secondsFlag = takeDoubleFlag("--seconds", in: 0...maxRunSeconds, from: &rest)
     let audioSeconds = secondsFlag ?? 10
+    let audioGain = takeDoubleFlag("--gain", from: &rest)   // Sodalite#242
     // --native-subs: diagnostics affordance for mov_text subtitle track (#55); serve only.
     let nativeSubsIndex = takeIntFlag("--native-subs", from: &rest)
     // AE#682: list an I-frame rendition in the master; serve only.
@@ -1307,7 +1613,8 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     }
     switch first {
     case "probe":
-        exit(runProbe(url: url, detecting: probeDetail))
+        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor, discTitleID: probeTitleID,
+                       discPlaylist: probePlaylist))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                  dolbyVisionHandling: dvHandling,
@@ -1315,7 +1622,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                  audioDelayMs: serveAudioDelayMs, iFrames: serveIFrames,
                  objectAudioRendering: serveObjectAudioRendering,
                  // `--audio-index` (parsed once above, shared with customio): serve that source stream.
-                 audioStreamIndex: customAudioIndex, stereo: serveStereo)
+                 audioStreamIndex: customAudioIndex, stereo: serveStereo, untaggedColor: untaggedColor)
     case "validate":
         exit(runValidate(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                          dolbyVisionHandling: dvHandling))
@@ -1334,7 +1641,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
             maxWidth: extractWidth
         ))
     case "audio":
-        exit(runAudio(url: url, seconds: audioSeconds))
+        exit(runAudio(url: url, seconds: audioSeconds, gainDB: audioGain))
     case "customio":
         if customLive {
             exit(runCustomLiveSpool(path: urlArg, seconds: secondsFlag ?? 720, rateKbps: customRateKbps,
@@ -1344,7 +1651,10 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                                     carryTrim: customCarryTrim, reloadAt: customReloadAt,
                                     cancelLatches: customCancelLatches,
                                     reloadDecodePath: customReloadDecodePath,
-                                    axis: customReaderAxis, joinOffsetMB: customJoinOffsetMB))
+                                    axis: customReaderAxis, joinOffsetMB: customJoinOffsetMB,
+                                    vodDeclaredSeconds: customVodSequential,
+                                    seekDuringLoad: customSeekDuringLoad,
+                                    playDuringLoad: customPlayDuringLoad))
         }
         exit(runCustomIO(path: urlArg, inMemory: inMemory, forwardOnly: forwardOnly, audioOnly: audioOnlyFlag, reload: reloadFlag, switchAudio: switchAudioFlag, selectSubs: selectSubsFlag, extract: extractFlag, audioIndex: customAudioIndex, reloadDecodePath: customReloadDecodePath))
     default:

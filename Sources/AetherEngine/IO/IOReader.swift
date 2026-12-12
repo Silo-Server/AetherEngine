@@ -24,7 +24,7 @@ public protocol IOReader: AnyObject, Sendable {
     /// opening it as an ordinary media container. Keep the default for raw disc images. Remote
     /// readers that already know they represent a regular media file can return `false` to avoid
     /// the sparse signature reads performed by disc recognition. Independent readers should
-    /// preserve the same value.
+    /// preserve the same value. A `DiscDirectoryReader` is recognized as a disc whatever it returns.
     var discImageProbeEnabled: Bool { get }
 }
 
@@ -54,10 +54,20 @@ protocol TimeSeekableIOReader: IOReader {
     /// every advertised boundary is one the producer's keyframe gate can actually open (AE#268).
     /// Empty when the reader has no segment structure to report.
     var segmentStartTimesSeconds: [Double] { get }
+
+    /// AE#1249: the source is a recording that is still being written, so `mediaDuration` and
+    /// `segmentStartTimesSeconds` grow until it ends.
+    var sourceIsGrowing: Bool { get }
+
+    /// Called before the demuxer takes its lock for a reposition. A reader whose read can park
+    /// indefinitely (a recording's edge) lets that read return, so the seek is not held behind it.
+    func wakeForReposition()
 }
 
 extension TimeSeekableIOReader {
     var segmentStartTimesSeconds: [Double] { [] }
+    var sourceIsGrowing: Bool { false }
+    func wakeForReposition() {}
 }
 
 public extension IOReader {
@@ -69,6 +79,8 @@ public extension IOReader {
 /// The source AetherEngine loads media from.
 public enum MediaSource: Sendable {
     case url(URL)
-    /// `formatHint`: optional container short name ("mp4", "matroska", "mpegts") to disambiguate probing when no filename is present; nil probes from content.
+    /// `formatHint`: optional libavformat demuxer name ("mp4", "matroska", "mpegts"). A known name
+    /// skips content probing and opens with exactly that demuxer, so a wrong one fails the open
+    /// instead of falling back. nil, or a name libavformat does not know, probes from content.
     case custom(IOReader, formatHint: String? = nil)
 }

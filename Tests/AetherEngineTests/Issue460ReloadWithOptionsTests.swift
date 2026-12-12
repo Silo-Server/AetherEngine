@@ -23,6 +23,8 @@ struct Issue460SessionOptionCorrectionTests {
     func everyIdentityFieldIsRefused() {
         let base = LoadOptions()
         let flips: [String: (inout LoadOptions) -> Void] = [
+            "timelineOrigin": { $0.timelineOrigin = 31.25 },
+            "decryption": { $0.decryption = ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16)) },
             "isLive": { $0.isLive.toggle() },
             "audioOnly": { $0.audioOnly.toggle() },
             "nativeRemoteHLS": { $0.nativeRemoteHLS.toggle() },
@@ -71,6 +73,32 @@ struct Issue460SessionOptionCorrectionTests {
         #expect(SessionOptionCorrection.refusedFields(from: base, to: hls) == ["nativeRemoteHLS"])
         var sequential = base; sequential.sequentialOrigin = true
         #expect(SessionOptionCorrection.refusedFields(from: base, to: sequential) == ["sequentialOrigin"])
+        var held = base; held.heldSourceConnection = true
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: held) == ["heldSourceConnection"])
+        var secondary = base; secondary.sharedOutputRole = .secondary
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: secondary) == ["sharedOutputRole"])
+        var origin = base; origin.timelineOrigin = 31.25
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: origin) == ["timelineOrigin"])
+    }
+
+    /// `loadIdentityFields` is the documented list and `refusedFields` the enforcement, written
+    /// separately on purpose (typed comparison). `sharedOutputRole` once sat in the list without a
+    /// comparison and was silently applied; this keeps the two from drifting apart again.
+    @Test("changing every identity field at once refuses exactly the identity list")
+    func everyIdentityFieldIsCompared() {
+        let base = LoadOptions()
+        var proposed = base
+        proposed.sourceDiagnosticsContext = .init(playbackID: UUID(), attemptID: UUID())
+        proposed.isLive = true
+        proposed.audioOnly = true
+        proposed.nativeRemoteHLS = true
+        proposed.sequentialOrigin = true
+        proposed.heldSourceConnection = true
+        proposed.sharedOutputRole = .secondary
+        proposed.timelineOrigin = 31.25
+        proposed.decryption = ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16))
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: proposed)
+                == SessionOptionCorrection.loadIdentityFields)
     }
 
     @Test("diagnostic identity cannot be added, removed or changed by an internal reload")

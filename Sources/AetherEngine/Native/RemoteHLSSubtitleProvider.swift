@@ -2,9 +2,11 @@ import Foundation
 
 /// #316: serves the sidecar renditions the remote-HLS subtitle proxy injects into the origin master.
 ///
-/// It is an `HLSSegmentProvider` that owns no media at all. The A/V variants in the rewritten master
-/// point straight at the origin, so AVPlayer never asks this server for a segment; only `/master.m3u8`
-/// (verbatim, via `staticMasterPlaylistBody`), `/subs_{n}.m3u8` and `/subs_{n}_0.vtt` are ever fetched.
+/// It is an `HLSSegmentProvider` that owns no media at all. Every segment, init and key URI points
+/// straight at the origin, so AVPlayer never asks this server for media. It fetches `/master.m3u8`
+/// (verbatim, via `staticMasterPlaylistBody`), `/subs_{n}.m3u8` and `/subs_{n}_0.vtt`, and with
+/// AE#1122 also the origin's variant at `/origin_variant.m3u8` (`servedVariantPlaylist`), whose answer
+/// can wait up to `RemoteHLSResumeWarm.waitSeconds` for the resume segment.
 /// The single reported segment exists so `buildSubtitleMediaPlaylistText`'s whole-program shape can read
 /// the program duration off the usual `segmentDuration(at:)` path (Sodalite#32) without a special case.
 final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
@@ -22,16 +24,19 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// the server has answered anything.
     private(set) var staticMasterPlaylistBody: String?
 
+    /// AE#1122: the origin variant the proxy already fetched, served at
+    /// `RemoteHLSMasterRewrite.servedVariantURI` so AVPlayer does not fetch it again. Nil when the
+    /// master still points at the origin's own copy. Written once during build, like the master.
+    private(set) var staticVariantPlaylistBody: String?
+
     /// Total program seconds, summed from the origin's own variant playlist. TARGETDURATION and the
     /// single EXTINF of every subtitle rendition are built from it.
     private let programDuration: Double
     private let stores: [NativeSubtitleCueStore]
     private let defaultHeaders: [String: String]
     private let mediaURL: URL?
-    /// Guards `fillTask` alone: the fill is started from the proxy's build (off the main actor) and
-    /// cancelled from the engine's teardown (on it), so the handle is genuinely shared.
-    private let fillLock = NSLock()
-    private var fillTask: Task<Void, Never>?
+    /// AE#984: the sidecar decodes, one at a time, the picked track first.
+    private let fillQueue = ExternalSubtitleFillQueue()
 
     /// Where cue time 0 sits on the origin's media timestamps (`RemoteHLSTimestampAnchor`). Unprobed
     /// and failed probes both serve the plain body; a running probe holds the `.vtt` answer inside the
@@ -47,10 +52,14 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     private var timestampAnchor = TimestampAnchor.unprobed
     private var anchorTask: Task<Void, Never>?
 
-    /// How long a `.vtt` fetch waits for its store to finish. AVPlayer fetches a whole-program VOD
-    /// subtitle segment ONCE and never re-fetches it, so serving early means serving truncated for the
-    /// rest of the session; the fill normally completes long before the rendition is ever selected.
-    /// Mirrors the loopback path's budget.
+    private var heldAnchorProbe: (@Sendable () async -> Double?)?
+    private var ready = false
+    private var variantServed = false
+    private var anchorRequested = false
+    private var servedUserAgent: String?
+    var variantUserAgent: String? { anchorLock.withLock { servedUserAgent } }
+
+    /// An unanswered probe falls back to a plain body after the original VTT wait budget.
     static let defaultVTTFillWaitSeconds: TimeInterval = 30
     private let vttFillWaitSeconds: TimeInterval
 
@@ -78,6 +87,29 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         staticMasterPlaylistBody = body
     }
 
+    /// AE#1122: held by the first variant answer on a resume. Written once during build.
+    private var resumeWarm: RemoteHLSResumeWarm.Gate?
+
+    func setVariantPlaylistBody(_ body: String) {
+        staticVariantPlaylistBody = body
+    }
+
+    func setResumeWarm(_ gate: RemoteHLSResumeWarm.Gate) {
+        resumeWarm = gate
+    }
+
+    /// The served variant, once the resume segment has been asked for with the player's own agent.
+    func servedVariantPlaylist(userAgent: String?) -> String? {
+        guard let body = staticVariantPlaylistBody else { return nil }
+        resumeWarm?.passThrough(userAgent: userAgent)
+        anchorLock.withLock {
+            if let userAgent { servedUserAgent = userAgent }
+            variantServed = true
+            releaseAnchorIfNeeded()
+        }
+        return body
+    }
+
     /// The renditions as the rewriter needs to declare them, in `subs_{ordinal}` order.
     static func renditions(for tracks: [Track]) -> [RemoteHLSMasterRewrite.Rendition] {
         tracks.enumerated().map { ordinal, track in
@@ -90,56 +122,61 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         }
     }
 
-    /// Decode every sidecar into its store up front, off the main actor. Same one-pass-per-container
-    /// machinery the loopback path uses (#266), so a container holding several subtitle streams is read
-    /// once and a single bad stream index cannot blank its siblings.
-    func startFill() {
-        cancelDecode()
-        let jobs = Self.fillJobs(tracks: tracks, stores: stores, defaultHeaders: defaultHeaders, mediaURL: mediaURL)
-        guard !jobs.isEmpty else { return }
-        let task = BlockingWork.detached(priority: .utility) { [jobs] in
-            for job in jobs {
-                if Task.isCancelled { return }
-                await AetherEngine.runExternalSubtitleFill(job: job)
-            }
-        }
-        fillLock.lock()
-        fillTask = task
-        fillLock.unlock()
+    /// Decode every sidecar into its store, off the main actor. Same one-pass-per-container machinery
+    /// the loopback path uses (#266), so a container holding several subtitle streams is read once and
+    /// a single bad stream index cannot blank its siblings.
+    ///
+    /// AE#984: with `holdingUnpicked` only a picked rendition fills (`prioritizeFill`) until the engine
+    /// lifts the hold (`releaseHeldFills`) at `readyToPlay`, so the other extractions do not compete
+    /// with the origin's start.
+    func startFill(holdingUnpicked: Bool = false) {
+        fillQueue.start(
+            Self.fillJobs(tracks: tracks, stores: stores, defaultHeaders: defaultHeaders, mediaURL: mediaURL),
+            holdingUnpicked: holdingUnpicked)
     }
 
     /// Teardown: stops the decode and a timestamp probe still in flight.
     func cancelFill() {
-        cancelDecode()
+        fillQueue.cancel()
+        resumeWarm?.cancel()
         anchorLock.lock()
         let probe = anchorTask
         anchorTask = nil
+        heldAnchorProbe = nil
+        timestampAnchor = .unprobed
         anchorLock.unlock()
         probe?.cancel()
     }
 
-    private func cancelDecode() {
-        fillLock.lock()
-        let task = fillTask
-        fillTask = nil
-        fillLock.unlock()
-        task?.cancel()
+    /// Give the player the first request for an fMP4 transcode (AE#1122).
+    func startTimestampAnchorProbe(whenReady: Bool = false, _ probe: @escaping @Sendable () async -> Double?) {
+        anchorLock.lock()
+        defer { anchorLock.unlock() }
+        timestampAnchor = .probing
+        if whenReady && !ready {
+            heldAnchorProbe = probe
+            releaseAnchorIfNeeded()
+        } else {
+            launchAnchorProbe(probe)
+        }
     }
 
-    /// Runs `probe` once, off the load path, and anchors every rendition this provider serves to its
-    /// answer. The proxy starts it right after the build, so the segment it reads is the one the
-    /// origin is producing for the player's first request anyway.
-    func startTimestampAnchorProbe(_ probe: @escaping @Sendable () async -> Double?) {
-        anchorLock.lock()
-        timestampAnchor = .probing
-        anchorLock.unlock()
-        let task = BlockingWork.detached(priority: .utility) { [weak self] in
+    /// Called under anchorLock. A selected rendition can be part of the player's readiness
+    /// buffer. Once the variant warm has run, that rendition can probe with the player's agent
+    /// without waiting for readiness. Unpicked renditions still wait for the player.
+    private func releaseAnchorIfNeeded() {
+        guard ready || (variantServed && anchorRequested), let probe = heldAnchorProbe else { return }
+        heldAnchorProbe = nil
+        launchAnchorProbe(probe)
+    }
+
+    /// Called under anchorLock so cancellation always sees the task.
+    private func launchAnchorProbe(_ probe: @escaping @Sendable () async -> Double?) {
+        anchorTask = BlockingWork.detached(priority: .utility) { [weak self] in
             let anchor = await probe()
+            guard !Task.isCancelled else { return }
             self?.resolveTimestampAnchor(anchor)
         }
-        anchorLock.lock()
-        anchorTask = task
-        anchorLock.unlock()
     }
 
     private func resolveTimestampAnchor(_ anchor: Double?) {
@@ -159,24 +196,58 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         return anchorTask
     }
 
-    /// Nil while unprobed, still probing, or when the probe had no answer: all mean the plain body.
-    private var anchorSnapshot: (pending: Bool, seconds: Double?) {
+    private func anchorForRendition() -> (pending: Bool, held: Bool, seconds: Double?) {
         anchorLock.lock()
         defer { anchorLock.unlock() }
+        anchorRequested = true
+        releaseAnchorIfNeeded()
         switch timestampAnchor {
-        case .unprobed: return (false, nil)
-        case .probing: return (true, nil)
-        case .resolved(let seconds): return (false, seconds)
+        case .unprobed: return (false, false, nil)
+        case .probing: return (true, heldAnchorProbe != nil, nil)
+        case .resolved(let seconds): return (false, false, seconds)
         }
     }
 
-    /// Wait for the started fill to finish. Nothing in the session waits for it, the `.vtt` handler
-    /// polls the store instead; this exists so a test can assert on a finished store without racing
-    /// the wall clock. `nativeSubtitleVTT`'s wait is a budget, and a budget loses under a saturated
-    /// cooperative pool, where the detached decode does not get a thread at all.
-    func awaitFill() async {
-        await currentFillTask()?.value
+    /// AE#984: the host picked `ordinal`; its sidecar fills next (see `ExternalSubtitleFillQueue.prioritize`).
+    func prioritizeFill(ordinal: Int) {
+        guard ordinal >= 0, ordinal < stores.count else { return }
+        fillQueue.prioritize(stores[ordinal])
     }
+
+    /// AE#984: the item is ready to play; the renditions nobody picked may fill now.
+    func releaseHeldFills() {
+        anchorLock.lock()
+        ready = true
+        releaseAnchorIfNeeded()
+        anchorLock.unlock()
+        fillQueue.releaseHeld()
+    }
+
+    /// AE#984: the ordinal of the rendition registered under the host's external track id.
+    func ordinal(forExternalID id: Int) -> Int? {
+        tracks.firstIndex { $0.externalID == id }
+    }
+
+    /// AE#984: whether AVPlayer's last request for this rendition was answered "not yet".
+    func renditionWasRefused(ordinal: Int) -> Bool {
+        guard ordinal >= 0, ordinal < stores.count else { return false }
+        return stores[ordinal].wasRefusedWhilePending
+    }
+
+    /// AE#984: what a `.vtt` request for this rendition would get right now.
+    func renditionServe(ordinal: Int) -> NativeSubtitleCueStore.WholeProgramServe? {
+        guard ordinal >= 0, ordinal < stores.count else { return nil }
+        let serve = stores[ordinal].wholeProgramServe
+        // Keep a host pick off AVPlayer until its first VTT request can be answered. A
+        // variant the origin serves directly has no local warm, so readiness releases it.
+        if serve == .complete, anchorForRendition().pending { return .retryLater }
+        return serve
+    }
+
+    /// Wait for every fill that can run to finish. Nothing in the session waits for it, the `.vtt`
+    /// handler reads the store's state instead; this exists so a test can assert on a finished store
+    /// without racing the wall clock. Fills held for a pick are not waited for.
+    func awaitFill() async { await fillQueue.awaitIdle() }
 
     /// AE#616: every sidecar's decode has finished, so `allCueStarts()` is the whole program.
     var isFillFinished: Bool { stores.allSatisfy(\.isFinished) }
@@ -184,13 +255,6 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#616: cue starts and texts across every injected rendition, on the axis the `.vtt` serves.
     func allCueStarts() -> [(start: Double, text: String)] {
         stores.flatMap { $0.allCues().map { (start: $0.start, text: $0.text) } }
-    }
-
-    /// Reading the handle stays synchronous: `NSLock` is unavailable from an async context.
-    private func currentFillTask() -> Task<Void, Never>? {
-        fillLock.lock()
-        defer { fillLock.unlock() }
-        return fillTask
     }
 
     /// One job per (url, headers, authorization identity) group, in first-appearance order. Mirrors
@@ -207,6 +271,7 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         var sequentialByKey: [Key: Bool] = [:]
         var order: [Key] = []
         var targetsByKey: [Key: [AetherEngine.ExternalSubtitleFillJob.Target]] = [:]
+        var hintByKey: [Key: String] = [:]
         for (ordinal, track) in tracks.enumerated() where ordinal < stores.count {
             stores[ordinal].setExternalTimelineOffsetSeconds(track.source.nativeTimelineOffsetSeconds)
             let key = Key(url: track.source.url, headers: AetherEngine.resolvedSubtitleHeaders(
@@ -217,13 +282,16 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
             sequentialByKey[key] = (sequentialByKey[key] ?? true) && track.source.readsSequentially
             if targetsByKey[key] == nil { order.append(key) }
             targetsByKey[key, default: []].append(
-                .init(streamIndex: track.source.sourceStreamIndex, store: stores[ordinal]))
+                .init(streamIndex: track.source.sourceStreamIndex, store: stores[ordinal],
+                      language: track.source.language))
+            if hintByKey[key] == nil, let hint = track.source.formatHint { hintByKey[key] = hint }
         }
         return order.map {
             AetherEngine.ExternalSubtitleFillJob(url: $0.url, headers: $0.headers,
                                                  httpRequestAuthorization: authorizationsByKey[$0],
                                                  targets: targetsByKey[$0] ?? [],
-                                                 sequentialSource: sequentialByKey[$0] ?? false)
+                                                 sequentialSource: sequentialByKey[$0] ?? false,
+                                                 formatHint: hintByKey[$0])
         }
     }
 
@@ -258,18 +326,35 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// playlist shift. An `X-TIMESTAMP-MAP` ties cue time 0 to where the origin's media timestamps
     /// put it, so AVPlayer places the cues against the frames. They do NOT line up with item time
     /// where an origin's segments start before their playlist slot; AE#616 measures that gap off them.
-    /// A probe that has not answered inside the wait serves the plain body, which is what this
-    /// returned before the anchor existed. An unfinished store is answered `.pending`, never served:
-    /// AVPlayer caches this response for the rest of the session.
+    /// A pending sidecar is retried immediately without holding the media connection. Only a
+    /// timestamp probe already in flight can delay an otherwise complete response.
     func nativeSubtitleVTT(ordinal: Int, segmentIndex: Int) -> NativeSubtitleVTTResponse {
         guard ordinal >= 0, ordinal < stores.count, segmentIndex == 0 else { return .missing }
         let store = stores[ordinal]
-        let deadline = Date().addingTimeInterval(vttFillWaitSeconds)
-        while !store.isFinished || anchorSnapshot.pending, Date() < deadline {
-            usleep(100_000)
+        switch store.wholeProgramServe {
+        case .retryLater:
+            store.noteRefusedWhilePending()
+            return .missing
+        case .waitForReader:
+            return .pending
+        case .failedFill:
+            store.noteServed()
+            return .ready(WebVTTBuilder.body(cues: []))
+        case .complete:
+            break
         }
-        guard store.isFinished else { return .pending }
-        let anchor = anchorSnapshot
+        let deadline = Date().addingTimeInterval(vttFillWaitSeconds)
+        var anchor = anchorForRendition()
+        while anchor.pending {
+            guard !anchor.held else {
+                store.noteRefusedWhilePending()
+                return .pending
+            }
+            guard Date() < deadline else { break }
+            usleep(100_000)
+            anchor = anchorForRendition()
+        }
+        store.noteServed()
         if anchor.pending {
             EngineLog.emit(
                 "[AetherEngine] #316: subs_\(ordinal) served before the timestamp probe answered, "

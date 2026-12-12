@@ -80,6 +80,11 @@ final class MP4SegmentMuxer {
         let nalFramingLatch: NALFramingLatch?
         /// A stereo source's signalling (`StereoVideoSignal`); nil leaves the track as the source has it.
         let stereo: StereoVideoSignal?
+        /// Clear the conformance window of HEVC coded 3840x2176 and cropped to 2160, and crop with a
+        /// `clap` box instead (`HEVCConformanceCrop`). On by default on the Apple TV models whose
+        /// decoder restarts on the window (`HEVCConformanceCrop.modelNeedsCropFreeSPS`); tests turn it
+        /// on elsewhere.
+        let clearsUHDPaddingCrop: Bool
 
         init(
             codecpar: UnsafePointer<AVCodecParameters>,
@@ -90,7 +95,8 @@ final class MP4SegmentMuxer {
             extradataOverride: [UInt8]? = nil,
             convertsAnnexBSamples: Bool = false,
             nalFramingLatch: NALFramingLatch? = nil,
-            stereo: StereoVideoSignal? = nil
+            stereo: StereoVideoSignal? = nil,
+            clearsUHDPaddingCrop: Bool = VideoConfig.clearsUHDPaddingCropByDefault
         ) {
             self.codecpar = codecpar
             self.timeBase = timeBase
@@ -101,7 +107,15 @@ final class MP4SegmentMuxer {
             self.convertsAnnexBSamples = convertsAnnexBSamples
             self.nalFramingLatch = nalFramingLatch
             self.stereo = stereo
+            self.clearsUHDPaddingCrop = clearsUHDPaddingCrop
         }
+
+        #if os(tvOS)
+        static let clearsUHDPaddingCropByDefault =
+            HEVCConformanceCrop.modelNeedsCropFreeSPS(HEVCConformanceCrop.hardwareModel())
+        #else
+        static let clearsUHDPaddingCropByDefault = false
+        #endif
     }
 
     struct AudioConfig {
@@ -113,15 +127,20 @@ final class MP4SegmentMuxer {
         let soundSampleEntryOverride: Data?
         /// AE#458: ISO 639-2/T for the track's `mdhd`. Nil writes nothing, leaving movenc's `und`.
         let language: String?
+        /// Sodalite#267: the source states this AAC track's priming, so the init says "trim nothing"
+        /// (`AACPrimingEditList`). False for every other track.
+        let statesAACPriming: Bool
 
         init(codecpar: UnsafePointer<AVCodecParameters>,
              timeBase: AVRational,
              soundSampleEntryOverride: Data? = nil,
-             language: String? = nil) {
+             language: String? = nil,
+             statesAACPriming: Bool = false) {
             self.codecpar = codecpar
             self.timeBase = timeBase
             self.soundSampleEntryOverride = soundSampleEntryOverride
             self.language = language
+            self.statesAACPriming = statesAACPriming
         }
     }
 
@@ -204,8 +223,13 @@ final class MP4SegmentMuxer {
     /// length-prefixed at all. Latched at init: it is a property of the configuration record that
     /// lands in the sample entry, and the AE#561 sanitizer walks every video sample with it.
     private let videoNALLengthPrefixSize: Int?
+    private let isHEVCVideo: Bool
+    private var shortHEVCHeadersRemoved = 0
     /// Latched from `VideoConfig.convertsAnnexBSamples`.
     private let convertsAnnexBVideoSamples: Bool
+    /// The init segment's SPS lost its 2176-to-2160 padding crop (`HEVCConformanceCrop`), so in-band
+    /// copies must lose it too.
+    private let removesUHDPaddingCrop: Bool
     /// AE#561 harness switch: the sanitizer removes the only shape that reproduces a segment Apple's
     /// parser refuses, so the rung underneath it (the software-path escalation) would have nothing to
     /// be measured against. Read once from the environment, never set in a shipped configuration.
@@ -294,10 +318,82 @@ final class MP4SegmentMuxer {
 
     /// AE#847: where each track's written samples end, in its own muxer time base, audio before
     /// the AE#464 offset (the axis the producer stamps). Int64.min until a packet has landed.
+    /// Not a measure of how far the video got: the frame before a gap is written as lasting the whole
+    /// gap, so the video end reaches across it. Reach checks read `writtenVideoLatestStartPts`.
     private(set) var writtenVideoEndPts: Int64 = Int64.min
     private(set) var writtenAudioEndPts: Int64 = Int64.min
+    /// Recent jumps in the written video, in `muxerVideoTimeBase`: spans no video sample covers. A damaged
+    /// stretch takes both tracks, a gap in the audio alone is a property of the file (PR #1175).
+    private(set) var recentVideoGaps: [(start: Int64, end: Int64)] = []
+    static let videoGapSeconds = 0.25
+    static let recentVideoGapLimit = 32
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
+    /// AE#1211: the earliest audio pts of the segment being written, in `muxerAudioTimeBase`, with the
+    /// AE#464 offset in (that is where AVPlayer has the sound). Reset at every cut, unlike the live
+    /// sound span, which only the live finalizer consumes.
+    private var segmentAudioStartPts: Int64 = Int64.min
+    /// AE#1211: how far after its first video frame the segment cut last began its audio, in seconds,
+    /// never negative; 0 for a segment without audio or video. AVPlayer reports a run as held from
+    /// where both tracks have samples, so a run opening on that segment reads this much late.
+    private(set) var lastCutAudioLeadInSeconds: Double = 0
+
+    static func audioLeadInSeconds(
+        videoStartPts: Int64, videoTimeBase: AVRational, audioStartPts: Int64, audioTimeBase: AVRational
+    ) -> Double {
+        guard videoStartPts != Int64.min, audioStartPts != Int64.min,
+              videoTimeBase.den > 0, audioTimeBase.den > 0 else { return 0 }
+        let leadIn = Double(audioStartPts) * av_q2d(audioTimeBase)
+            - Double(videoStartPts) * av_q2d(videoTimeBase)
+        return leadIn.isFinite ? max(0, leadIn) : 0
+    }
+
+    private func noteSegmentAudioLeadInAndReset() {
+        lastCutAudioLeadInSeconds = Self.audioLeadInSeconds(
+            videoStartPts: segmentVideoStartPts, videoTimeBase: muxerVideoTimeBase,
+            audioStartPts: segmentAudioStartPts, audioTimeBase: muxerAudioTimeBase)
+        segmentAudioStartPts = Int64.min
+    }
+
+    /// Decode time of the last video sample written, Int64.min before the first or after a sample
+    /// without one, so a gap is never measured across a stretch of unknown time.
+    private var lastVideoDts: Int64 = Int64.min
+    /// End of the last successful video write in decode order, including across fragment cuts.
+    /// A reordered picture can put writtenVideoEndPts several frames ahead of the next DTS.
+    private(set) var writtenVideoEndDts: Int64 = Int64.min
+    /// Whether the last video sample's own container duration covered the step to the next one.
+    private var lastVideoHoldDeclared = false
+    /// Set by the producer before writing a video sample whose container duration (Matroska
+    /// BlockDuration, an MP4 sample table) already covers the step to the next sample: a frame held on
+    /// purpose, as in a still scene of a variable frame rate file, not a gap. Consumed by the next
+    /// video write, written or not.
+    var nextVideoSampleDeclaresHold = false
+    /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
+    /// the damage check reads ("did the video reach into the hole").
+    private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
+
+    private func noteVideoGap(pts: Int64, dts: Int64, declared: Bool) {
+        defer {
+            lastVideoDts = dts
+            lastVideoHoldDeclared = declared
+        }
+        guard !lastVideoHoldDeclared,
+              let gap = Self.videoGap(previousDts: lastVideoDts, dts: dts, timeBase: muxerVideoTimeBase) else { return }
+        // Onto the presentation axis the audio holes are on: decode times run a reorder delay behind.
+        let reorder = pts != Int64.min ? pts &- dts : 0
+        recentVideoGaps.append((gap.start &+ reorder, gap.end &+ reorder))
+        if recentVideoGaps.count > Self.recentVideoGapLimit { recentVideoGaps.removeFirst() }
+    }
+
+    /// The span between two consecutive video samples when it is a gap. Measured on decode times, not on
+    /// where the written samples end: the producer writes the frame before a gap as lasting the whole
+    /// gap (`resolveVideoSampleDuration`, up to 10 s), since a fragment cannot leave one, so the written
+    /// end never showed a gap below that. Decode times run in order, B-frames or not.
+    static func videoGap(previousDts: Int64, dts: Int64, timeBase: AVRational) -> (start: Int64, end: Int64)? {
+        guard previousDts != Int64.min, dts != Int64.min, timeBase.num > 0, timeBase.den > 0,
+              Double(dts &- previousDts) * av_q2d(timeBase) > videoGapSeconds else { return nil }
+        return (previousDts, dts)
+    }
 
     let videoOutputStreamIndex: Int32 = 0
     let audioOutputStreamIndex: Int32 = 1
@@ -318,6 +414,10 @@ final class MP4SegmentMuxer {
         audioMoovPrimeFrame: [UInt8]? = nil,
         audioDelaySeconds: Double = 0,
         onStorageExhausted: (@Sendable () -> Void)? = nil,
+        admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)? = nil,
+        discardStaging: (@Sendable (URL) -> Void)? = nil,
+        onStagingBytesWritten: (@Sendable () -> Void)? = nil,
+        isOneShot: Bool = false,
         onInitCaptured: @escaping (Data) -> Void
     ) throws {
         self.currentSegmentIndex = initialSegmentIndex
@@ -328,6 +428,15 @@ final class MP4SegmentMuxer {
             audio.map { Self.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
         self.videoNALFraming = video.nalFramingLatch ?? NALFramingLatch()
         self.convertsAnnexBVideoSamples = video.convertsAnnexBSamples
+        self.isHEVCVideo = video.codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
+        removesUHDPaddingCrop = Self.cropFreeConfiguration(for: video) != nil
+        if removesUHDPaddingCrop {
+            // A one-shot builder (I-frame, JPEG, preview) makes a muxer per keyframe: one line per session is enough.
+            EngineLog.emit("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in the init segment and in-band SPS, clap crops to 2160 (Apple TV hardware decode)", category: .session, level: isOneShot ? .verbose : .info)
+        }
+        if !removesUHDPaddingCrop, Self.dropsSourceCleanAperture(for: video) {
+            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars", category: .session, level: isOneShot ? .verbose : .info)
+        }
         // AE#561: the override, when there is one, is the record that reaches the sample entry. Both
         // carry the same width (the #19 rebuild keeps the source header's first 22 bytes), so this
         // only matters for a source whose own extradata is missing or Annex B.
@@ -362,14 +471,33 @@ final class MP4SegmentMuxer {
         // Ref-typed counter shared with the splitter closure (closure can't capture self during init).
         let counter = ByteCounter()
         counter.fd = firstFd
+        counter.currentPath = firstPath
+        counter.ownedPaths.insert(firstPath)
+        counter.admitStagingBytes = admitStagingBytes
+        counter.discardStaging = discardStaging
         counter.onStorageExhausted = onStorageExhausted
+        counter.onBytesWritten = onStagingBytesWritten
         self.byteCounter = counter
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
         let stereo = video.stereo
+        let marksAACUnprimed = sampleEntryOverride == nil && audio.map {
+            $0.statesAACPriming && $0.codecpar.pointee.codec_id == AV_CODEC_ID_AAC
+        } ?? false
         self.splitter = FragmentSplitter(
             onHeaderComplete: { initBytes in
                 var initBytes = Self.installingSoundSampleEntry(sampleEntryOverride, in: initBytes)
+                if marksAACUnprimed {
+                    if let edited = AACPrimingEditList.installing(in: initBytes) {
+                        initBytes = edited
+                    } else {
+                        EngineLog.emit(
+                            "[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (no sound track in the "
+                            + "\(initBytes.count) B init, or it has an edts of its own)",
+                            category: .session
+                        )
+                    }
+                }
                 if case .framePacked(let packing)? = stereo {
                     if let packed = StereoVideoSignal.installingViewPacking(packing, in: initBytes) {
                         initBytes = packed
@@ -382,7 +510,7 @@ final class MP4SegmentMuxer {
                     }
                 }
                 // AE#187 defense-in-depth: strip a zero-sample video `sdtp` from the fragmented init before
-                // forwarding it. The pinned FFmpegBuild (n8.1.2) never writes it, so this is a no-op there;
+                // forwarding it. The pinned FFmpegBuild (n9.1) never writes it, so this is a no-op there;
                 // it neutralizes the box only for a consumer that links an older FFmpeg (a -force_load'ed
                 // 7.1.5 shadowing the vendored build), whose init Apple TV would otherwise reject.
                 let clean = HLSVideoEngine.stripEmptyVideoSampleDependencyBox(fromInit: [UInt8](initBytes))
@@ -391,6 +519,14 @@ final class MP4SegmentMuxer {
             },
             onFragmentBytes: { ptr, count in
                 guard !counter.writeFailed, counter.fd >= 0 else { return }
+                if let path = counter.currentPath, let admit = counter.admitStagingBytes {
+                    let admission = admit(path, count)
+                    guard admission == .admitted else {
+                        if admission == .storageExhausted { counter.onStorageExhausted?() }
+                        counter.writeFailed = true
+                        return
+                    }
+                }
                 var written = 0
                 while written < count {
                     let n = write(counter.fd, ptr.advanced(by: written), count - written)
@@ -409,6 +545,7 @@ final class MP4SegmentMuxer {
                 }
                 counter.bytesWrittenCurrentSegment += count
                 counter.noteFragmentBytes(count)
+                counter.onBytesWritten?()
             }
         )
 
@@ -615,6 +752,17 @@ final class MP4SegmentMuxer {
         if let extradata = video.extradataOverride {
             Self.replaceExtradata(videoStream.pointee.codecpar, with: extradata)
         }
+        if let cropFree = Self.cropFreeConfiguration(for: video) {
+            Self.replaceExtradata(videoStream.pointee.codecpar, with: cropFree)
+            // The sample entry states the coded height, and movenc turns the crop side data into a
+            // `clap` of 3840x2160, so AVFoundation hides the padding lines the decoder now hands out.
+            videoStream.pointee.codecpar.pointee.height = 2160 + Int32(HEVCConformanceCrop.paddingLines)
+            Self.setTVOSPaddingClap(videoStream.pointee.codecpar, lines: HEVCConformanceCrop.paddingLines)
+        } else if Self.dropsSourceCleanAperture(for: video) {
+            av_packet_side_data_remove(videoStream.pointee.codecpar.pointee.coded_side_data,
+                                       &videoStream.pointee.codecpar.pointee.nb_coded_side_data,
+                                       AV_PKT_DATA_FRAME_CROPPING)
+        }
         if video.stereo == .multiview {
             // movenc writes `lhvC` (the second layer's parameter sets, which the extradata carries after
             // the base layer's) only for a stream with this disposition, and a new stream has none. The
@@ -672,6 +820,7 @@ final class MP4SegmentMuxer {
         // use_editlist=0: +delay_moov derives an elst from the first packet timestamp (restart anchor);
         // AVPlayer fetches EXT-X-MAP once so post-restart fragments play against a stale elst causing
         // lipsync drift. Position belongs in each fragment's tfdt; moov stays restart-invariant.
+        // An AAC track still gets a fixed "trim nothing" elst afterwards (AACPrimingEditList, Sodalite#267).
         av_dict_set(&opts, "use_editlist", "0", 0)
         av_dict_set(&opts, "avoid_negative_ts", "disabled", 0)
 
@@ -696,6 +845,12 @@ final class MP4SegmentMuxer {
     /// Write one packet via av_interleaved_write_frame (caller must rescale pts/dts to muxerVideoTimeBase / muxerAudioTimeBase).
     @discardableResult
     func writePacket(_ packet: UnsafeMutablePointer<AVPacket>) -> (rc: Int32, written: WrittenTimestamps) {
+        // Taken before any early return, so a sample that is not written cannot pass its hold on.
+        var declaresHold = false
+        if packet.pointee.stream_index == videoOutputStreamIndex {
+            declaresHold = nextVideoSampleDeclaresHold
+            nextVideoSampleDeclaresHold = false
+        }
         guard let ctx = formatContext else { return (-1, .none) }
 
         // AE#464: the host's lip-sync offset, applied to the audio track only and BEFORE the
@@ -723,8 +878,20 @@ final class MP4SegmentMuxer {
 
         // Before the AE#561 sanitizer, which walks the sample as the length-prefixed chain the
         // record declares. A packet with no start code is written as it came.
+        var convertedFromAnnexB = false
         if convertsAnnexBVideoSamples, streamIndex == videoOutputStreamIndex {
-            _ = AnnexBSampleConverter.convertToLengthPrefixed(packet)
+            convertedFromAnnexB = AnnexBSampleConverter.convertToLengthPrefixed(
+                packet, removeUHDPaddingCrop: removesUHDPaddingCrop)
+        }
+        // A packet the converter left alone (no start code) is length-prefixed already.
+        if !convertedFromAnnexB, removesUHDPaddingCrop, streamIndex == videoOutputStreamIndex,
+           let prefixSize = videoNALLengthPrefixSize, let data = packet.pointee.data, packet.pointee.size > 0,
+           let cropFree = HEVCConformanceCrop.removingUHDPaddingCrop(
+               fromLengthPrefixed: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
+               prefixSize: prefixSize) {
+            // An hev1 or Matroska source can repeat its SPS in the sample; the decoder would read the
+            // window back from there.
+            _ = AnnexBSampleConverter.replacePayload(packet, with: cropFree)
         }
 
         // #64 mid-segment flush bound: cap libavformat's interleaver RAM on a very long segment
@@ -778,6 +945,46 @@ final class MP4SegmentMuxer {
             av_shrink_packet(packet, Int32(complete))
         }
 
+        if streamIndex == videoOutputStreamIndex, isHEVCVideo,
+            !Self.nalChainSanitizerDisabled, let width = videoNALLengthPrefixSize,
+            let data = packet.pointee.data, packet.pointee.size > 0
+        {
+            let ranges = NALUnitChain.shortHEVCHeaderRanges(
+                UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
+                lengthPrefixSize: width,
+                framingConfirmed: convertsAnnexBVideoSamples || videoNALFraming.isConfirmed)
+            if !ranges.isEmpty {
+                let result = av_packet_make_writable(packet)
+                guard result >= 0, let writable = packet.pointee.data else { return (result, .none) }
+                let count = Int(packet.pointee.size)
+                var read = 0
+                var write = 0
+                for range in ranges {
+                    let kept = range.lowerBound - read
+                    if kept > 0 {
+                        memmove(writable + write, writable + read, kept)
+                        write += kept
+                    }
+                    read = range.upperBound
+                }
+                if read < count {
+                    memmove(writable + write, writable + read, count - read)
+                    write += count - read
+                }
+                shortHEVCHeadersRemoved += ranges.count
+                if shortHEVCHeadersRemoved <= 5 || shortHEVCHeadersRemoved % 100 == 0 {
+                    EngineLog.emit(
+                        "[MP4SegmentMuxer] removed \(ranges.count) incomplete HEVC NAL header(s) "
+                            + "at dts=\(packet.pointee.dts), preserving \(write) sample bytes", category: .session)
+                }
+                av_shrink_packet(packet, Int32(write))
+                if write == 0 {
+                    av_packet_unref(packet)
+                    return (0, .none)
+                }
+            }
+        }
+
         // The packet is consumed by the write below.
         let writtenDuration = max(packet.pointee.duration, 0)
 
@@ -805,6 +1012,10 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
+                noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
+                let (end, overflow) = clean.dts.addingReportingOverflow(writtenDuration)
+                writtenVideoEndDts = clean.dts == Int64.min || overflow ? Int64.min : end
+                writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min
                     ? clean.pts : min(segmentVideoStartPts, clean.pts)
@@ -817,6 +1028,8 @@ final class MP4SegmentMuxer {
             audioPacketWritten = true
             if rc >= 0, clean.pts != Int64.min {
                 if segmentSoundFirstPts == Int64.min { segmentSoundFirstPts = clean.pts }
+                segmentAudioStartPts = segmentAudioStartPts == Int64.min
+                    ? clean.pts : min(segmentAudioStartPts, clean.pts)
                 segmentSoundLastPts = clean.pts
             }
             if audioNeedsParsedPacketForMoov, !moovFlushed, fragmentWindowFirstVideoDts != Int64.min {
@@ -941,6 +1154,7 @@ final class MP4SegmentMuxer {
             return
         }
         byteCounter.bytesWrittenCurrentSegment = 0
+        byteCounter.discardStaging?(currentStagingPath)
     }
 
     /// Finalize the current segment and rotate fd to a fresh staging file for `nextIdx`.
@@ -971,6 +1185,7 @@ final class MP4SegmentMuxer {
         }
         // New segment starts a fresh buffered-fragment window (#64).
         fragmentWindowFirstVideoDts = Int64.min
+        noteSegmentAudioLeadInAndReset()
         segmentVideoStartPts = Int64.min
 
         // 2. Snapshot the completed segment + reset counters.
@@ -988,6 +1203,8 @@ final class MP4SegmentMuxer {
         }
 
         byteCounter.noteFragmentCut()
+        // The caller owns the finished file from here (adopt or delete); the set only tracks what is still ours.
+        byteCounter.ownedPaths.remove(completedPath)
 
         let nextPath = Self.stagingPath(forSegmentIndex: nextIdx, in: sessionDir)
         do {
@@ -996,6 +1213,8 @@ final class MP4SegmentMuxer {
             self.currentStagingPath = nextPath
             self.currentSegmentIndex = nextIdx
             byteCounter.fd = nextFd
+            byteCounter.currentPath = nextPath
+            byteCounter.ownedPaths.insert(nextPath)
         } catch {
             if Self.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
             // isWedged: splitter would silently discard next fragment bytes until the pump failed a cut later.
@@ -1031,6 +1250,7 @@ final class MP4SegmentMuxer {
         _ = av_interleaved_write_frame(ctx, nil)
         _ = av_write_frame(ctx, nil)
         _ = av_write_trailer(ctx)
+        noteSegmentAudioLeadInAndReset()
 
         let finalPath = currentStagingPath
         let finalBytes = byteCounter.bytesWrittenCurrentSegment
@@ -1046,8 +1266,12 @@ final class MP4SegmentMuxer {
             try? FileManager.default.removeItem(at: finalPath)
             return nil
         }
+        byteCounter.ownedPaths.remove(finalPath)
         return (path: finalPath, bytesWritten: finalBytes)
     }
+
+    /// Staging files this muxer would still delete on deinit; one while a session runs (audit SEG-204).
+    var ownedStagingPathCount: Int { byteCounter.ownedPaths.count }
 
     // MARK: - Path helpers
 
@@ -1107,10 +1331,13 @@ final class MP4SegmentMuxer {
     }
 
     deinit {
-        if fd >= 0 {
-            close(fd)
-        }
+        byteCounter.writeFailed = true  // cleanup must not append to an abandoned staging file.
         cleanup()
+        if fd >= 0 { close(fd) }
+        for path in byteCounter.ownedPaths {
+            try? FileManager.default.removeItem(at: path)  // adopted paths were renamed and no longer exist here.
+            byteCounter.discardStaging?(path)
+        }
     }
 
     // MARK: - AVIO
@@ -1242,8 +1469,42 @@ final class MP4SegmentMuxer {
                 rec.pointee.dv_profile = profile
                 rec.pointee.dv_bl_signal_compatibility_id = blCompatibilityID
                 rec.pointee.el_present_flag = 0
+                // A Profile 20 source carries version 3.0, and VideoToolbox refuses a Profile 5 record
+                // that says so (-12910). Profiles 5 and 8 are version 1.0 records.
+                rec.pointee.dv_version_major = 1
+                rec.pointee.dv_version_minor = 0
             }
             return
+        }
+    }
+
+    /// Whether the source's crop (an MP4 `clap`, which FFmpeg reads into `AV_PKT_DATA_FRAME_CROPPING`)
+    /// has to stay out of the init segment. movenc would write it back as a `clap`, and for HDR
+    /// AVFoundation does not crop to it: it scales every coded line into the aperture. A 2.40:1 film
+    /// stored as 3840x2160 with a clap of 3840x1600 then played squeezed vertically on an iPad Pro
+    /// (DV Profile 20 served as P5), and PQ on an Apple TV did the same with the 2176 padding crop
+    /// (AE#1094). Without the clap the full frame plays at its real geometry, bars included.
+    /// SDR keeps it, since AVFoundation crops correctly there. HLG is unmeasured and treated as PQ:
+    /// the cost of a wrong guess is visible bars instead of a squeezed picture.
+    /// Reads the source, not the output stream: a `.strip` route has already removed the DV record
+    /// there. A crop of at most 16 lines and 16 columns (padding or a few garbage lines) keeps its
+    /// `clap`, since squeezing it is invisible and showing those lines is not.
+    static func dropsSourceCleanAperture(for video: VideoConfig) -> Bool {
+        let source = video.codecpar
+        let sideData = source.pointee.coded_side_data
+        let count = source.pointee.nb_coded_side_data
+        guard let crop = av_packet_side_data_get(sideData, count, AV_PKT_DATA_FRAME_CROPPING),
+              crop.pointee.size >= 16, let raw = crop.pointee.data else { return false }
+        // Four little-endian UInt32 in movenc's order: top, bottom, left, right.
+        let edges = (0..<4).map { index in
+            (0..<4).reduce(UInt64(0)) { $0 | UInt64(raw[index * 4 + $1]) << (8 * $1) }
+        }
+        guard edges[0] + edges[1] > 16 || edges[2] + edges[3] > 16 else { return false }
+        switch video.colorOverride?.trc ?? source.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return true
+        default:
+            return av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) != nil
         }
     }
 
@@ -1295,6 +1556,44 @@ final class MP4SegmentMuxer {
         return bytes
     }
 
+    /// The video configuration with the 2176-to-2160 padding crop cleared, or nil when the track is
+    /// not HEVC of that geometry or the config leaves the crop alone. Reads the override when there is
+    /// one, the source extradata otherwise.
+    static func cropFreeConfiguration(for video: VideoConfig) -> [UInt8]? {
+        guard video.clearsUHDPaddingCrop, video.codecpar.pointee.codec_id == AV_CODEC_ID_HEVC else { return nil }
+        if let override = video.extradataOverride {
+            return HEVCConformanceCrop.removingUHDPaddingCrop(fromConfiguration: override)
+        }
+        guard let extradata = video.codecpar.pointee.extradata, video.codecpar.pointee.extradata_size > 0 else {
+            return nil
+        }
+        let bytes = [UInt8](UnsafeBufferPointer(start: extradata, count: Int(video.codecpar.pointee.extradata_size)))
+        return HEVCConformanceCrop.removingUHDPaddingCrop(fromConfiguration: bytes)
+    }
+
+    /// Replaces any crop side data with one that makes movenc write the `clap` tvOS needs to hide
+    /// `lines` padding lines at the bottom. A failed allocation only leaves the padding lines visible,
+    /// so it does not fail the session.
+    ///
+    /// tvOS applies the clap's vertical offset with the opposite sign to the spec and to macOS. For a
+    /// bottom crop of 16 the spec offset is -8, which an Apple TV (AppleTV14,1, measured with a test
+    /// pattern over HLS and MP4) shows as lines 16 to 2175: 16 lines of picture lost at the top, 16 of
+    /// padding at the bottom. +8 shows lines 0 to 2159 there, so the side data states a TOP crop, which
+    /// movenc writes as +8. macOS would show this file 16 lines low, which is why it is tvOS only.
+    /// For PQ HDR tvOS ignores the crop and squeezes all 2176 lines into the aperture, whatever the
+    /// sign (AE#1094), which is why only the models that restart on the window get this.
+    private static func setTVOSPaddingClap(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, lines: Int) {
+        av_packet_side_data_remove(codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
+                                   AV_PKT_DATA_FRAME_CROPPING)
+        // Four little-endian UInt32 in movenc's order: top, bottom, left, right.
+        guard let item = av_packet_side_data_new(
+            &codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
+            AV_PKT_DATA_FRAME_CROPPING, 16, 0),
+              let raw = item.pointee.data else { return }
+        memset(raw, 0, 16)
+        raw[0] = UInt8(lines)
+    }
+
     /// Replace codecpar.extradata using av_malloc + AV_INPUT_BUFFER_PADDING_SIZE pad.
     private static func replaceExtradata(
         _ codecpar: UnsafeMutablePointer<AVCodecParameters>,
@@ -1320,11 +1619,17 @@ final class MP4SegmentMuxer {
 /// Ref-typed mutable state shared between the FragmentSplitter closures and the muxer
 /// (closures can't capture self during init).
 private final class ByteCounter {
+    var currentPath: URL?
+    var ownedPaths: Set<URL> = []
+    var admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)?
+    var discardStaging: (@Sendable (URL) -> Void)?
     var fd: Int32 = -1
     var bytesWrittenCurrentSegment: Int = 0
     var writeFailed: Bool = false
     /// Reports a staging write that hit a full volume to the session's cache.
     var onStorageExhausted: (@Sendable () -> Void)?
+    /// Tells a progressive reader of the staging file that it grew (`SegmentCache.noteStagingGrew`).
+    var onBytesWritten: (@Sendable () -> Void)?
 
     /// The two lifetime totals are read by the diagnostics heartbeat while the pump writes them (AE#966).
     private let diagnosticLock = NSLock()

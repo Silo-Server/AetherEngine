@@ -132,7 +132,7 @@ struct RemoteHLSSubtitleProxyTests {
         #expect(try await Self.get("/\(server.pathToken)/init.mp4", port: server.port).status == 404)
     }
 
-    @Test("A decoded sidecar is served as whole-program WebVTT", .timeLimit(.minutes(2)))
+    @Test("A decoded sidecar is served as whole-program WebVTT", .timeLimit(.minutes(3)))
     func sidecarBecomesWebVTT() async throws {
         let srt = """
         1
@@ -151,14 +151,12 @@ struct RemoteHLSSubtitleProxyTests {
 
         let provider = RemoteHLSSubtitleProvider(
             tracks: [Self.track(100_000, url: file)],
-            masterBody: Self.master, programDuration: 60, defaultHeaders: [:], mediaURL: nil,
-            vttFillWaitSeconds: 10)
+            masterBody: Self.master, programDuration: 60, defaultHeaders: [:], mediaURL: nil)
         let server = HLSLocalServer(provider: provider)
         try server.start()
         defer { server.stop(); provider.cancelFill() }
-        // Await the fill instead of letting the handler's budget race it. The decode is a detached
-        // Task, so on a saturated cooperative pool (a parallel test run on a 3-core CI box, 2026-08-08)
-        // it gets no thread for tens of seconds, the budget expires, and the request comes back empty.
+        // Await the fill: the handler answers a request that beats it with a 404 (AE#984), and the
+        // decode is a detached Task that a saturated cooperative pool can leave without a thread.
         provider.startFill()
         await provider.awaitFill()
 
@@ -239,7 +237,7 @@ struct RemoteHLSSubtitleProxyTests {
 
     /// Prepares the proxy over a disk origin opened at 13 s (segment 2, which starts at 12 s), waits for
     /// the decode and the probe, and returns the served rendition.
-    private static func servedVTT(segments: [Int: Data]) async throws -> String {
+    private static func servedVTT(segments: [Int: Data], timelineOrigin: Double? = nil) async throws -> String {
         let origin = try diskOrigin(segments: segments)
         defer { try? FileManager.default.removeItem(at: origin.dir) }
         let script = """
@@ -261,9 +259,10 @@ struct RemoteHLSSubtitleProxyTests {
         let master = try #require(URL(string: "http://127.0.0.1:\(launched.port)/master.m3u8"))
         let prepared = try #require(await RemoteHLSSubtitleProxy.prepare(
             originURL: master, tracks: [Self.track(100_000, url: origin.srt)], httpHeaders: [:],
-            needsRelay: false, startPosition: 13))
+            needsRelay: timelineOrigin != nil, timelineOrigin: timelineOrigin, resumeAt: 13 + (timelineOrigin ?? 0)))
         defer { prepared.tearDown() }
         let provider = try #require(prepared.provider)
+        provider.releaseHeldFills()
         await provider.awaitFill()
         await provider.awaitTimestampAnchor()
         let (status, body) = try await Self.get("/\(prepared.server.pathToken)/subs_0_0.vtt",
@@ -276,21 +275,28 @@ struct RemoteHLSSubtitleProxyTests {
     }
 
     @Test("An origin whose media runs 10 s ahead of its playlist anchors the rendition there",
-          .timeLimit(.minutes(2)))
+          .timeLimit(.minutes(3)))
     func renditionAnchorsToOriginTimestamps() async throws {
         // ffmpeg's MPEG-TS muxer with -copyts -max_delay 5000000: source time + 10 s.
         let body = try await Self.servedVTT(segments: [2: Self.tsSegment(videoPTS90k: (12 + 10) * 90_000)])
         #expect(body.hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n"))
     }
 
-    @Test("An origin whose media sits on its playlist timeline keeps the plain body", .timeLimit(.minutes(2)))
+    @Test("A stream clock starting at zero maps to the item after the inserted gap", .timeLimit(.minutes(3)))
+    func gapMovesTheSubtitleAnchorToItemTime() async throws {
+        let body = try await Self.servedVTT(segments: [2: Self.tsSegment(videoPTS90k: 12 * 90_000)],
+                                            timelineOrigin: 6)
+        #expect(body.hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:06.000\n"))
+    }
+
+    @Test("An origin whose media sits on its playlist timeline keeps the plain body", .timeLimit(.minutes(3)))
     func zeroOffsetKeepsPlainBody() async throws {
         let body = try await Self.servedVTT(segments: [2: Self.tsSegment(videoPTS90k: 12 * 90_000)])
         #expect(body.hasPrefix("WEBVTT\n\n"))
         #expect(!body.contains("X-TIMESTAMP-MAP"))
     }
 
-    @Test("A probe that cannot read the segment keeps the plain body", .timeLimit(.minutes(2)))
+    @Test("A probe that cannot read the segment keeps the plain body", .timeLimit(.minutes(3)))
     func probeFailureKeepsPlainBody() async throws {
         // Only segment 0 exists: the probe asks for the segment the load opens on, and that one fails.
         let body = try await Self.servedVTT(segments: [0: Self.tsSegment(videoPTS90k: 10 * 90_000)])
@@ -303,7 +309,7 @@ struct RemoteHLSSubtitleProxyTests {
     /// source time. The probe reads -1.5 s, but that is the keyframe gap, not an offset of the media
     /// timestamps. The rendition must keep cue time on media time, so the line lands on its frame and
     /// AE#616 measures the 1.5 s by which AVPlayer's item time leads the picture.
-    @Test("A keyframe-restart origin keeps the plain body and leaves the lead to AE#616", .timeLimit(.minutes(2)))
+    @Test("A keyframe-restart origin keeps the plain body and leaves the lead to AE#616", .timeLimit(.minutes(3)))
     func keyframeRestartLeavesLeadToCueClock() async throws {
         let slot = 12.0
         let keyframe = 10.5
@@ -365,6 +371,10 @@ struct RemoteHLSSubtitleProxyTests {
         #expect(resumed?.segmentURL.absoluteString == "https://origin.test/hls/seg_00001.m4s?token=abc")
         #expect(resumed?.initURL?.absoluteString == "https://origin.test/hls/init.mp4?token=abc")
         #expect(resumed?.segmentStart == 6)
+        let offset = RemoteHLSTimestampAnchor.target(mediaPlaylistBody: body, media: media, at: url,
+                                                     startPosition: 607.5, timelineOrigin: 600)
+        #expect(offset?.segmentURL == resumed?.segmentURL)
+        #expect(offset?.segmentStart == 606)
         let fromStart = RemoteHLSTimestampAnchor.target(mediaPlaylistBody: body, media: media, at: url,
                                                         startPosition: nil)
         #expect(fromStart?.segmentURL.lastPathComponent == "seg_00000.m4s")
@@ -411,7 +421,7 @@ struct RemoteHLSSubtitleProxyTests {
     /// An fMP4 probe makes two sequential reads. The budget covers both: a URL session's timeouts are per
     /// task, so a segment that arrives late followed by an init segment that never does used to take the
     /// segment's wait plus a whole budget, past the provider's `.vtt` wait.
-    @Test("The probe budget bounds both fMP4 reads together", .timeLimit(.minutes(1)))
+    @Test("The probe budget bounds both fMP4 reads together", .timeLimit(.minutes(3)))
     func probeBudgetCoversBothReads() async throws {
         let budget: TimeInterval = 4
         let segmentDelay = 2.5

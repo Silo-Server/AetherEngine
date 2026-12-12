@@ -139,6 +139,10 @@ final class SubtitlePacketStore: @unchecked Sendable {
     /// could not tell. Nothing on them is proven until the next run.
     private var prefetchDroppedStreams: Set<Int32> = []
     private var protectedStreams: Set<Int32> = []
+    /// AE#1127: lifted header bytes per stream. No reader ever harvests those events again, so
+    /// aggregate pressure spares such a stream while it holds no more than them; one that also
+    /// harvests blocks past that is evictable like any other.
+    private var seededBytesByStream: [Int32: Int] = [:]
     private var lastTouchByStream: [Int32: UInt64] = [:]
     private var touchCounter: UInt64 = 0
 
@@ -163,6 +167,26 @@ final class SubtitlePacketStore: @unchecked Sendable {
         protectedStreams = indices
     }
 
+    /// AE#1127: store the events a muxer left in each track's header, as packets of their stream.
+    /// Idempotent: a repeat collapses on the byte-identical payload like any re-harvest. Spared from
+    /// aggregate eviction up to a third of the aggregate budget across all streams; a stream past
+    /// that still gets its events, it just competes for room like a harvested one.
+    func seedHeaderEvents(from tracks: [TrackInfo]) {
+        lock.lock(); defer { lock.unlock() }
+        for track in tracks where !track.headerEvents.isEmpty {
+            let streamIndex = Int32(track.id)
+            let bytes = track.headerEvents.reduce(0) { $0 + $1.payload.count }
+            let sparedElsewhere = seededBytesByStream.filter { $0.key != streamIndex }.values.reduce(0, +)
+            if sparedElsewhere + bytes <= aggregateCap / 3 {
+                seededBytesByStream[streamIndex] = bytes
+            }
+            for event in track.headerEvents {
+                appendLocked(streamIndex: streamIndex, ptsSeconds: event.startSeconds,
+                             durationSeconds: event.durationSeconds, flags: 0, payload: event.payload)
+            }
+        }
+    }
+
     // MARK: - #416: harvest coverage
 
     /// #416: a reader has positioned at `seconds` and reads forwards from there. Announced by every
@@ -176,6 +200,17 @@ final class SubtitlePacketStore: @unchecked Sendable {
             prefetchReadFrom = nil
             prefetchDroppedStreams.removeAll()
             evictedThroughByStream.removeAll()
+        }
+    }
+
+    /// #941: that reader repositioned and cannot say where it landed. See
+    /// `SubtitleHarvestCoverage.noteLostPosition`.
+    func noteHarvestPositionLost(_ writer: Writer) {
+        lock.lock(); defer { lock.unlock() }
+        coverage.noteLostPosition(writer)
+        if writer == .prefetch {
+            prefetchAnchor = nil
+            prefetchReadFrom = nil
         }
     }
 
@@ -260,10 +295,12 @@ final class SubtitlePacketStore: @unchecked Sendable {
     }
 
     /// #941: `hasReadSpan` as a snapshot, for a drain tick that asks once per stored pair and
-    /// should not take the lock for each. Same answer on a silent ledger: everything reads as read.
-    func harvestReadCheck() -> @Sendable (Double, Double) -> Bool {
+    /// should not take the lock for each. #1021: nil on a silent ledger rather than "everything
+    /// read", because the drain treats a spoken ledger as the whole answer and falls back to
+    /// harvest order only when there is none.
+    func harvestReadCheck() -> (@Sendable (Double, Double) -> Bool)? {
         lock.lock(); defer { lock.unlock() }
-        guard !coverage.isEmpty else { return { _, _ in true } }
+        guard !coverage.isEmpty else { return nil }
         let spans = coverage.sortedSpans()
         return { SubtitleHarvestCoverage.covers(spans, from: $0, through: $1) }
     }
@@ -396,6 +433,11 @@ final class SubtitlePacketStore: @unchecked Sendable {
     /// is back under `aggregateCap` or only protected streams remain. Protected streams (the active
     /// drain targets) and the stream just written keep their per-stream window; a fully drained
     /// cold stream is dropped and re-harvested from the pump/prefetcher if it is selected later.
+    private func isSparedSeedLocked(_ streamIndex: Int32) -> Bool {
+        guard let seeded = seededBytesByStream[streamIndex] else { return false }
+        return (bytesByStream[streamIndex] ?? 0) <= seeded
+    }
+
     private func enforceAggregateCapLocked(justTouched: Int32) {
         guard totalBytes > aggregateCap else { return }
         // Audit SUB-103: down to a low-water mark, so the pass does not rerun on the next append, and
@@ -404,7 +446,7 @@ final class SubtitlePacketStore: @unchecked Sendable {
         var streams = Set(bytesByStream.keys)
         for key in pendingSetByStream.keys { streams.insert(key.streamIndex) }
         let candidates = streams
-            .filter { !protectedStreams.contains($0) && $0 != justTouched }
+            .filter { !protectedStreams.contains($0) && !isSparedSeedLocked($0) && $0 != justTouched }
             .sorted { (lastTouchByStream[$0] ?? 0) < (lastTouchByStream[$1] ?? 0) }
         for idx in candidates {
             guard totalBytes > lowWater else { break }
@@ -662,6 +704,35 @@ final class SubtitlePacketStore: @unchecked Sendable {
         }
     }
 
+    /// AE#1095: a session that adopts a parked session's segments starts its pump past them, so no
+    /// reader of its own ever reads that span. It takes over what the parked session's readers
+    /// harvested there, coverage included, before any reader of its own starts. Display sets still in
+    /// assembly stay behind: the writer that began them is gone and could never finish them.
+    func adoptContents(of other: SubtitlePacketStore) {
+        guard other !== self else { return }
+        other.lock.lock()
+        let entries = other.entriesByStream
+        let bytes = other.bytesByStream
+        let hashes = other.payloadHashesByRun
+        let touches = other.lastTouchByStream
+        let touchCount = other.touchCounter
+        let appendCount = other.appendCounter
+        let harvested = other.coverage
+        let seeded = other.seededBytesByStream
+        other.lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        entriesByStream = entries
+        bytesByStream = bytes
+        pendingSetByStream.removeAll()
+        payloadHashesByRun = hashes
+        lastTouchByStream = touches
+        touchCounter = touchCount
+        appendCounter = appendCount
+        coverage = harvested
+        seededBytesByStream = seeded
+        totalBytes = bytes.values.reduce(0, +)
+    }
+
     func clear() {
         lock.lock(); defer { lock.unlock() }
         entriesByStream.removeAll()
@@ -670,6 +741,7 @@ final class SubtitlePacketStore: @unchecked Sendable {
         payloadHashesByRun.removeAll()
         lastTouchByStream.removeAll()
         protectedStreams.removeAll()
+        seededBytesByStream.removeAll()
         totalBytes = 0
         touchCounter = 0
         appendCounter = 0

@@ -32,10 +32,13 @@ enum SourcePrewarmFetcher {
 
     static let defaultByteBudget = 8 * 1024 * 1024
 
-    private static let session: URLSession = URLSession(
-        configuration: AVIOReader.makeSessionConfig(),
-        delegate: EngineTLS.sessionDelegate,
-        delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    /// Rebuilt when `EngineNetwork.proxyConfigurations` changes (AE#1196).
+    private static let session = EngineNetwork.SharedSession {
+        URLSession(
+            configuration: AVIOReader.makeSessionConfig(),
+            delegate: EngineTLS.sessionDelegate,
+            delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    }
 
     /// One warm at a time, process-wide.
     ///
@@ -62,6 +65,10 @@ enum SourcePrewarmFetcher {
         }
         await queue.acquire()
         defer { Task { await queue.release() } }
+        // One session for the whole warm, head and tail, kept valid until both requests are made.
+        let lease = Self.session.lease()
+        defer { withExtendedLifetime(lease) {} }
+        let session = lease.session
 
         let head: RangeFetch.Result
         do {
@@ -90,14 +97,15 @@ enum SourcePrewarmFetcher {
             break
         case .suffix where head.total > Int64(head.body.count) + Int64(tailBytes):
             tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                   start: head.total - Int64(tailBytes), length: tailBytes)
+                                   start: head.total - Int64(tailBytes), length: tailBytes,
+                                   session: session)
         case .suffix:
             break
         case .range(let start):
             let length = Int(clamping: head.total - start)
             if length > 0 {
                 tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                       start: start, length: length)
+                                       start: start, length: length, session: session)
             }
         }
         if Task.isCancelled { return decline(url, "cancelled") }
@@ -127,7 +135,8 @@ enum SourcePrewarmFetcher {
                                   extraHeaders: [String: String],
                                   source: URL,
                                   start: Int64,
-                                  length: Int) async -> ResidentSpan? {
+                                  length: Int,
+                                  session: URLSession) async -> ResidentSpan? {
         if let fetched = try? await RangeFetch.run(
             url: url, extraHeaders: extraHeaders,
             requestedStart: start, requestedLength: length,
@@ -179,7 +188,7 @@ enum RangeFetch {
         guard let ticket = OriginRequestBudget.shared.tryAcquire(for: url, label: label) else {
             throw PrewarmDecline(reason: "no origin request slot free (#377)")
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(engineURL: url)
         request.setValue("bytes=\(requestedStart)-\(requestedStart + Int64(requestedLength) - 1)",
                          forHTTPHeaderField: "Range")
         for (k, v) in extraHeaders { request.setValue(v, forHTTPHeaderField: k) }
@@ -276,6 +285,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         let next = RedirectHeaderPolicy.redirectRequest(
             request,
             originalURL: task.originalRequest?.url,
+            redirectedBy: response.url,
             originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
             extraHeaders: extraHeaders)
         if let from = task.originalRequest?.url, let to = next.url {
@@ -372,15 +382,8 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     /// `bytes <start>-<end>/<total>`. A `*` total is a range the origin will not size, which is
     /// exactly the case a prewarm cannot adopt later, so it is rejected here rather than stored.
     static func parseContentRange(_ value: String) -> (start: Int64, end: Int64, total: Int64)? {
-        let trimmed = value.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("bytes ") else { return nil }
-        let body = trimmed.dropFirst("bytes ".count)
-        let parts = body.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, let total = Int64(parts[1]) else { return nil }
-        let span = parts[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-        guard span.count == 2, let start = Int64(span[0]), let end = Int64(span[1]),
-              start >= 0, end >= start, total > end else { return nil }
-        return (start, end, total)
+        guard let range = ContentRange(value), let total = range.total else { return nil }
+        return (range.start, range.end, total)
     }
 }
 

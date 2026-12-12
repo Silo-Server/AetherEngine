@@ -38,6 +38,16 @@ struct AudioCodecRoutingTests {
         }
     }
 
+    /// AE#1196: AVPlayer fetches a URL with its own networking, which takes no proxy configuration,
+    /// so a source on a host the host app wants behind its proxy is read by the engine instead.
+    @Test("a source behind EngineNetwork.proxyConfigurations goes to the FFmpeg host")
+    func proxiedSourceLeavesAVPlayer() {
+        for id in [AV_CODEC_ID_FLAC, AV_CODEC_ID_ALAC, AV_CODEC_ID_AAC, AV_CODEC_ID_MP3] {
+            #expect(AetherEngine.audioOnlyUsesAVPlayer(
+                codecID: id, isCustomSource: false, flacBlocksTooSmall: false, flacFramesMistimed: false, flacSeeksMisplaced: false, proxied: true, preferred: .automatic) == false)
+        }
+    }
+
     @Test("what already ruled AVPlayer out still does, whatever the preference")
     func existingRulesHold() {
         for preferred in DecodePath.allCases {
@@ -50,5 +60,21 @@ struct AudioCodecRoutingTests {
             #expect(AetherEngine.audioOnlyUsesAVPlayer(
                 codecID: AV_CODEC_ID_FLAC, isCustomSource: false, flacBlocksTooSmall: false, flacFramesMistimed: true, flacSeeksMisplaced: false, preferred: preferred) == false)
         }
+    }
+
+    /// The codec check alone sent MP2 in Matroska to AVPlayer, which answered "Cannot Open" and left
+    /// the clock at 0. A whitelisted codec in a container AVFoundation does not read goes to FFmpeg.
+    @Test("containers AVFoundation reads keep AVPlayer, the others go to FFmpeg")
+    func containerGate() {
+        for name in ["mov,mp4,m4a,3gp,3g2,mj2", "mp3", "aac", "ac3", "eac3", "flac", "wav", "aiff", "caf"] {
+            #expect(AetherEngine.avPlayerReadsAudioContainer(name), "\(name)")
+        }
+        for name in ["matroska,webm", "ogg", "mpegts", "asf", "w64", "dts"] {
+            #expect(!AetherEngine.avPlayerReadsAudioContainer(name), "\(name)")
+        }
+        #expect(AetherEngine.avPlayerReadsAudioContainer(nil))
+        #expect(!AetherEngine.audioOnlyUsesAVPlayer(
+            codecID: AV_CODEC_ID_MP2, isCustomSource: false, flacBlocksTooSmall: false, flacFramesMistimed: false,
+            flacSeeksMisplaced: false, containerUnreadable: true, preferred: .automatic))
     }
 }

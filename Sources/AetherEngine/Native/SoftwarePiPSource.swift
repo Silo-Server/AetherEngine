@@ -124,8 +124,10 @@ public final class SoftwarePiPSource {
     /// `skip(by:)` that returns once the seek has settled, for the PiP skip completion handler.
     func skipAndWait(by seconds: Double) async {
         guard let engine else { return }
-        let target = Self.skipTarget(isLive: isLive, currentTime: engine.currentTime, duration: engine.duration, by: seconds)
-        await engine.seek(to: target)
+        let departure = engine.currentTime
+        let target = Self.skipTarget(isLive: isLive, currentTime: departure, duration: engine.duration, by: seconds)
+        guard target.isFinite else { return }
+        await engine.seek(to: target, origin: .pictureInPicture, departure: departure)
     }
 
     #if canImport(AVKit) && !os(watchOS)
@@ -142,9 +144,11 @@ public final class SoftwarePiPSource {
     /// content source holds its delegate weakly, so rebuild the controller on every source change.
     /// When `state` or `duration` changes, the source refreshes its snapshot and invalidates the
     /// playback state of the controller it made (the latest one). The host keeps the controller, sets its delegate and
-    /// calls `startPictureInPicture()`; it must also set `AetherEngine.pictureInPictureActive` from
-    /// the controller's will-start / did-stop callbacks. tvOS AVKit accepts the source but does not
-    /// present sample-buffer content (README, Picture in Picture).
+    /// calls `startPictureInPicture()`; it must also set `AetherEngine.pictureInPictureActive`: true in
+    /// will-start, false in did-stop and on a failed start. On macOS clear it in will-stop instead:
+    /// the layout change it causes crashes `PIPAgent` when it lands during the window's teardown
+    /// (AE#1201). tvOS AVKit accepts the source but does not present sample-buffer content (README,
+    /// Picture in Picture).
     public func makePictureInPictureController() -> AVPictureInPictureController? {
         guard Self.isSupported else { return nil }
         let content = AVPictureInPictureController.ContentSource(
