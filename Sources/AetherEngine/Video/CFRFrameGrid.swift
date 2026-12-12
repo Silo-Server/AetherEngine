@@ -326,6 +326,27 @@ struct CFRFrameGrid {
         return gap
     }
 
+    /// Audio can cut a fragment before the next video packet arrives. Its predecessor's duration
+    /// is then final, so a new phase band must not pull this packet back into that sample. Limit
+    /// the correction to one frame so a clock reset cannot drag a run of packets forward.
+    func writeTiming(dts: Int64, duration: Int64, previousEndDts: Int64,
+                     nextWrittenDts: Int64?, capTicks: Int64) -> (dts: Int64, duration: Int64) {
+        guard dts != Int64.min else { return (dts, duration) }
+        let (overlap, overflow) = previousEndDts.subtractingReportingOverflow(dts)
+        let start = !overflow && overlap > 0 && overlap <= frameTicks ? previousEndDts : dts
+        guard let nextWrittenDts, nextWrittenDts != Int64.min else { return (start, duration) }
+        if let gap = durationToNext(writtenDts: start, nextWrittenDts: nextWrittenDts, capTicks: capTicks) {
+            return (start, gap)
+        }
+        // Two adjacent bands can put both packets on the same slot. The muxer's monotonic
+        // guard will advance the successor by one tick. End this sample there too.
+        let (backstep, underflow) = start.subtractingReportingOverflow(nextWrittenDts)
+        if !underflow, backstep >= 0, backstep < frameTicks, start < Int64.max {
+            return (start, 1)
+        }
+        return (start, duration)
+    }
+
     static func roundedQuotient(_ n: Int64, _ d: Int64) -> Int64 {
         let q = n / d
         let r = n % d

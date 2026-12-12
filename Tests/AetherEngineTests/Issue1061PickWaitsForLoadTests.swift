@@ -82,6 +82,32 @@ struct Issue1061PickWaitsForLoadTests {
         engine.endLoadInFlight(second)
     }
 
+    @Test("A reload sees the latest audio pick while the load is settling", .timeLimit(.minutes(3)))
+    func reloadKeepsWaitingAudioPick() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.loadedURL = URL(fileURLWithPath: "/nonexistent/pick-during-load.mkv")
+        engine.audioTracks = [1, 2].map {
+            TrackInfo(id: $0, name: "Track \($0)", codec: "aac", language: nil, isDefault: $0 == 1)
+        }
+        engine.activeAudioTrackIndex = 1
+        let generation = engine.loadGeneration
+        engine.beginLoadInFlight(generation)
+        engine.selectAudioTrack(index: 2)
+        let task = try #require(engine.audioSelectionTask)
+        try await waitFor { !engine.loadSettleWaiters.isEmpty }
+        #expect(engine.consumeReloadSelection().audioTrackIndex == 2)
+
+        // Returning to the mounted track supersedes the waiting pick without reopening the source.
+        engine.selectAudioTrack(index: 1)
+        #expect(engine.consumeReloadSelection().audioTrackIndex == 1)
+        engine.endLoadInFlight(generation)
+        await task.value
+        #expect(engine.loadGeneration == generation)
+        #expect(engine.pendingAudioSelection == nil)
+        #expect(engine.audioSwitchInFlight == nil)
+    }
+
     /// Audit LIF-208: every title pick made during a load waited for it and then rebuilt with the
     /// generation it had captured. The first one to run moved that generation with its own teardown,
     /// so every later pick was dropped as superseded: pick title 3, correct to title 5, get title 3.

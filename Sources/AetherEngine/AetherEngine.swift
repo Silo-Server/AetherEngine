@@ -5502,9 +5502,7 @@ public final class AetherEngine: ObservableObject {
         generation: UInt64,
         evidence: String
     ) async throws -> HLSVODIngestReroute {
-        guard !options.isLive else { return .notTaken }
-        // The gap a timeline origin needs lives in the relay's playlists, which only the bypass has.
-        guard options.effectiveTimelineOrigin == nil else { return .notTaken }
+        guard options.allowsMPEGTSVODIngest else { return .notTaken }
         let acceptance: HLSVODIngestReader.Acceptance =
             options.preferredDecodePath == .software ? .anyMPEGTS : .hevcInMPEGTS
         guard let reader = try await HLSVODIngestReader.makeIfMPEGTS(
@@ -10338,17 +10336,20 @@ public final class AetherEngine: ObservableObject {
                     self.audioSelectionTask = nil
                 }
             }
-            while let selected = self.pendingAudioSelection {
+            while let pending = self.pendingAudioSelection {
+                guard !Task.isCancelled, self.audioSelectionEpoch == epoch else { return }
+                // A reload during the display handshake must still see the latest pick in liveSelection.
+                await self.awaitLoadInFlightSettled(pick: "selectAudioTrack(\(pending))")
+                guard !Task.isCancelled, self.audioSelectionEpoch == epoch,
+                      let selected = self.pendingAudioSelection else { return }
                 self.pendingAudioSelection = nil
-                guard !Task.isCancelled, self.audioSelectionEpoch == epoch else { return }
-                await self.awaitLoadInFlightSettled(pick: "selectAudioTrack(\(selected))")
-                // A load that failed has no session to rebuild; the next load owns the engine.
-                guard !Task.isCancelled, self.audioSelectionEpoch == epoch else { return }
                 if case .error = self.state { return }
-                // A pick that came in during the wait replaces this one.
-                let selected = self.pendingAudioSelection ?? selected
-                self.pendingAudioSelection = nil
                 if self.activeAudioTrackIndex == selected { continue }
+                self.audioSwitchInFlight = selected
+                defer {
+                    // A cancelled task can return after the next session has started its own switch.
+                    if self.audioSelectionEpoch == epoch { self.audioSwitchInFlight = nil }
+                }
                 if let host = self.softwareHost, host.canSwitchLiveAudioInPlace(to: Int32(selected)) {
                     let outcome = await host.switchLiveAudioInPlace(to: Int32(selected))
                     guard !Task.isCancelled, self.audioSelectionEpoch == epoch, self.softwareHost === host else { return }
@@ -10368,14 +10369,9 @@ public final class AetherEngine: ObservableObject {
                 // The in-place switch was the only way on a forward-only custom source.
                 if self.isCustomSource && !self.customSourceIsSeekable { return }
                 let beforeReload = self.loadGeneration
-                self.audioSwitchInFlight = selected
                 let failure = await self.reloadWithAudioOverride(
                     url: url, audioStreamIndex: Int32(selected), expectedGeneration: beforeReload,
                     keepsDisplayRefusedMediaRoute: true)
-                // A cancelled task returns late: the marker may now belong to a newer switch.
-                if self.audioSelectionEpoch == epoch, self.audioSwitchInFlight == selected {
-                    self.audioSwitchInFlight = nil
-                }
                 // This rebuild owns one stopInternal generation. Background teardown or
                 // another SDK recovery cannot lend its successor to queued audio work.
                 guard !Task.isCancelled, self.audioSelectionEpoch == epoch, failure == nil,

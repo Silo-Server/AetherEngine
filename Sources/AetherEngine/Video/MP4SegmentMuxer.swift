@@ -358,6 +358,9 @@ final class MP4SegmentMuxer {
     /// Decode time of the last video sample written, Int64.min before the first or after a sample
     /// without one, so a gap is never measured across a stretch of unknown time.
     private var lastVideoDts: Int64 = Int64.min
+    /// End of the last successful video write in decode order, including across fragment cuts.
+    /// A reordered picture can put writtenVideoEndPts several frames ahead of the next DTS.
+    private(set) var writtenVideoEndDts: Int64 = Int64.min
     /// Whether the last video sample's own container duration covered the step to the next one.
     private var lastVideoHoldDeclared = false
     /// Set by the producer before writing a video sample whose container duration (Matroska
@@ -1010,6 +1013,8 @@ final class MP4SegmentMuxer {
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
                 noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
+                let (end, overflow) = clean.dts.addingReportingOverflow(writtenDuration)
+                writtenVideoEndDts = clean.dts == Int64.min || overflow ? Int64.min : end
                 writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min

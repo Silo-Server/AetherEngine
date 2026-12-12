@@ -177,19 +177,22 @@ struct Issue984SidecarFetchTests {
         provider.startFill(holdingUnpicked: true)
         provider.prioritizeFill(ordinal: 0)
         await provider.awaitFill()
+        #expect(provider.renditionServe(ordinal: 0) == .retryLater)
         guard case .pending = provider.nativeSubtitleVTT(ordinal: 0, segmentIndex: 0) else {
             Issue.record("An early answer would cache a rendition with no timestamp map")
             return
         }
+        #expect(provider.renditionWasRefused(ordinal: 0))
 
         _ = provider.servedVariantPlaylist(userAgent: "origin-player")
-        provider.releaseHeldFills()
         await provider.awaitTimestampAnchor()
+        #expect(provider.renditionServe(ordinal: 0) == .complete)
         guard case .ready(let body) = provider.nativeSubtitleVTT(ordinal: 0, segmentIndex: 0) else {
             Issue.record("The first player request should release the deferred probe")
             return
         }
         #expect(body.contains("X-TIMESTAMP-MAP=MPEGTS:630000,LOCAL:00:00:00.000"))
+        #expect(!provider.renditionWasRefused(ordinal: 0))
         #expect(origin.requests.count == 1)
     }
 

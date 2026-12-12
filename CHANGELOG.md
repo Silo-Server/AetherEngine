@@ -19,6 +19,15 @@ the public-API contract.
   An external subtitle selection now moves its queued download to the front and shares the result
   with the native rendition.
 
+- **Adjacent fragments keep distinct video timestamps.** When drift puts two frames on the same
+  tick or audio closes the fragment first, the next frame respects the previous sample’s end.
+- **Reloads keep the latest audio choice during a display switch.** The selection now stays
+  available while the original load settles. A newer choice replaces it before the rebuild.
+- **A remote HLS load keeps the required relay.** A software decode preference or playback
+  fallback respects the host’s request provider and the playlist timeline.
+- **A selected fMP4 subtitle can finish before player readiness.** Its timestamp probe shares the
+  player’s variant request and the rendition waits for its timestamp map.
+
 Changes carried from previous Silo builds follow.
 
 - **New `dynamicRangeState` publishes the dynamic range the mounted route puts on the display.**

@@ -446,6 +446,10 @@ resolver receives the headers actually sent to that destination; a changed `Auth
 permits one retry before any rejected response reaches AVPlayer. The native asset receives no
 origin headers, and failure to start the required relay fails the load.
 
+A VOD playlist that requires a request provider or `timelineOrigin` stays on the relay even with a
+software decode preference. The MPEG-TS ingest cannot carry those settings. If AVPlayer refuses
+the media, the host receives the failure and can choose a new source.
+
 Adding, replacing, or removing the resolver through `reloadAtCurrentPosition(applying:)` rebuilds
 the session. Token rotation uses the existing resolver and retains the active item.
 
@@ -1567,6 +1571,8 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 - A session reads it once, at the load, and every route and rebuild of that session answers to that one table (AE#535).
 
 ## Audio tracks
+
+An audio pick waits for an active load to settle. A reload during that wait restores the latest requested track, including when another pick replaces the first.
 
 | Symbol | Notes |
 | --- | --- |

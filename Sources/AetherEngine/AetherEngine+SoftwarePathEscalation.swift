@@ -25,7 +25,7 @@ extension AetherEngine {
             preferredDecodePath: loadedOptions.preferredDecodePath,
             nativeRemoteHLS: loadedOptions.nativeRemoteHLS,
             hostAllowsEscalation: loadedOptions.escalatesToSoftwarePath,
-            finitePlaylist: !loadedOptions.isLive,
+            finitePlaylist: loadedOptions.allowsMPEGTSVODIngest,
             rebuildPossible: sessionReloadRefusal == nil)
     }
 

@@ -98,21 +98,23 @@ struct CFRFrameGridTests {
     }
 
     /// What the producer writes for each packet of a stream in decode order: the old duration (the
-    /// source-TB telescope through `place` or the plain rescale) and the new one (`durationToNext`).
+    /// source-TB telescope through `place` or the plain rescale) and the new one (`writeTiming`).
     private func written(
         _ grid: CFRFrameGrid, _ packets: [(pts: Int64, dts: Int64)]
     ) -> [(dts: Int64, oldDuration: Int64, newDuration: Int64)] {
         let placements = packets.map {
             grid.placePacket(pts: $0.pts, dts: $0.dts, shift: 0, segment: 0, retimer: nil)
         }
+        var previousEnd = Int64.min
         return packets.indices.map { i in
             let placed = placements[i]
             let hasNext = i + 1 < packets.count
             let sourceDuration = hasNext ? packets[i + 1].dts - packets[i].dts : 42
             let old = placed.pts == nil ? grid.rescale(sourceDuration) : grid.placedDuration(sourceDuration)
-            let new = hasNext ? grid.durationToNext(writtenDts: placed.dts, nextWrittenDts: placements[i + 1].dts,
-                                                    capTicks: 10_000) : nil
-            return (placed.dts, old, new ?? old)
+            let timing = grid.writeTiming(dts: placed.dts, duration: old, previousEndDts: previousEnd,
+                                          nextWrittenDts: hasNext ? placements[i + 1].dts : nil, capTicks: 10_000)
+            previousEnd = timing.dts + timing.duration
+            return (timing.dts, old, timing.duration)
         }
     }
 
@@ -156,6 +158,54 @@ struct CFRFrameGridTests {
         #expect(duration == 1001)
         let second = grid.placePacket(pts: 173, dts: 173, shift: 0, segment: 1, retimer: nil)
         #expect(second.pts == 4004)
+    }
+
+    @Test("Adjacent fragments sharing a grid slot leave room for both samples")
+    func openerSharesPreviousSlot() throws {
+        let grid = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24, den: 1), startPts: 0)).trackingCopy()
+        let last = grid.placePacket(pts: 4000, dts: 4000, shift: 0, segment: 0, retimer: nil)
+        let first = grid.placePacket(pts: 4012, dts: 4012, shift: 0, segment: 1, retimer: nil)
+        let second = grid.placePacket(pts: 4054, dts: 4054, shift: 0, segment: 1, retimer: nil)
+        #expect(last.dts == 96_000 && first.dts == last.dts)
+        let tail = grid.writeTiming(dts: last.dts, duration: grid.rescale(12), previousEndDts: Int64.min,
+                                    nextWrittenDts: first.dts, capTicks: 10_000)
+        let opener = grid.writeTiming(dts: first.dts, duration: grid.frameTicks, previousEndDts: tail.dts + tail.duration,
+                                      nextWrittenDts: second.dts, capTicks: 10_000)
+        #expect(tail.duration == 1)
+        #expect(opener.dts == 96_001)
+        #expect(opener.dts + opener.duration == second.dts)
+    }
+
+    @Test("A fragment cut by audio leaves the next video sample at the end already written")
+    func audioCutsBeforeVideoOpener() throws {
+        let grid = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24, den: 1), startPts: 0)).trackingCopy()
+        for pts: Int64 in [0, 42, 83] {
+            _ = grid.placePacket(pts: pts, dts: pts, shift: 0, segment: 0, retimer: nil)
+        }
+        let last = grid.placePacket(pts: 3968, dts: 3968, shift: 0, segment: 0, retimer: nil)
+        #expect(last.pts == nil)
+        let tail = grid.writeTiming(dts: last.dts, duration: grid.rescale(42), previousEndDts: Int64.min,
+                                    nextWrittenDts: nil, capTicks: 10_000)
+        let first = grid.placePacket(pts: 4010, dts: 4010, shift: 0, segment: 1, retimer: nil)
+        let second = grid.placePacket(pts: 4052, dts: 4052, shift: 0, segment: 1, retimer: nil)
+        #expect(first.dts == 96_000 && second.dts == 97_000)
+        let opener = grid.writeTiming(dts: first.dts, duration: grid.frameTicks, previousEndDts: tail.dts + tail.duration,
+                                      nextWrittenDts: second.dts, capTicks: 10_000)
+        #expect(opener.dts == 96_240 && opener.duration == 760)
+    }
+
+    @Test("Missing times, clock resets and long holds keep their fallback timing")
+    func boundedGridCorrection() throws {
+        let grid = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24, den: 1), startPts: 0))
+        let cases: [(Int64, Int64, Int64)] = [
+            (.min, 1, 2), (0, .min, .min), (42, 96_000, .min), (96_000, 96_000, 42),
+            (-2, .max, .max), (.max, .min, .max), (0, .min, 250_000)
+        ]
+        for (dts, previous, next) in cases {
+            let timing = grid.writeTiming(dts: dts, duration: 48_000, previousEndDts: previous,
+                                          nextWrittenDts: next, capTicks: 10_000)
+            #expect(timing.dts == dts && timing.duration == 48_000)
+        }
     }
 
     @Test("The duration follows the pulldown retimer's actual decode time")

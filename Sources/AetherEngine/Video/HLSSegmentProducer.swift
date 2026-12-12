@@ -5642,11 +5642,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
             } else {
                 offGridVideoPackets += 1
             }
-            if let nextWrittenDts,
-               let toNext = grid.durationToNext(writtenDts: packet.pointee.dts, nextWrittenDts: nextWrittenDts,
-                                                 capTicks: videoSampleDurationCapTicks) {
-                packet.pointee.duration = toNext
-            }
+            let timing = grid.writeTiming(
+                dts: packet.pointee.dts, duration: packet.pointee.duration,
+                previousEndDts: muxer.writtenVideoEndDts, nextWrittenDts: nextWrittenDts,
+                capTicks: videoSampleDurationCapTicks)
+            packet.pointee.dts = timing.dts
+            packet.pointee.duration = timing.duration
         }
         let write = muxer.writePacket(packet)
         if write.rc < 0, !loggedVideoWriteFailure {

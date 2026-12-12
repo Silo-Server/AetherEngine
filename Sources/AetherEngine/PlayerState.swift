@@ -1127,6 +1127,12 @@ public struct LoadOptions: Sendable, Equatable {
         return origin
     }
 
+    /// The MPEG-TS ingest uses static headers and its own clock. Only the HLS relay can
+    /// honor a request provider or prefix the playlist with an item timeline gap.
+    var allowsMPEGTSVODIngest: Bool {
+        !isLive && httpRequestAuthorization == nil && effectiveTimelineOrigin == nil
+    }
+
     /// Emit raw primary ASS event lines (`ReadOrder,Layer,Style,...,Text` including override tags) instead of plain-text extraction, for hosts that render ASS styling themselves; pair with `TrackInfo.assHeader` or `sidecarASSHeader`. Secondary subtitles and software PiP retain resolved text. Only affects ASS / SSA codecs, on embedded and sidecar tracks alike: libavcodec normalises SubRip, WebVTT and mov_text through `ff_ass_add_rect` as well, so those carry an ASS payload the engine could emit but never does, and a session that mixes an ASS track with a SubRip one needs no reload to cross between them (AE#587). Default `false` (AetherEngine#30).
     public var preserveASSMarkup: Bool
 

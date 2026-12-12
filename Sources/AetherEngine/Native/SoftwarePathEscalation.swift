@@ -85,7 +85,7 @@ enum SoftwarePathEscalation {
         let nativeRemoteHLS: Bool
         /// `LoadOptions.escalatesToSoftwarePath`: false when the host re-plans a failing title itself.
         var hostAllowsEscalation: Bool = true
-        /// AE#990: the bypass is playing a finite playlist, the one shape with an ingest to land on.
+        /// AE#990: the bypass can try the finite playlist ingest without losing a required relay.
         var finitePlaylist: Bool = false
         /// The session can be rebuilt in place. A non-seekable custom source (a live ingest, a host's
         /// forward-only reader) refuses every rebuild, so the rung is not on offer (audit LOAD-204).

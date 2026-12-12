@@ -201,6 +201,46 @@ struct Issue1122ResumeWarmTests {
         #expect(probe.first?.headers["user-agent"] == warm.first?.headers["user-agent"])
     }
 
+    @Test("A picked rendition gets its timestamp probe after the warm and before item readiness")
+    func pickedRenditionCanServeBeforeReadiness() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        let segment = "/videos/42/hls1/main/2.mp4"
+        let initSegment = "/videos/42/hls1/main/-1.mp4"
+        server.route(segment, .body("seg2", contentType: "video/mp4"))
+        server.route(initSegment, .body("init", contentType: "video/mp4"))
+        let prepared = try await Self.prepare(server, resumeAt: 13)
+        defer { prepared.tearDown() }
+        let provider = try #require(prepared.provider)
+        provider.prioritizeFill(ordinal: 0)
+        await provider.awaitFill()
+        #expect(provider.renditionServe(ordinal: 0) == .retryLater)
+        #expect(server.requests(to: segment).isEmpty)
+
+        let agent = "AppleCoreMedia/1.0.0.test"
+        let variant = try await Self.get(Self.variantURL(prepared), userAgent: agent)
+        #expect(variant.status == 200)
+        await provider.awaitTimestampAnchor()
+        #expect(provider.renditionServe(ordinal: 0) == .complete)
+        let url = try #require(URL(string: "subs_0_0.vtt", relativeTo: prepared.masterURL))
+        let vtt = try await Self.get(url)
+        #expect(vtt.status == 200)
+        #expect(vtt.body.contains("Hi"))
+
+        // Readiness and a second variant request must not restart the probe or the warm.
+        provider.releaseHeldFills()
+        _ = try await Self.get(Self.variantURL(prepared), userAgent: agent)
+        await provider.awaitTimestampAnchor()
+        await provider.awaitFill()
+        let media = server.requests(to: segment)
+        try #require(media.count == 2)
+        #expect(media[0].headers["range"] == nil)
+        #expect(media[1].headers["range"] == "bytes=0-\(RemoteHLSTimestampAnchor.segmentHeadBytes - 1)")
+        #expect(media.allSatisfy { $0.headers["user-agent"] == agent })
+        #expect(server.requests(to: initSegment).count == 1)
+        #expect(server.requests(to: "/en.vtt").count == 1)
+    }
+
     @Test("Without a start position no segment is asked for")
     func noWarmAtTheHead() async throws {
         let server = try Self.origin()

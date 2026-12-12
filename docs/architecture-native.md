@@ -216,7 +216,7 @@ The case this covers: MPEG-TS timestamps are 33-bit and wrap around. When an MPE
 
 It then uses a time base with one frame in whole ticks (1/24000 with 1001 ticks for 23.976, 1/24000 with 1000 ticks for 24), anchored at the stream's start time. On the anchored grid, `HLSSegmentProducer` moves each packet whose source-axis PTS lies within one source tick of a grid slot onto that slot (the DTS onto its own slot, never past the PTS), and rescales everything else as before. The producers use the drift band described below instead of that one-tick test.
 
-The producer records the grid or pulldown placement once when each packet arrives. Its written DTS ends the previous sample, including across a fragment boundary. Looking ahead this way keeps the next frame out of the previous segment’s drift history.
+The producer records the grid or pulldown placement once when each packet arrives. Its written DTS ends the previous sample, including across a fragment boundary. Looking ahead this way keeps the next frame out of the previous segment’s drift history. If two segments place adjacent samples on the same tick, the first sample gets one tick. If audio already closed the fragment, the next sample starts no earlier than the previous written decode end for overlaps up to one frame.
 
 The grid is derived once per session, before the first producer runs, from the stream's declared rate. So every producer of a session writes the same `init.mp4` timescale, and a restarted segment still matches its continuous twin.
 

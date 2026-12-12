@@ -54,6 +54,8 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
 
     private var heldAnchorProbe: (@Sendable () async -> Double?)?
     private var ready = false
+    private var variantServed = false
+    private var anchorRequested = false
     private var servedUserAgent: String?
     var variantUserAgent: String? { anchorLock.withLock { servedUserAgent } }
 
@@ -99,8 +101,12 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// The served variant, once the resume segment has been asked for with the player's own agent.
     func servedVariantPlaylist(userAgent: String?) -> String? {
         guard let body = staticVariantPlaylistBody else { return nil }
-        if let userAgent { anchorLock.withLock { servedUserAgent = userAgent } }
         resumeWarm?.passThrough(userAgent: userAgent)
+        anchorLock.withLock {
+            if let userAgent { servedUserAgent = userAgent }
+            variantServed = true
+            releaseAnchorIfNeeded()
+        }
         return body
     }
 
@@ -142,16 +148,26 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         probe?.cancel()
     }
 
-    /// Defer an fMP4 origin read that would compete with the player's first segment until readiness.
+    /// Give the player the first request for an fMP4 transcode (AE#1122).
     func startTimestampAnchorProbe(whenReady: Bool = false, _ probe: @escaping @Sendable () async -> Double?) {
         anchorLock.lock()
         defer { anchorLock.unlock() }
         timestampAnchor = .probing
         if whenReady && !ready {
             heldAnchorProbe = probe
+            releaseAnchorIfNeeded()
         } else {
             launchAnchorProbe(probe)
         }
+    }
+
+    /// Called under anchorLock. A selected rendition can be part of the player's readiness
+    /// buffer. Once the variant warm has run, that rendition can probe with the player's agent
+    /// without waiting for readiness. Unpicked renditions still wait for the player.
+    private func releaseAnchorIfNeeded() {
+        guard ready || (variantServed && anchorRequested), let probe = heldAnchorProbe else { return }
+        heldAnchorProbe = nil
+        launchAnchorProbe(probe)
     }
 
     /// Called under anchorLock so cancellation always sees the task.
@@ -180,10 +196,11 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         return anchorTask
     }
 
-    /// Nil while unprobed, still probing, or when the probe had no answer: all mean the plain body.
-    private var anchorSnapshot: (pending: Bool, held: Bool, seconds: Double?) {
+    private func anchorForRendition() -> (pending: Bool, held: Bool, seconds: Double?) {
         anchorLock.lock()
         defer { anchorLock.unlock() }
+        anchorRequested = true
+        releaseAnchorIfNeeded()
         switch timestampAnchor {
         case .unprobed: return (false, false, nil)
         case .probing: return (true, heldAnchorProbe != nil, nil)
@@ -201,10 +218,7 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     func releaseHeldFills() {
         anchorLock.lock()
         ready = true
-        if let probe = heldAnchorProbe {
-            heldAnchorProbe = nil
-            launchAnchorProbe(probe)
-        }
+        releaseAnchorIfNeeded()
         anchorLock.unlock()
         fillQueue.releaseHeld()
     }
@@ -223,7 +237,11 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#984: what a `.vtt` request for this rendition would get right now.
     func renditionServe(ordinal: Int) -> NativeSubtitleCueStore.WholeProgramServe? {
         guard ordinal >= 0, ordinal < stores.count else { return nil }
-        return stores[ordinal].wholeProgramServe
+        let serve = stores[ordinal].wholeProgramServe
+        // Keep a host pick off AVPlayer until its first VTT request can be answered. A
+        // variant the origin serves directly has no local warm, so readiness releases it.
+        if serve == .complete, anchorForRendition().pending { return .retryLater }
+        return serve
     }
 
     /// Wait for every fill that can run to finish. Nothing in the session waits for it, the `.vtt`
@@ -326,12 +344,15 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
             break
         }
         let deadline = Date().addingTimeInterval(vttFillWaitSeconds)
-        var anchor = anchorSnapshot
+        var anchor = anchorForRendition()
         while anchor.pending {
-            guard !anchor.held else { return .pending }
+            guard !anchor.held else {
+                store.noteRefusedWhilePending()
+                return .pending
+            }
             guard Date() < deadline else { break }
             usleep(100_000)
-            anchor = anchorSnapshot
+            anchor = anchorForRendition()
         }
         store.noteServed()
         if anchor.pending {
