@@ -121,9 +121,23 @@ struct Issue1022LandingWindowTests {
 
     // MARK: - Seek
 
+    @Test("Seeking preserves the authored end of a complete text sidecar", .timeLimit(.minutes(3)))
+    func longTextSidecarSurvivesSeek() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).srt")
+        try "1\n00:00:00,000 --> 01:05:00,000\nCommentary\n\n".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let engine = try AetherEngine()
+        engine.selectSidecarSubtitle(url: file)
+        await engine.sidecarTask?.value
+        try #require(engine.subtitleCues.first?.endTime == 3900)
+        engine.closeOpenEndedSubtitleCues(atSeekFrom: 60, to: 120)
+        #expect(engine.subtitleCues.first?.endTime == 3900)
+    }
+
     @Test("a set left open before a seek is closed at the departure, not drawn over the landing")
     func openSetClosedAtSeekDeparture() throws {
         let engine = try AetherEngine()
+        engine.subtitleDrainTargets[.primary] = 0
         let open = SubtitleCue(id: 1, startTime: 72, endTime: 72 + 4_294_967, body: .text("old"))
         let ahead = SubtitleCue(id: 2, startTime: 82, endTime: 82 + 4_294_967, body: .text("next"))
         engine.subtitleCues = [open, ahead]

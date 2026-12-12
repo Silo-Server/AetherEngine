@@ -4,10 +4,32 @@ import Foundation
 /// so read as sRGB its white (PQ 0.62, about 294 nits) came out as 62 % grey. A palette entry is
 /// taken back to Y'CbCr through the BT.709 matrix pgssubdec used on a 1080p canvas, rebuilt as
 /// BT.2020 R'G'B', decoded to nits, placed against the BT.2408 graphics white of 203 nits, moved to
-/// BT.709 primaries and clipped to SDR. An SDR-authored track in an HDR file only brightens a
-/// little: 255 stays white, black stays black.
+/// BT.709 primaries and clipped to SDR.
 enum PQSubtitlePalette {
     static let graphicsWhiteNits = 203.0
+
+    /// An SDR white background and darker lettering can both clip to white.
+    /// Require full white in the original so a bright PQ ramp stays PQ.
+    static func losesContrast(pixels: UnsafePointer<UInt8>, stride: Int, width: Int, height: Int,
+                              palette: UnsafePointer<UInt8>, converted: [UInt32]) -> Bool {
+        var hasWhite = false
+        var hasClippedColor = false
+        for y in 0..<height {
+            let row = pixels + y * stride
+            for x in 0..<width {
+                let index = Int(row[x])
+                let offset = index * 4
+                guard palette[offset + 3] == 255 else { continue }
+                guard converted[index] == .max else { return false }
+                if palette[offset] == 255 && palette[offset + 1] == 255 && palette[offset + 2] == 255 {
+                    hasWhite = true
+                } else {
+                    hasClippedColor = true
+                }
+            }
+        }
+        return hasWhite && hasClippedColor
+    }
 
     static func sRGB(fromPQ r: UInt8, _ g: UInt8, _ b: UInt8) -> (r: UInt8, g: UInt8, b: UInt8) {
         let r709 = Double(r) / 255, g709 = Double(g) / 255, b709 = Double(b) / 255

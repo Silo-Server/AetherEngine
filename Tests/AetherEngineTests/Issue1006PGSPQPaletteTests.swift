@@ -39,8 +39,28 @@ struct Issue1006PGSPQPaletteTests {
         #expect(yellow.b < yellow.r / 2)
     }
 
-    private static func firstPixel(palette: [UInt8], pqPalette: Bool) throws -> [UInt8] {
-        var pixels = [UInt8](repeating: 1, count: 8 * 2)
+    @Test("An SDR caption on PQ video keeps its gray lettering against white", .timeLimit(.minutes(3)))
+    func sdrCaptionContrast() throws {
+        var palette = [UInt8](repeating: 0, count: 256 * 4)
+        palette[4...7] = [158, 158, 158, 255]
+        palette[8...11] = [255, 255, 255, 255]
+        var pixels = [UInt8](repeating: 2, count: 8 * 2)
+        pixels[0] = 1
+        pixels[1] = 0
+        #expect(try Self.firstPixel(palette: palette, pqPalette: true, pixels: pixels) == [158, 158, 158, 255])
+        // An unused palette entry must not change the disc's PQ white.
+        #expect(try Self.firstPixel(palette: palette, pqPalette: true) == [255, 255, 255, 255])
+        palette[12...15] = [0, 0, 0, 255]
+        pixels[1] = 3
+        #expect(try Self.firstPixel(palette: palette, pqPalette: true, pixels: pixels) == [255, 255, 255, 255])
+        pixels[1] = 1
+        palette[8...11] = [152, 152, 152, 255]
+        #expect(try Self.firstPixel(palette: palette, pqPalette: true, pixels: pixels) == [255, 255, 255, 255])
+    }
+
+    private static func firstPixel(palette: [UInt8], pqPalette: Bool,
+                                   pixels: [UInt8] = Array(repeating: 1, count: 8 * 2)) throws -> [UInt8] {
+        var pixels = pixels
         var palette = palette
         let image = try pixels.withUnsafeMutableBufferPointer { px in
             try palette.withUnsafeMutableBufferPointer { pal in

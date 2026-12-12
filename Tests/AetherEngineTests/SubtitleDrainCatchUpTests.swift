@@ -246,6 +246,26 @@ struct SubtitleDrainCatchUpTests {
     }
 
     @MainActor
+    @Test("A seek reset and the next packet preserve a long embedded text cue",
+          .timeLimit(.minutes(3)), arguments: [false, true])
+    func authoredTextSurvivesLanding(overlap: Bool) throws {
+        let (engine, demuxer) = try engineWithDenseText(through: 0, perSecond: 1, playhead: 300)
+        defer { demuxer.close() }
+        let store = try #require(engine.softwareSubtitlePacketStore)
+        engine.subtitleDrainTick()
+        engine.subtitleCues = [SubtitleCue(id: 42, startTime: 0, endTime: 3900, body: .text("Sign"))]
+        if overlap {
+            store.append(streamIndex: Self.subripStreamIndex, ptsSeconds: 185, durationSeconds: 2,
+                         payload: Data("Dialogue".utf8))
+        }
+        store.notePrefetchRead(from: 0, through: 320)
+        engine.closeOpenEndedSubtitleCues(atSeekFrom: 300, to: 180)
+        engine.clock.sourceTime = 180
+        engine.subtitleDrainTick()
+        #expect(engine.subtitleCues.first { $0.id == 42 }?.endTime == 3900)
+    }
+
+    @MainActor
     @Test("a seek back merges the landing's cues in front of those retained from later")
     func seekBackMergesInFrontOfRetainedCues() throws {
         let (engine, demuxer) = try engineWithDenseText(through: 60, perSecond: 100, playhead: 50)
