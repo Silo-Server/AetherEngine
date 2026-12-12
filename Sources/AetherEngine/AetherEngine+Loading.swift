@@ -1523,7 +1523,10 @@ extension AetherEngine {
         // over text+bitmap together: a same-language pair must get the numbered suffix, or
         // AVFoundation collapses the legible options.
         let bitmapEntries = Self.bitmapOCRSubtitleEntries(from: subtitleTracks, isLive: loadedOptions.isLive)
-        let combinedInfos = Self.nativeSubtitleRenditionInfos(for: nativeSubtitleTrackTable + bitmapEntries)
+        let ccTrack = demuxableClosedCaptionTrack
+        let ccName = ccTrack.map { track in track.language.map { "CC (\($0))" } ?? "Closed Captions" }
+        let combinedInfos = Self.nativeSubtitleRenditionInfos(for: nativeSubtitleTrackTable + bitmapEntries,
+                                                               reserving: ccName)
         let renditionInfos = Array(combinedInfos.prefix(nativeSubtitleTrackTable.count))
         let bitmapInfos = Array(combinedInfos.suffix(bitmapEntries.count))
         nativeSubtitleTracks = renditionInfos.enumerated().map { ordinal, info in
@@ -1535,7 +1538,7 @@ extension AetherEngine {
         // Load-bearing (#131): must exclude the synthetic A53 entry. With a stale synthetic track
         // after a no-reprobe reload (e.g. an audio switch), a plain codec match here would flip
         // this true and arm a #98 rendition bound to nonexistent stream 99608.
-        let hasCC608 = demuxableClosedCaptionTrack != nil
+        let hasCC608 = ccTrack != nil
         let hasBitmapOCRTrack = !bitmapEntries.isEmpty
         session.enableNativeSubtitleTrackForSession = loadedOptions.prepareNativeSubtitles
             && (hasTextSubtitleTrack || hasCC608 || hasBitmapOCRTrack)
@@ -1575,11 +1578,10 @@ extension AetherEngine {
             // ClosedCaptionTap (no FFmpeg decoder, so the side-demuxer reader self-skips it), so we
             // append a store the tap fills and expose it as the last native subtitle ordinal. Never
             // the default: 608 is user-selected.
-            if let ccTrack = demuxableClosedCaptionTrack {
+            if let ccTrack, let ccName {
                 let ccStore = NativeSubtitleCueStore()
                 self.ccNativeStore = ccStore
                 let ccOrdinal = session.nativeSubtitleCueStoresForSession.count
-                let ccName = ccTrack.language.map { "CC (\($0))" } ?? "Closed Captions"
                 session.nativeSubtitleCueStoresForSession.append(ccStore)
                 session.nativeSubtitleLanguagesForSession.append(ccTrack.language)
                 session.nativeSubtitleRenditionInfosForSession.append(

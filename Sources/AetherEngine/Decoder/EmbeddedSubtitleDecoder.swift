@@ -724,6 +724,7 @@ final class EmbeddedSubtitleDecoder {
         let alphaThreshold: UInt8 = 8
         var visible = [Bool](repeating: false, count: 256)
         var premultiplied = [UInt32](repeating: 0, count: 256)
+        var opaqueWhites = 0
         for i in 0..<256 {
             var b = UInt32(palettePtr[i * 4 + 0])
             var g = UInt32(palettePtr[i * 4 + 1])
@@ -738,6 +739,7 @@ final class EmbeddedSubtitleDecoder {
                 | (((g * a + 127) / 255) << 8)
                 | (((b * a + 127) / 255) << 16)
                 | (a << 24)
+            if premultiplied[i] == .max { opaqueWhites += 1 }
         }
 
         // Re-crop to non-zero-alpha bounding box: some Blu-ray-to-MKV conversions emit full 1920x1080 ODS bitmaps
@@ -760,6 +762,16 @@ final class EmbeddedSubtitleDecoder {
         let cropH = maxY - minY + 1
         let absX = Int(r.x) + minX
         let absY = Int(r.y) + minY
+
+        // PGS has no transfer tag. An SDR track muxed with HDR video can lose all
+        // contrast. Check the indices in the crop, since a palette can outlive a cue.
+        if pqPalette, opaqueWhites > 1,
+           PQSubtitlePalette.losesContrast(pixels: pixelsPtr + minY * stride + minX,
+                                            stride: stride, width: cropW, height: cropH,
+                                            palette: palettePtr, converted: premultiplied) {
+            return imageForSubtitleRect(rect, videoWidth: videoWidth, videoHeight: videoHeight,
+                                        reportedCanvas: reportedCanvas, pqPalette: false)
+        }
 
         var data = Data(count: cropW * cropH * 4)
         data.withUnsafeMutableBytes { raw in

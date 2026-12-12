@@ -114,6 +114,22 @@ struct NativeSubtitleRenditionTests {
         #expect(infos[1].name == "\(infos[0].name) 2")
     }
 
+    @Test("A track title can match a suffix assigned to another track", .timeLimit(.minutes(3)))
+    func numberedTitlesStayUnique() {
+        for titles in [["Signs", "Signs", "Signs 2"], ["Signs 2", "Signs", "Signs"]] {
+            let infos = AetherEngine.nativeSubtitleRenditionInfos(for: titles.map { titled(nil, $0) })
+            #expect(Set(infos.map(\.name)).count == titles.count)
+        }
+    }
+
+    @Test("The CEA-608 option shares its group with titled tracks", .timeLimit(.minutes(3)))
+    func closedCaptionNameIsReserved() {
+        let infos = AetherEngine.nativeSubtitleRenditionInfos(
+            for: [titled(nil, "Closed Captions"), titled(nil, "Closed Captions 2")],
+            reserving: "Closed Captions")
+        #expect(Set(infos.map(\.name) + ["Closed Captions"]).count == 3)
+    }
+
     // MARK: - Phase D: bitmap OCR renditions
 
     @Test("bitmap tracks become needsOCR entries; text tracks and live sessions are excluded")

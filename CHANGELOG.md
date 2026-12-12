@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Silo fork
 
+- **PGS lettering stays visible on white backgrounds.** On PQ video, the decoder keeps the
+  original colors when conversion would make the opaque lettering and white background identical.
+- **Native subtitle tracks keep distinct names.** A title such as "Signs 2" can no longer
+  take the same name as a second "Signs" track or the closed caption option.
+- **Long text subtitles survive software seeks.** Seeking used to cut a sidecar cue longer
+  than an hour at the position the viewer left. The cue keeps its authored end.
+
 - **Silo now tracks AetherEngine 7.82.0 through `9f61a88a`.** This includes FFmpegBuild 4.1.1,
   faster indexed seeks, recovery through short network drops and fixes for audio switches and resume.
   The five optional components stay off. Loads that request `preserveASSMarkup` still get embedded

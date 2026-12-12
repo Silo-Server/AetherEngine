@@ -1064,6 +1064,10 @@ extension AetherEngine {
         subtitleDepartureClosedSeekGeneration = currentSeekGeneration
         guard landing.isFinite else { return }
         for channel in [SubtitleChannel.primary, .secondary] {
+            // Complete text sidecars have authored ends and no packet store to rebuild them.
+            guard subtitleDrainTargets[channel] != nil else { continue }
+            if let decoder = subtitleDrainDecoders[channel],
+               !EmbeddedSubtitleDecoder.isBitmapCodec(decoder.codecID) { continue }
             var cues = retainedSubtitleCues(for: channel)
             if Self.closeOpenEndedCues(&cues, seekFrom: departure, to: landing) {
                 publishRetainedSubtitleCues(cues, for: channel)
@@ -3438,18 +3442,28 @@ extension AetherEngine {
     /// AE#1050: a track with its own title is named after it, so an SDH and a CC track in one
     /// language read "English (SDH)" and "English (CC)" instead of "English" and "English 2".
     nonisolated static func nativeSubtitleRenditionInfos(
-        for entries: [NativeSubtitleTrackEntry]
+        for entries: [NativeSubtitleTrackEntry], reserving closedCaptionName: String? = nil
     ) -> [NativeSubtitleRenditionInfo] {
-        var counts: [String: Int] = [:]
+        // A title can itself be a generated name ("Signs 2"). Reserve every
+        // emitted name and remember where to resume numbering repeats.
+        var nextSuffix: [String: Int] = [:]
+        if let closedCaptionName { nextSuffix[closedCaptionName] = 2 }
         return entries.enumerated().map { i, entry in
             let base = nativeSubtitleRenditionBaseName(language: entry.language, title: entry.title,
                                                        isHearingImpaired: entry.isHearingImpaired)
                 ?? "Subtitle \(i + 1)"
-            let n = (counts[base] ?? 0) + 1
-            counts[base] = n
+            var name = base
+            if var suffix = nextSuffix[base] {
+                repeat {
+                    name = "\(base) \(suffix)"
+                    suffix += 1
+                } while nextSuffix[name] != nil
+                nextSuffix[base] = suffix
+            }
+            nextSuffix[name] = 2
             return NativeSubtitleRenditionInfo(
                 language: entry.language,
-                name: n == 1 ? base : "\(base) \(n)",
+                name: name,
                 isForced: entry.isForced,
                 isHearingImpaired: entry.isHearingImpaired
             )

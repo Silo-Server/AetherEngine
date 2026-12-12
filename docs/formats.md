@@ -1547,6 +1547,7 @@ DVB teletext subtitles (live broadcast) decode through libzvbi (`libzvbi_teletex
 PGS / HDMV PGS / DVB / DVD produce `.image(SubtitleImage)`. The indexed pixel plane is walked through its palette, premultiplied against alpha, and wrapped as a `CGImage`.
 
 - **Colour (#1006).** The image is always sRGB. On a PQ source (HDR10, Dolby Vision with a PQ base) a PGS palette is PQ-coded per the UHD Blu-ray spec, so each entry is converted first: to BT.2020, through the PQ EOTF against the BT.2408 graphics white of 203 nits, to BT.709, and clipped to SDR. The disc's ~294-nit text white lands on 255.
+  An SDR track can also accompany PQ video. If the bitmap uses both pure white and another opaque color and every opaque pixel would turn white, the decoder keeps that bitmap's original palette. It ignores unused entries.
 - **Position (#112).** Position is normalised in `[0..1]` against the composition canvas. The canvas's coded pixel size rides along as `SubtitleImage.canvasSize`. A cropped-video rip can author a canvas taller than the coded video. So hosts map the canvas width-aligned and center-anchored onto the coded video frame, which lands cues where the disc authored them, then scale onto the displayed picture rect per axis (the axes only differ on anamorphic video). `.zero` means treat canvas == video.
 - **DVB (#971) and DVD on a rescaled encode (#993)** report the video frame instead of their 720x576 / 720x480 plane, since that display covers the whole picture with non-square pixels. A DVD on video wider than 16:9 reports the 16:9 frame at the video's width, as the picture was cropped out of it.
 - **Several objects (#146).** A display set carrying multiple composition objects (a forced sign plus dialogue is a common real-disc shape) fans into one cue per object, all sharing the set's start PTS, and every object is kept and rendered.
@@ -1889,7 +1890,7 @@ The rendition's `NAME`, which AVKit shows in its subtitle menu and which `.displ
 
 An SDH track drops "SDH" from its title, because AVFoundation appends "SDH" to an option with the SDH characteristic by itself. Measured on tvOS 26, `NAME="English (SDH)"` read "English (SDH) SDH" in AVKit's menu. So an English track titled "SDH" with the hearing-impaired disposition is named "English", and AVKit shows "English SDH".
 
-Names stay unique within the group, because AVFoundation folds renditions with the same `NAME` into one option. Two tracks that end up with the same name get a number on the second ("English 2").
+Names stay unique within the group, because AVFoundation folds renditions with the same `NAME` into one option. Repeated names get a number ("English 2"). The number skips names already assigned to other tracks, including the closed caption option.
 
 A track whose container marks it hearing impaired gets `CHARACTERISTICS="public.accessibility.transcribes-spoken-dialog,public.accessibility.describes-music-and-sound"`, the value Apple's HLS authoring spec uses for SDH. AVKit can label and rank the option from it. The remote HLS master rewrite writes the same value.
 
