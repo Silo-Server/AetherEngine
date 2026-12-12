@@ -14,9 +14,6 @@ enum RemoteHLSTimelineGap {
     /// such route and answers 404 if a player ever asks.
     static let uriPrefix = "aether-timeline-gap/"
 
-    /// Used when a media playlist names no target duration, which a valid one always does.
-    private static let fallbackTargetSeconds = 10
-
     /// Tags that describe the whole playlist. The gap goes after these, so a segment-scoped tag in
     /// front of the first real segment (a key, a date) stays with that segment.
     private static let headerTags = [
@@ -30,7 +27,7 @@ enum RemoteHLSTimelineGap {
     /// `origin`. A master playlist, or an origin that is not above zero, comes back unchanged. The
     /// prefix depends only on `origin` and the target duration, so every refresh of a growing EVENT
     /// playlist gets the same one and keeps its numbering.
-    static func prefixed(_ playlist: String, origin: Double) -> String {
+    static func prefixed(_ playlist: String, origin: Double) throws -> String {
         guard origin.isFinite, origin > 0 else { return playlist }
         let lines = playlist.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
         // A media playlist names a target duration. One that lists no segment yet (a remux whose first
@@ -38,16 +35,20 @@ enum RemoteHLSTimelineGap {
         guard !lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF") }),
               lines.contains(where: { $0.hasPrefix("#EXT-X-TARGETDURATION:") })
         else { return playlist }
-        let firstSegment = lines.firstIndex(where: { $0.hasPrefix("#EXTINF") }) ?? lines.count
-
+        guard origin <= MediaDurationCeiling.seconds else {
+            throw HLSIngestError.playlistInvalid(reason: "timeline origin out of range")
+        }
+        let target = try targetSeconds(in: lines)
+        var output = lines.map(shiftedStart(origin: origin))
+        if lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") }) {
+            output = try preservingSequenceIVs(output)
+        }
+        let firstSegment = output.firstIndex(where: { $0.hasPrefix("#EXTINF") }) ?? output.count
         var insertAt = 0
-        for index in 0..<firstSegment where isHeader(lines[index]) {
+        for index in 0..<firstSegment where isHeader(output[index]) {
             insertAt = index + 1
         }
-
-        var output = lines.map(shiftedStart(origin: origin))
-        output.insert(contentsOf: gapEntries(origin: origin, targetSeconds: targetSeconds(in: lines)),
-                      at: insertAt)
+        output.insert(contentsOf: gapEntries(origin: origin, targetSeconds: target), at: insertAt)
         return withGapVersion(output).joined(separator: "\n")
     }
 
@@ -71,14 +72,61 @@ enum RemoteHLSTimelineGap {
         headerTags.contains { line == $0 || line.hasPrefix($0 + ":") }
     }
 
-    private static func targetSeconds(in lines: [String]) -> Int {
+    private static func targetSeconds(in lines: [String]) throws -> Int {
         let tag = "#EXT-X-TARGETDURATION:"
         guard let line = lines.first(where: { $0.hasPrefix(tag) }),
               let value = Double(line.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)),
-              value >= 1
-        else { return fallbackTargetSeconds }
-        // The spec writes an integer; a fractional one is floored so no gap entry is longer than it.
-        return Int(value.rounded(.down))
+              value >= 1, value <= MediaDurationCeiling.seconds else {
+            throw HLSIngestError.playlistInvalid(reason: "target duration out of range")
+        }
+        // A fractional target rounds down so no gap is longer than the target.
+        return Int(value)
+    }
+
+    /// An implicit AES-128 IV is the segment's original sequence number. The gap shifts those
+    /// numbers, so spell out the IV for each affected segment before inserting the prefix.
+    private static func preservingSequenceIVs(_ lines: [String]) throws -> [String] {
+        let tag = "#EXT-X-MEDIA-SEQUENCE:"
+        var sequence = 0
+        if let line = lines.first(where: { $0.hasPrefix(tag) }) {
+            guard let start = Int(line.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)),
+                  start >= 0, start <= Int.max - lines.count else {
+                throw HLSIngestError.playlistInvalid(reason: "media sequence out of range")
+            }
+            sequence = start
+        }
+        var output: [String] = []
+        var implicitKey: String?
+        var segmentStart = 0
+        var remaining = HLSOriginRelay.maximumHeldBodyBytes
+        for line in lines {
+            if line.hasPrefix("#EXT-X-KEY:"),
+               (HLSPlaylistParser.attribute("KEYFORMAT", in: line) ?? "identity") == "identity" {
+                implicitKey = nil
+                if HLSPlaylistParser.attribute("METHOD", in: line) == "AES-128",
+                   HLSPlaylistParser.attribute("IV", in: line) == nil {
+                    implicitKey = line
+                    continue
+                }
+            }
+            if line.hasPrefix("#EXTINF:") { segmentStart = output.count }
+            if !line.isEmpty, !line.hasPrefix("#") {
+                if let implicitKey {
+                    // A key can change between EXTINF and the URI. Resolve it at the URI and
+                    // keep the new tag next to its segment, even on a key rotation.
+                    let iv = String(format: ",IV=0x%032llx", UInt64(sequence))
+                    remaining -= implicitKey.utf8.count + iv.utf8.count + 1
+                    guard remaining >= 0 else {
+                        throw HLSIngestError.playlistInvalid(reason: "timeline key tags exceed playlist budget")
+                    }
+                    output.insert(implicitKey + iv, at: segmentStart)
+                }
+                sequence += 1
+                segmentStart = output.count + 1
+            }
+            output.append(line)
+        }
+        return output
     }
 
     /// Whole targets, then the remainder, counted in milliseconds so the entries add up to exactly
@@ -100,7 +148,8 @@ enum RemoteHLSTimelineGap {
             let key = "TIME-OFFSET="
             guard line.hasPrefix("#EXT-X-START:"), let range = line.range(of: key) else { return line }
             let valueEnd = line[range.upperBound...].firstIndex(of: ",") ?? line.endIndex
-            guard let offset = Double(line[range.upperBound..<valueEnd]), offset >= 0 else { return line }
+            guard let offset = Double(line[range.upperBound..<valueEnd]),
+                  offset >= 0, offset <= MediaDurationCeiling.seconds else { return line }
             let shifted = Int(((offset + origin) * 1000).rounded())
             return line.replacingCharacters(in: range.upperBound..<valueEnd, with: seconds(shifted))
         }

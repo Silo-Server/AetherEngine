@@ -28,6 +28,9 @@ the public-API contract.
 - **A selected fMP4 subtitle can finish before player readiness.** Its timestamp probe shares the
   player’s variant request and the rendition waits for its timestamp map.
 
+- **Resumed AES-128 HLS streams retain their original segment IVs.** The relay preserves key
+  changes when it inserts a timeline gap and rejects invalid target durations before building it.
+
 Changes carried from previous Silo builds follow.
 
 - **New `dynamicRangeState` publishes the dynamic range the mounted route puts on the display.**

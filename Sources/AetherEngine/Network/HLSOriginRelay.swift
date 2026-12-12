@@ -447,7 +447,11 @@ final class HLSOriginRelay: @unchecked Sendable {
                 authority: Self.rewriteAuthority(host: host), port: port, token: token)
             // After the rewrite, so the gap entries keep their relative, local-only URIs.
             if let timelineOrigin {
-                rewritten = RemoteHLSTimelineGap.prefixed(rewritten, origin: timelineOrigin)
+                do {
+                    rewritten = try RemoteHLSTimelineGap.prefixed(rewritten, origin: timelineOrigin)
+                } catch {
+                    return .answer(Response(status: 502, body: Data(), contentType: "text/plain", contentRange: nil))
+                }
             }
             // A rewritten body has a different length than the range that produced it, so the
             // partial framing cannot survive. Playlists are small and nothing ranges them.
