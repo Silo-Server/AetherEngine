@@ -30,6 +30,8 @@ the public-API contract.
 
 - **Resumed AES-128 HLS streams retain their original segment IVs.** The relay preserves key
   changes when it inserts a timeline gap and rejects invalid target durations before building it.
+- **HLS playlists with variables keep their original URL.** External subtitles can still use the
+  local master while AVPlayer resolves segment and map URLs with the original query parameters.
 
 Changes carried from previous Silo builds follow.
 

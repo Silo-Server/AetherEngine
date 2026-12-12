@@ -177,7 +177,9 @@ enum RemoteHLSSubtitleProxy {
         // asked from, and a body frozen here would carry one address for every player. Not when the
         // variant answer set a cookie either: this session is ephemeral and keeps it, so AVPlayer
         // would ask for the segments without what the origin wanted it to hold.
-        let servedVariant = needsRelay || program.setsCookie
+        // AVPlayer resolves EXT-X-DEFINE references against the original playlist URL. Moving the
+        // playlist would lose QUERYPARAM values and escape the braces in relative media URIs.
+        let servedVariant = needsRelay || program.setsCookie || program.body.contains("#EXT-X-DEFINE:")
             ? nil
             : RemoteHLSMasterRewrite.ServedVariant(
                 originURL: program.namedURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)

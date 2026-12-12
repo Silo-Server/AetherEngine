@@ -304,6 +304,33 @@ struct Issue1122ResumeWarmTests {
         #expect(server.requests.allSatisfy { !$0.path.hasSuffix(".mp4") })
     }
 
+    @Test("A variant with HLS variables keeps its URL and query for AVPlayer")
+    func variableVariantStaysAtTheOrigin() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        let path = "videos/42/main.m3u8?part=two"
+        let master = Self.originMaster.replacingOccurrences(of: "videos/42/main.m3u8", with: path)
+        let variant = """
+        #EXTM3U
+        #EXT-X-VERSION:11
+        #EXT-X-DEFINE:QUERYPARAM="part"
+        #EXT-X-TARGETDURATION:6
+        #EXT-X-MAP:URI="init.mp4?part={$part}"
+        #EXTINF:6.0,
+        segment.m4s?part={$part}
+        #EXT-X-ENDLIST
+        """
+        server.route("/master.m3u8", .body(master, contentType: "application/vnd.apple.mpegurl"))
+        server.route("/videos/42/main.m3u8", .body(variant, contentType: "application/vnd.apple.mpegurl"))
+
+        let prepared = try await Self.prepare(server, resumeAt: nil)
+        defer { prepared.tearDown() }
+        let result = try await Self.get(prepared.masterURL)
+        #expect(result.body.contains("#EXT-X-MEDIA:TYPE=SUBTITLES"))
+        #expect(result.body.components(separatedBy: "\n").contains("\(server.baseURL)/\(path)"))
+        #expect(!result.body.contains(RemoteHLSMasterRewrite.servedVariantURI))
+    }
+
     @Test("AVPlayer is served the variant the stand-in fetched, and the origin sees it once")
     func variantIsServedFromTheStandIn() async throws {
         let server = try Self.origin()
