@@ -177,15 +177,27 @@ enum RemoteHLSSubtitleProxy {
         // asked from, and a body frozen here would carry one address for every player. Not when the
         // variant answer set a cookie either: this session is ephemeral and keeps it, so AVPlayer
         // would ask for the segments without what the origin wanted it to hold.
-        // AVPlayer resolves EXT-X-DEFINE references against the original playlist URL. Moving the
-        // playlist would lose QUERYPARAM values and escape the braces in relative media URIs.
-        let servedVariant = needsRelay || program.setsCookie || program.body.contains("#EXT-X-DEFINE:")
-            ? nil
-            : RemoteHLSMasterRewrite.ServedVariant(
+        // A redirect can set a cookie absent from the final response. Let AVPlayer follow it.
+        // A direct media playlist is wrapped in a master, so that wrapper must also name the
+        // original URL. Relative URIs in a real master still resolve against its final URL.
+        let rewriteBase: URL
+        if case .media = parsed, !needsRelay {
+            rewriteBase = originURL
+        } else {
+            rewriteBase = finalURL
+        }
+        // Moving a playlist with EXT-X-DEFINE would lose QUERYPARAM values and escape the
+        // braces in relative media URIs.
+        let redirected = rewriteBase != finalURL || program.namedURL != program.url
+        let canServeVariant = !needsRelay && !program.setsCookie && !redirected
+            && !program.body.contains("#EXT-X-DEFINE:")
+        let servedVariant = canServeVariant
+            ? RemoteHLSMasterRewrite.ServedVariant(
                 originURL: program.namedURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)
+            : nil
         let rewritten = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
             originPlaylist: body,
-            originURL: finalURL,
+            originURL: rewriteBase,
             renditions: RemoteHLSSubtitleProvider.renditions(for: tracks),
             servedVariant: servedVariant)
         let master = rewritten.master

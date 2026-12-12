@@ -304,6 +304,23 @@ struct Issue1122ResumeWarmTests {
         #expect(server.requests.allSatisfy { !$0.path.hasSuffix(".mp4") })
     }
 
+    @Test("AVPlayer follows a media redirect that sets a cookie", arguments: [false, true])
+    func redirectedVariantStaysAtTheOrigin(direct: Bool) async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        let path = direct ? "/master.m3u8" : "/videos/42/main.m3u8"
+        server.route(path, .header("Set-Cookie", "edge=abc; Path=/",
+                                   .redirect(to: "\(server.baseURL)/edge.m3u8")))
+        server.route("/edge.m3u8", .body(Self.originVariant, contentType: "application/vnd.apple.mpegurl"))
+
+        let prepared = try await Self.prepare(server, resumeAt: 13)
+        defer { prepared.tearDown() }
+        let master = try await Self.get(prepared.masterURL)
+        #expect(master.body.components(separatedBy: "\n").contains(server.baseURL + path))
+        #expect(!master.body.contains(RemoteHLSMasterRewrite.servedVariantURI))
+        #expect(try await Self.get(Self.variantURL(prepared)).status == 404)
+    }
+
     @Test("A variant with HLS variables keeps its URL and query for AVPlayer")
     func variableVariantStaysAtTheOrigin() async throws {
         let server = try Self.origin()
