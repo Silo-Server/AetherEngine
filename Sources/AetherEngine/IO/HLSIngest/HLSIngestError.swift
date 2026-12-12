@@ -117,6 +117,8 @@ public enum HLSIngestError: Error, Equatable, CustomStringConvertible, Localized
             case "unresolvable segment URI", "EXT-X-MAP without URI": return .invalidSegmentURI
             case "media sequence out of range": return .invalidMediaSequence
             case "TARGETDURATION out of range": return .invalidTargetDuration
+            case "timeline origin out of range": return .durationLimitExceeded
+            case "timeline key tags exceed playlist budget": return .playlistSizeLimitExceeded
             case "EXTINF out of range", "segment duration must be positive": return .invalidSegmentDuration
             case "malformed BYTERANGE", "BYTERANGE out of range", "BYTERANGE offset undefined",
                  "byte range answered elsewhere", "byte range answered short",

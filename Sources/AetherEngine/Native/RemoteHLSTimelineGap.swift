@@ -77,7 +77,7 @@ enum RemoteHLSTimelineGap {
         guard let line = lines.first(where: { $0.hasPrefix(tag) }),
               let value = Double(line.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)),
               value >= 1, value <= MediaDurationCeiling.seconds else {
-            throw HLSIngestError.playlistInvalid(reason: "target duration out of range")
+            throw HLSIngestError.playlistInvalid(reason: "TARGETDURATION out of range")
         }
         // A fractional target rounds down so no gap is longer than the target.
         return Int(value)
