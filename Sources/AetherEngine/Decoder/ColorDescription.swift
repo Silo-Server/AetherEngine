@@ -81,3 +81,81 @@ struct ColorDescription: Equatable {
         return true
     }
 }
+
+// MARK: - AE#1103: a host-supplied reading of an untagged stream
+
+extension ColorDescription {
+
+    /// The description `LoadOptions.untaggedVideoColor` gives a stream, or nil when it does not apply.
+    ///
+    /// Only a stream that says nothing about primaries, transfer and matrix is touched; one field is
+    /// enough to keep the stream's own word, so the option can sit on a whole library. Under 10 bit a
+    /// PQ or HLG reading is a guess the stream contradicts by its depth, and a Dolby Vision stream is
+    /// described by its record (a recordless Profile 5 has one by now, see `DolbyVisionRecordAudit`).
+    /// The range is kept when declared and limited otherwise, which is what an HDR10 encode carries.
+    static func assumed(
+        _ assumption: UntaggedVideoColor, for declared: ColorDescription, bitDepth: Int, isDolbyVision: Bool
+    ) -> ColorDescription? {
+        let transfer: AVColorTransferCharacteristic
+        switch assumption {
+        case .standard: return nil
+        case .hdr10: transfer = AVCOL_TRC_SMPTE2084
+        case .hlg: transfer = AVCOL_TRC_ARIB_STD_B67
+        }
+        guard bitDepth >= 10, !isDolbyVision,
+              declared.primaries == AVCOL_PRI_UNSPECIFIED,
+              declared.transfer == AVCOL_TRC_UNSPECIFIED,
+              declared.matrix == AVCOL_SPC_UNSPECIFIED else { return nil }
+        return ColorDescription(
+            primaries: AVCOL_PRI_BT2020, transfer: transfer, matrix: AVCOL_SPC_BT2020_NCL,
+            range: declared.range == AVCOL_RANGE_UNSPECIFIED ? AVCOL_RANGE_MPEG : declared.range)
+    }
+
+    /// Bits per luma sample. The pixel format's when the probe resolved one, the container's figure
+    /// otherwise, 0 when neither is known (which `assumed` treats as too shallow). `VideoStreamFormat`
+    /// reports the same number, so the gate and the host never see two depths for one stream.
+    static func bitDepth(pixelFormat: Int32, bitsPerRawSample: Int32) -> Int {
+        if pixelFormat >= 0, let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: pixelFormat)),
+           desc.pointee.nb_components > 0 {
+            return Int(desc.pointee.comp.0.depth)
+        }
+        return max(0, Int(bitsPerRawSample))
+    }
+}
+
+// MARK: - Untagged standard definition
+
+extension ColorDescription {
+
+    /// Standard definition as the other players draw the line: under 1280 wide and at most 576 high.
+    /// A size nobody stated is not standard definition.
+    static func isStandardDefinition(width: Int32, height: Int32) -> Bool {
+        width > 0 && height > 0 && width < 1280 && height <= 576
+    }
+
+    /// The description an untagged standard-definition stream is read with: the BT.601 matrix, and the
+    /// primaries of the system the line count names (EBU for 576 lines, SMPTE-C for 480 and 486, BT.709
+    /// for any other size), on the BT.601 curve, which CoreVideo names BT.709. This is mpv's and
+    /// libplacebo's guess (`mp_csp_guess_colorspace`, `pl_color_primaries_guess`), and swscale and TV
+    /// sets read such a picture the same way; read as BT.709, an untagged 720x576 MPEG-2 film showed a
+    /// colour cast against its source (Cb -5.6, Cr -7.3). Only a stream that declares neither primaries
+    /// nor matrix is touched, a declared transfer and range are kept, and a declared PQ or HLG transfer
+    /// leaves the stream alone, since an HDR picture is not BT.601. nil means the stream keeps what it
+    /// says. RGB pixel formats and Dolby Vision are the demuxer's to exclude.
+    static func standardDefinitionGuess(for declared: ColorDescription, width: Int32, height: Int32) -> ColorDescription? {
+        guard declared.primaries == AVCOL_PRI_UNSPECIFIED, declared.matrix == AVCOL_SPC_UNSPECIFIED,
+              !ColorAttachments.isHDRTransfer(declared.transfer),
+              isStandardDefinition(width: width, height: height) else { return nil }
+        let primaries: AVColorPrimaries
+        switch height {
+        case 576: primaries = AVCOL_PRI_BT470BG
+        case 480, 486: primaries = AVCOL_PRI_SMPTE170M
+        default: primaries = AVCOL_PRI_BT709
+        }
+        return ColorDescription(
+            primaries: primaries,
+            transfer: declared.transfer == AVCOL_TRC_UNSPECIFIED ? AVCOL_TRC_SMPTE170M : declared.transfer,
+            matrix: height == 576 ? AVCOL_SPC_BT470BG : AVCOL_SPC_SMPTE170M,
+            range: declared.range)
+    }
+}

@@ -15,6 +15,20 @@ import Foundation
 /// whether the software path can serve this source at all, so a source it cannot serve costs a
 /// refusal here rather than a second dead session.
 extension AetherEngine {
+    /// What the session can offer right now. Every site that asks reads it here, so a term added to
+    /// `Availability` reaches the host's failure probe, the AE#627 offer and the escalation itself
+    /// (audit LOAD-R203).
+    @MainActor
+    var currentEscalationAvailability: SoftwarePathEscalation.Availability {
+        SoftwarePathEscalation.Availability(
+            alreadyEscalated: softwarePathEscalationBudget.isSpent,
+            preferredDecodePath: loadedOptions.preferredDecodePath,
+            nativeRemoteHLS: loadedOptions.nativeRemoteHLS,
+            hostAllowsEscalation: loadedOptions.escalatesToSoftwarePath,
+            finitePlaylist: !loadedOptions.isLive,
+            rebuildPossible: sessionReloadRefusal == nil)
+    }
+
     @MainActor
     func handleVODVideoConfigurationChange(session: HLSVideoEngine, epoch: UInt64,
                                            summary: String, generation: UInt64,
@@ -24,11 +38,8 @@ extension AetherEngine {
         let request = SoftwarePathEscalation.Request(
             domain: SoftwarePathEscalation.videoConfigurationErrorDomain, code: 0,
             message: summary, positionSeconds: positionForSessionRebuild)
-        let allowed = SoftwarePathEscalation.shouldEscalate(errorDomain: request.domain,
-            availability: .init(alreadyEscalated: softwarePathEscalationBudget.isSpent,
-                preferredDecodePath: loadedOptions.preferredDecodePath,
-                nativeRemoteHLS: loadedOptions.nativeRemoteHLS,
-                hostAllowsEscalation: loadedOptions.escalatesToSoftwarePath))
+        let allowed = SoftwarePathEscalation.shouldEscalate(
+            errorDomain: request.domain, availability: currentEscalationAvailability)
         guard allowed else {
             if reportRefusal, !softwarePathEscalationBudget.isSpent { publishError(Self.absorbedFailure(request)) }
             return
@@ -36,6 +47,52 @@ extension AetherEngine {
         await escalateToSoftwarePath(request, expectedGeneration: generation)
     }
 
+
+    /// The route the native session is serving now, nil without one.
+    @MainActor
+    var currentMediaPlaylistRoute: SoftwarePathEscalation.MediaPlaylistRoute? {
+        guard let session = nativeVideoSession else { return nil }
+        return SoftwarePathEscalation.MediaPlaylistRoute(
+            isH264: session.servedVideoIsH264,
+            sourceIsHDR: session.servedSourceIsHDR,
+            servingMasterPlaylist: session.servingMasterPlaylist,
+            panelKnownInSDR: SoftwarePathEscalation.panelKnownInSDR(
+                refusalLatched: Self.panelRefusedHDRMaster,
+                displayEligibleForHDR: sessionObservedDisplayCaps?.supportsHDR))
+    }
+
+    /// Move an H.264 HDR session that plays the media playlist to a panel in SDR onto the software path,
+    /// where AVPlayer would show it in wrong colours (`SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware`).
+    /// Asked once the route has settled at load and again after a master fallback. The media item is
+    /// already mounted when this runs, and the rebuild replaces it straight away, as the one escalation per
+    /// session a CoreMedia refusal takes. `route` and `mediaPlaylistMisconverts` are parameters so a test
+    /// on any platform can drive the decision. Returns whether a rebuild was scheduled.
+    @MainActor @discardableResult
+    func escalateH264HDRMediaPlaylistIfDue(
+        code: Int, expectedGeneration: UInt64,
+        route: SoftwarePathEscalation.MediaPlaylistRoute? = nil,
+        mediaPlaylistMisconverts: Bool = SoftwarePathEscalation.mediaPlaylistMisconvertsH264HDR
+    ) -> Bool {
+        guard let route = route ?? currentMediaPlaylistRoute,
+              SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+                route, mediaPlaylistMisconverts: mediaPlaylistMisconverts) else { return false }
+        let request = SoftwarePathEscalation.Request(
+            domain: SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain, code: code,
+            message: "an H.264 HDR source plays the media playlist to a panel in SDR, which AVPlayer shows "
+                + "in wrong colours on this platform",
+            positionSeconds: positionForSessionRebuild)
+        guard SoftwarePathEscalation.shouldEscalate(
+            errorDomain: request.domain, availability: currentEscalationAvailability) else {
+            EngineLog.emit(
+                "[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not "
+                + "on offer for this session, so it stays on the media playlist", category: .engine)
+            return false
+        }
+        Task { @MainActor in
+            await self.escalateToSoftwarePath(request, expectedGeneration: expectedGeneration)
+        }
+        return true
+    }
 
     /// Rebuild this session on the software path, once, because the native one refused the media.
     /// `expectedGeneration` is the session the failure was raised under (audit LIF-103).
@@ -49,15 +106,12 @@ extension AetherEngine {
                 category: .engine)
             return
         }
-        guard SoftwarePathEscalation.shouldEscalate(
-            errorDomain: request.domain,
-            availability: SoftwarePathEscalation.Availability(
-                alreadyEscalated: softwarePathEscalationBudget.isSpent,
-                preferredDecodePath: loadedOptions.preferredDecodePath,
-                nativeRemoteHLS: loadedOptions.nativeRemoteHLS,
-                hostAllowsEscalation: loadedOptions.escalatesToSoftwarePath
-            )
-        ) else { return }
+        // The callers decided whether the rung is on offer, rebuild refusal included (audit LOAD-204). A
+        // rebuild the session cannot take is refused further down, and that failure is published there.
+        var availability = currentEscalationAvailability
+        availability.rebuildPossible = true
+        guard SoftwarePathEscalation.shouldEscalate(errorDomain: request.domain, availability: availability)
+        else { return }
         // The host's probe read mount-time options and the #93 rung does not consult it at all, so
         // the decision is made again here, against what the session is actually running on.
         guard softwarePathEscalationBudget.take() else { return }
@@ -70,9 +124,15 @@ extension AetherEngine {
         // reporter's box), so the event and the rebuild disagreed by that gap.
         let resumesAt = positionForSessionRebuild
 
-        let verdict = request.domain == SoftwarePathEscalation.liveJoinErrorDomain
-            ? "the native route cannot open this live bitstream"
-            : "AVPlayer refused the media (\(request.domain)/\(request.code))"
+        let verdict: String
+        switch request.domain {
+        case SoftwarePathEscalation.liveJoinErrorDomain:
+            verdict = "the native route cannot open this live bitstream"
+        case SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain:
+            verdict = "an H.264 HDR source plays the media playlist to a panel in SDR (code=\(request.code)), which shows it in wrong colours here"
+        default:
+            verdict = "AVPlayer refused the media (\(request.domain)/\(request.code))"
+        }
         EngineLog.emit(
             "[AetherEngine] #561 \(verdict) at "
             + "\(String(format: "%.2f", resumesAt))s; rebuilding this session on the "
@@ -107,6 +167,15 @@ extension AetherEngine {
                 EngineLog.emit(
                     "[AetherEngine] #561 the software rebuild failed after its teardown (\(error)); "
                     + "its own failure is the one surfaced",
+                    category: .engine)
+                return
+            }
+            // The H.264 HDR media playlist move is not a failure: the native item still plays, only in
+            // the wrong colours, so a refused rebuild leaves it playing instead of closing the player.
+            if request.domain == SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain {
+                EngineLog.emit(
+                    "[AetherEngine] #561 the software path cannot serve this session (\(error)); "
+                    + "it stays on the media playlist",
                     category: .engine)
                 return
             }

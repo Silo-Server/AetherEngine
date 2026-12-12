@@ -36,7 +36,8 @@ final class AudioTapHLSFetcher: @unchecked Sendable {
             cfg.timeoutIntervalForRequest = 10
             cfg.timeoutIntervalForResource = 30
             self.session = URLSession(
-                configuration: cfg, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+                configuration: EngineNetwork.configure(cfg), delegate: EngineTLS.sessionDelegate,
+                delegateQueue: nil)
         }
         credentials = CredentialScope(headers: httpHeaders, anchor: credentialOrigin)
     }
@@ -48,7 +49,7 @@ final class AudioTapHLSFetcher: @unchecked Sendable {
     private static let maximumSegmentBytes = BoundedFetch.segmentLimit(forDuration: 0)
 
     private func get(_ url: URL, limit: Int) async throws -> (Data, URLResponse) {
-        var request = URLRequest(url: url)
+        var request = URLRequest(engineURL: url)
         for (field, value) in credentials.headers(for: url) {
             request.setValue(value, forHTTPHeaderField: field)
         }

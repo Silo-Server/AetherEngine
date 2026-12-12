@@ -29,6 +29,8 @@ struct PausedFrameGate {
 struct HeldEndOfMedia {
     private var generation: UInt64?
 
+    var isPending: Bool { generation != nil }
+
     mutating func hold(generation: UInt64) {
         self.generation = generation
     }

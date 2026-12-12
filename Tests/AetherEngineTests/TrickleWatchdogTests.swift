@@ -27,10 +27,15 @@ struct TrickleWatchdogTests {
     /// How one response body is written.
     enum Pace: Sendable {
         case fast
-        /// `bytes` per write, then `everyUs` microseconds of sleep.
+        /// `bytes` per write, one write every `everyUs` microseconds. Paced by the clock, so a
+        /// write that a loaded runner delays is followed at once by the ones it held up, and the
+        /// rate stays what the case names (CI, 2026-11-28).
         case drip(bytes: Int, everyUs: useconds_t)
         /// `bytes` at loopback speed, then nothing more on an open socket (no FIN, no error).
         case silentAfter(bytes: Int)
+        /// `bytes` at loopback speed, then nothing until an override replaces this pace. Nothing
+        /// waits in the socket buffers, so what follows the hold arrives at the override's pace.
+        case holdAfter(bytes: Int)
     }
 
     /// Loopback 206 origin with a per-request pace. Keep-alive, Range-aware, no other features.
@@ -144,28 +149,50 @@ struct TrickleWatchdogTests {
             let requested = pace(start, attempt)
             let body = [UInt8](repeating: 0x55, count: 256 * 1024)
             var sent: Int64 = 0
+            // The drip's schedule: when its first write went out, and how many have since.
+            var dripStartNs: UInt64 = 0
+            var dripPeriodUs: useconds_t = 0
+            var dripWrites: UInt64 = 0
             while sent < length {
                 if stopped { return false }
                 let current = paceOverride ?? requested
                 let piece: Int
-                var sleepUs: useconds_t = 0
+                var dripping = false
                 switch current {
                 case .fast:
                     piece = 256 * 1024
                 case .drip(let bytes, let everyUs):
                     piece = min(bytes, body.count)
-                    sleepUs = everyUs
+                    dripping = true
+                    if dripPeriodUs != everyUs || dripWrites == 0 {
+                        dripPeriodUs = everyUs
+                        dripWrites = 0
+                        dripStartNs = DispatchTime.now().uptimeNanoseconds
+                    }
                 case .silentAfter(let bytes):
                     if sent >= Int64(bytes) {
                         while !stopped { usleep(50_000) }
                         return false
                     }
                     piece = min(body.count, bytes - Int(sent))
+                case .holdAfter(let bytes):
+                    if sent >= Int64(bytes) {
+                        usleep(20_000)
+                        continue
+                    }
+                    piece = min(body.count, bytes - Int(sent))
                 }
                 let n = Int(min(Int64(piece), length - sent))
                 guard writeAll(fd, Array(body[0..<n])) else { return false }
                 sent += Int64(n)
-                if sleepUs > 0 { usleep(sleepUs) }
+                if dripping {
+                    dripWrites += 1
+                    let due = dripStartNs + dripWrites * UInt64(dripPeriodUs) * 1000
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if due > now { usleep(useconds_t((due - now) / 1000)) }
+                } else {
+                    dripWrites = 0
+                }
             }
             return true
         }
@@ -202,10 +229,13 @@ struct TrickleWatchdogTests {
 
     private static func makeReader(_ origin: PacedOrigin, held: Bool = false,
                                    trickleFloorBytes: Int64? = nil,
-                                   stallTimeout: TimeInterval = stallTimeout) -> AVIOReader {
-        AVIOReader(url: URL(string: "http://127.0.0.1:\(origin.port)/movie.bin")!,
+                                   stallTimeout: TimeInterval = stallTimeout,
+                                   label: String = "source",
+                                   windowHighWater: Int? = nil) -> AVIOReader {
+        AVIOReader(url: URL(string: "http://127.0.0.1:\(origin.port)/movie.bin")!, label: label,
                    boundedInitialFetch: held ? nil : firstRange,
                    connStallTimeout: stallTimeout, trickleFloorBytes: trickleFloorBytes,
+                   windowHighWater: windowHighWater,
                    heldConnection: held, backoffScale: 0.02)
     }
 
@@ -273,7 +303,14 @@ struct TrickleWatchdogTests {
 
         try await waitFor { reader.trickleEndCountForTesting > 0 || progress.done }
         try #require(reader.trickleEndCountForTesting > 0, "the read finished without a trickle end")
-        let detectedAfter = Date().timeIntervalSince(dripStartedAt)
+        // Timed by the origin, which stamps the replacement on its own thread as it arrives. Reading
+        // the clock here measured this task's wait for a turn instead: on the one-thread pool it saw
+        // the end 31 s late against a 25.7 s bound (ci-extended, 2026-11-25).
+        let isReplacement: (Int64) -> Bool = { $0 > dripOffset && $0 < dripOffset + 1024 * 1024 }
+        try await waitFor { origin.requests.contains { isReplacement($0.start) } || progress.done }
+        let replacedAt = try #require(origin.requests.first { isReplacement($0.start) }?.at,
+                                      "no replacement request after the trickle end")
+        let detectedAfter = replacedAt.timeIntervalSince(dripStartedAt)
         // Nominally two thresholds (one starved period, then the next tick). The bound is what the
         // drip would need to finish the read on its own, halved: a multiple of the threshold was
         // a wall-clock budget, and a runner that froze every test for a second spent it (10.97 s
@@ -295,14 +332,17 @@ struct TrickleWatchdogTests {
           .timeLimit(.minutes(3)))
     func healthyStreamIsLeftAlone() async throws {
         let dripOffset = Self.dripOffset
-        // 64 KB every 20 ms, about 3 MB/s: well above the floor, and slow enough that one 4 MB read
-        // waits several stall periods, which is the state the verdict is evaluated in.
+        // A 2 s period instead of the suite's 0.5 s: a loaded runner froze the origin past 0.5 s, the
+        // delivery-gap watchdog rightly replaced the connection, and this test read that as a false
+        // trickle verdict (CI, 2026-11-16). The floor scales with the period (about 100 KB/s here).
+        // 64 KB every 50 ms, about 1.3 MB/s: well above that floor, and slow enough that each 4 MB
+        // read waits past a full period, which is the state the verdict is evaluated in.
         let originMaybe = PacedOrigin(totalSize: Self.totalSize, pace: { start, _ in
-            start == dripOffset ? .drip(bytes: 64 * 1024, everyUs: 20_000) : .fast
+            start == dripOffset ? .drip(bytes: 64 * 1024, everyUs: 50_000) : .fast
         })
         let origin = try #require(originMaybe)
         defer { origin.stop() }
-        let reader = Self.makeReader(origin)
+        let reader = Self.makeReader(origin, stallTimeout: 2)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
         try await waitFor { !reader.hasLiveConnectionForTesting }
@@ -335,11 +375,16 @@ struct TrickleWatchdogTests {
         #expect(drawn == 64 * 1024)
         try await waitFor { origin.requests.contains { $0.start == dripOffset } }
 
-        let ended = try await waitFor(upTo: .seconds(8 * Self.stallTimeout)) {
-            reader.trickleEndCountForTesting > 0 || !reader.hasLiveConnectionForTesting
+        // The trickle verdict is under test. A drip a starved runner delivers more than the 0.5 s
+        // threshold late ends the connection through the gap watchdog instead, so that path gets a
+        // tolerance rather than a zero (same reasoning as the live case below).
+        let judged = try await waitFor(upTo: .seconds(8 * Self.stallTimeout)) {
+            reader.trickleEndCountForTesting > 0
         }
-        #expect(!ended, "a drip nobody was waiting on was ended")
+        #expect(!judged, "a drip nobody was waiting on was ended as a trickle")
         #expect(reader.trickleEndCountForTesting == 0)
+        #expect(reader.deliveryGapEndCountForTesting <= 2,
+                "the drip was ended \(reader.deliveryGapEndCountForTesting) times by the gap watchdog")
     }
 
     /// A raw live source arrives at its own bitrate, so a read waits on forward data almost all the
@@ -359,14 +404,25 @@ struct TrickleWatchdogTests {
         defer { reader.markClosed(); reader.close() }
         try reader.open()
 
-        // One AVIO-sized read takes about 13 s at this rate, so it stays blocked on forward data for
-        // the whole observation, which is the state the verdict is evaluated in.
+        // 256 KB takes about 13 s at this rate, and the loop reads again as soon as a read returns
+        // (live reads return short since AE#1076), so a read waits on forward data for the whole
+        // observation, which is the state the verdict is evaluated in.
         _ = Self.startReading(reader, bytes: 256 * 1024)
-        let ended = try await waitFor(upTo: .seconds(8 * Self.stallTimeout)) {
-            reader.trickleEndCountForTesting > 0 || origin.requests.count > 1
+        // The trickle verdict is under test. A drip that lands more than the 0.5 s stall threshold
+        // late (a starved runner) ends the connection through the gap watchdog, which is that
+        // watchdog doing its job, so one replacement proves nothing (CI, 2026-11-24: requests
+        // [0, 4096] after 0.8 s, no trickle verdict). A gap path that ended a healthy drip as a
+        // rule would do it about eight times in this window, which the bound below still catches.
+        let judged = try await waitFor(upTo: .seconds(8 * Self.stallTimeout)) {
+            reader.trickleEndCountForTesting > 0
         }
-        #expect(!ended, "a low-bitrate live connection was replaced: \(origin.requests.map(\.start))")
+        #expect(!judged, """
+            a low-bitrate live connection was ended as a trickle: requests \
+            \(origin.requests.map(\.start)), gap ends \(reader.deliveryGapEndCountForTesting)
+            """)
         #expect(reader.trickleEndCountForTesting == 0)
+        #expect(reader.deliveryGapEndCountForTesting <= 2,
+                "the live drip was ended \(reader.deliveryGapEndCountForTesting) times by the gap watchdog")
     }
 
     @Test("a held connection parked on a full window with zero delivery is not judged",
@@ -439,43 +495,50 @@ struct TrickleWatchdogTests {
     @Test("an origin that trickles on every connection is replaced like a silent one",
           .timeLimit(.minutes(3)))
     func perpetualTrickleMatchesTheGapPath() async throws {
+        // The pacing is read on the reader's clock (how long each ended generation ran), not from
+        // the origin's request stamps: the origin stamps a request only once a freshly spawned
+        // thread has read its headers, and on a loaded runner that put two replacements 0.38 s
+        // apart against a 0.5 s threshold (2026-11-23), then 1.24 s against 2 s (PR #1238).
+        let stallTimeout: TimeInterval = 2
         let dripOffset = Self.dripOffset
         let totalSize = Self.totalSize
         let region: (Int64) -> Bool = { $0 >= dripOffset && $0 < dripOffset + 8 * 1024 * 1024 }
 
-        func observe(_ pace: Pace) async throws -> (starts: [Date], ended: Bool, trickleEnds: Int) {
+        func observe(_ pace: Pace) async throws
+            -> (starts: [Date], lifetimes: [Double], ended: Bool, trickleEnds: Int) {
             let originMaybe = PacedOrigin(totalSize: totalSize, pace: { start, _ in
                 start >= dripOffset && start < dripOffset + 8 * 1024 * 1024 ? pace : .fast
             })
             let origin = try #require(originMaybe)
             defer { origin.stop() }
-            let reader = Self.makeReader(origin)
+            let reader = Self.makeReader(origin, stallTimeout: stallTimeout)
             defer { reader.markClosed(); reader.close() }
             try reader.open()
             try await waitFor { !reader.hasLiveConnectionForTesting }
             let progress = Self.startReading(reader, bytes: Int(Self.firstRange) + 4 * 1024 * 1024)
             try await waitFor { origin.requests.contains { region($0.start) } }
             // Ten thresholds: room for several replacements, and for any backoff or give-up to show.
-            _ = try await waitFor(upTo: .seconds(10 * Self.stallTimeout)) { progress.done }
+            _ = try await waitFor(upTo: .seconds(10 * stallTimeout)) { progress.done }
             return (origin.requests.filter { region($0.start) }.map(\.at),
+                    reader.watchdogEndLifetimesForTesting,
                     progress.done, reader.trickleEndCountForTesting)
         }
 
         let trickle = try await observe(.drip(bytes: 4 * 1024, everyUs: 200_000))
         let silent = try await observe(.silentAfter(bytes: 4 * 1024))
 
-        func minGap(_ starts: [Date]) -> TimeInterval {
-            zip(starts.dropFirst(), starts).map { $0.timeIntervalSince($1) }.min() ?? .infinity
-        }
         #expect(trickle.trickleEnds >= 2, "the perpetual trickle was not replaced repeatedly")
         // No expectation on which detector ends the silent origin: 4 KB in a threshold is under the
         // floor too, so the trickle verdict and the gap verdict race for it. Either one ends it the
         // same way, which is the point of the comparison.
         #expect(trickle.starts.count >= 2 && silent.starts.count >= 2)
-        // Not faster than the reference: each replacement waits out a full threshold.
-        #expect(minGap(trickle.starts) >= 0.8 * Self.stallTimeout,
-                "trickle replacements \(minGap(trickle.starts))s apart, under the threshold")
-        #expect(minGap(silent.starts) >= 0.8 * Self.stallTimeout)
+        // Not faster than the reference: each ended generation ran a full threshold first.
+        let shortest = { (l: [Double]) in l.min() ?? .infinity }
+        #expect(!trickle.lifetimes.isEmpty && !silent.lifetimes.isEmpty)
+        #expect(shortest(trickle.lifetimes) >= stallTimeout,
+                "a trickling generation was ended after \(shortest(trickle.lifetimes))s")
+        #expect(shortest(silent.lifetimes) >= stallTimeout,
+                "a silent generation was ended after \(shortest(silent.lifetimes))s")
         #expect(trickle.starts.count <= silent.starts.count + 2,
                 "trickle: \(trickle.starts.count) requests, silent: \(silent.starts.count)")
         // Same give-up as the silent origin.
@@ -485,38 +548,66 @@ struct TrickleWatchdogTests {
 
     /// The reviewers' scenario: a held connection parks on a full window for several thresholds
     /// with zero delivery, the consumer then drains it and blocks, and the origin delivers 3.5 MiB
-    /// per 20 s scaled to this threshold, 1.75x the floor. A mark from before the wait would fold
-    /// the park into the span and end a healthy stream.
+    /// per 20 s, 1.75x the floor. A mark from before the wait would fold the park into the span and
+    /// end a healthy stream.
+    ///
+    /// The origin holds once the window is full, so nothing waits in the socket buffers. With a
+    /// `.fast` origin they held several MiB, the read after the park was served from them, and the
+    /// drip was never judged at all (4 MiB at 50 KB/s finished in 6 s with no trickle end, so the
+    /// case could not fail). And the threshold is 2 s, not 0.5 s: at 0.5 s a period holds five
+    /// drips, one late origin write pulls it under the floor, and CI ended this healthy drip seven
+    /// times (2026-11-28). Reproduced locally with a 100 or 200 ms delay on one write in four: 8 of
+    /// 10 runs red at 0.5 s with up to 9 ends, 1 of 10 at 2 s.
+    ///
+    /// Measured on this harness: a drip at a sixth of the floor is ended 19 times, so the drip is
+    /// judged. It does not isolate the pre-wait guard in `trickleVerdictLocked`, though: with that
+    /// guard removed the case still passed 3 of 3.
     @Test("a park on a full window followed by a healthy drip does not trip",
           .timeLimit(.minutes(3)))
     func parkThenHealthyDripDoesNotTrip() async throws {
-        // Loopback caveat: whatever the kernel buffered for the socket during the park arrives as a
-        // burst once the pump resumes, and that burst alone lifts a stale span over the floor. So on
-        // this harness the case passes even without the pre-wait guard. It pins the behaviour; the
-        // guard in `trickleVerdictLocked` (no mark older than the starved clock) is what decides it
-        // when the origin itself is the slow side and no buffered burst follows the park.
-        let originMaybe = PacedOrigin(totalSize: Self.totalSize, pace: { _, _ in .fast })
+        let stallTimeout: TimeInterval = 2
+        let window = 4 * 1024 * 1024
+        let originMaybe = PacedOrigin(totalSize: Self.totalSize, pace: { _, _ in .holdAfter(bytes: window) })
         let origin = try #require(originMaybe)
         defer { origin.stop() }
-        let reader = Self.makeReader(origin, held: true)
+        let label = "trickle-park-\(UUID().uuidString.prefix(8))"
+        let capture = EngineLogCapture()
+        defer { capture.end() }
+        let reader = Self.makeReader(origin, held: true, stallTimeout: stallTimeout, label: label,
+                                     windowHighWater: window)
         defer { reader.markClosed(); reader.close() }
         reader.playIntentProvider = { true }
         try reader.open()
-        try await waitFor { reader.windowDiagnostics.aheadBytes >= 15 * 1024 * 1024 }
+        // Full means strictly less than `heldPullSlack` (64 KiB) of headroom. Bounded, because a
+        // consumed byte or a window that stops short would leave the rest of the origin's bytes in
+        // a socket buffer, which is the burst this case must not be served from. A few KiB can
+        // stay in flight anyway (1664 B once in 25 runs), a fraction of one period's floor.
+        let filled = try await waitFor(upTo: .seconds(10)) {
+            reader.windowDiagnostics.aheadBytes > window - 64 * 1024
+        }
+        try #require(filled, "the window never filled: \(reader.windowDiagnostics)")
         // The park: four thresholds of zero delivery on a full window.
-        let parkEnded = try await waitFor(upTo: .seconds(4 * Self.stallTimeout)) {
+        let parkEnded = try await waitFor(upTo: .seconds(4 * stallTimeout)) {
             reader.trickleEndCountForTesting > 0 || !reader.hasLiveConnectionForTesting
         }
         #expect(!parkEnded)
 
-        // 3.5 MiB / 20 s at 0.5 s is 91750 B per threshold: 18350 B every 100 ms.
-        origin.setPaceOverride(.drip(bytes: 18_350, everyUs: 100_000))
+        // 3.5 MiB / 20 s is 183500 B/s: 18350 B every 100 ms. 2 MiB of it is about 11 s, five
+        // periods. The drip starts once the consumer has drained the window, so no drip waits in
+        // a socket buffer for the pump to resume.
         let ahead = reader.windowDiagnostics.aheadBytes
-        let target = ahead + 512 * 1024
+        let target = ahead + 2 * 1024 * 1024
         let progress = Self.startReading(reader, bytes: target)
-        try await waitFor { progress.done }
+        let drained = try await waitFor(upTo: .seconds(10)) { reader.windowDiagnostics.aheadBytes < 64 * 1024 }
+        try #require(drained, "the consumer never drained the window: \(reader.windowDiagnostics)")
+        origin.setPaceOverride(.drip(bytes: 18_350, everyUs: 100_000))
+        try await waitFor(upTo: .seconds(60)) { progress.done }
         #expect(progress.got == target)
-        #expect(reader.trickleEndCountForTesting == 0, "a healthy drip after a park was ended as a trickle")
+        #expect(reader.trickleEndCountForTesting == 0,
+                """
+                a healthy drip after a park was ended as a trickle
+                \(capture.matching("\(label) ").suffix(40).joined(separator: "\n"))
+                """)
         #expect(origin.requests.filter { $0.start == 0 }.count == 1,
                 "the healthy held connection was replaced: \(origin.requests.map(\.start))")
     }

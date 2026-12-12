@@ -8,9 +8,9 @@ import PackageDescription
 let package = Package(
     name: "AetherEngineAllTraits",
     platforms: [
-        .iOS(.v18),
-        .tvOS(.v18),
-        .macOS(.v15),
+        .iOS("17.4"),
+        .tvOS("17.4"),
+        .macOS("14.4"),
         .visionOS(.v1),
     ],
     products: [
@@ -20,7 +20,8 @@ let package = Package(
         .package(
             name: "AetherEngine",
             path: "../..",
-            traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision", "DolbyVisionStillReshaping"]
+            traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision", "DolbyVisionStillReshaping",
+                     "DolbyVisionFelCurves"]
         ),
     ],
     targets: [

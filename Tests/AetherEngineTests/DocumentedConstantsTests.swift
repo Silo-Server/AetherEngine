@@ -18,11 +18,96 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
+    func testEWALanczosLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(EWATaps.maxPeriod, 4)
+        XCTAssertEqual(EWATaps.snapBorder, 8)
+        XCTAssertEqual(EWATaps.cutoff, 1e-3)
+        XCTAssertEqual(EWATaps.sigmoidCenter, 0.75)
+        XCTAssertEqual(EWATaps.sigmoidSlope, 6.5)
+        XCTAssertEqual(EWATaps.tableCount, 1024)
+        XCTAssertEqual(EWATaps.snapAspect, 0.003)
+        // docs/api.md and architecture-software.md: "at most 1024 wide and 576 tall" is SD (AE#1229).
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxWidth, 1024)
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxHeight, 576)
+        assertDocumented("A ratio that repeats every 4 outputs or fewer", docs)
+        assertDocumented("at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%", docs)
+        assertDocumented("cut where it falls below 1e-3", docs)
+        assertDocumented("center 0.75 and slope 6.5 as libplacebo", docs)
+        assertDocumented("a table of 1024 entries over the squared distance", docs)
+        #if !targetEnvironment(simulator)
+        XCTAssertLessThanOrEqual(EWAShaderSource.generalMemory(chroma: true), 12_288)
+        assertDocumented("runs the any-ratio kernel, which takes at most 12 KB", docs)
+        #endif
+    }
+
     func testDemuxNSErrorCaseCodesMatchDocumentation() throws {
         XCTAssertEqual((DemuxerError.openFailed(code: -1) as NSError).code, 0)
         XCTAssertEqual((DemuxerError.streamInfoFailed(code: -1) as NSError).code, 1)
         XCTAssertEqual((DemuxerError.readFailed(code: -1) as NSError).code, 2)
         assertDocumented("0 (open), 1 (stream information), and 2 (read)", try documentation())
+    }
+
+    func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AVIOReader.fragmentHeaderConnections, 8)
+        XCTAssertEqual(FragmentHeaderShare.retentionSeconds, 60)
+        assertDocumented("side by side, up to eight at a time within the origin's request budget", docs)
+        assertDocumented("to the other readers of the same source for 60 s", docs)
+    }
+
+    func testDetourBlockBudgetMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AVIOReader.detourFetchBudgetSeconds, 4)
+        XCTAssertEqual(AVIOReader.hostDetourBlockBudgetFloorSeconds, 0.05)
+        assertDocumented("It waits at most 4 s. Then the reader gives up on it", docs)
+        assertDocumented("Values below 0.05 s are read as 0.05 s.", docs)
+    }
+
+    func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
+        XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 720, height: 577))
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 576)?.primaries,
+                       AVCOL_PRI_BT470BG)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
+                       AVCOL_PRI_SMPTE170M)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 540)?.primaries,
+                       AVCOL_PRI_BT709)
+        let docs = try documentation()
+        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix", docs)
+        assertDocumented("EBU primaries at 576 lines, SMPTE-C at 480 and 486 lines, and BT.709 primaries at any other size", docs)
+    }
+
+    /// docs/formats.md states when a jump in stream-copied audio counts as a hole, and how far ahead of a
+    /// damaged stretch the skip is taken.
+    func testDamagedStretchThresholdsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(HLSSegmentProducer.audioHoleThresholdSeconds, 0.25)
+        XCTAssertEqual(AetherEngine.DamagedStretch.leadSeconds, 0.25)
+        assertDocumented("jumps by more than a quarter of a second", docs)
+        assertDocumented("comes within a quarter second before it", docs)
+        XCTAssertEqual(AetherEngine.DamagedStretch.rearmSeconds, 1)
+        assertDocumented("arms again once the playhead is back more than a second before it", docs)
+        XCTAssertEqual(HLSSegmentProducer.videoSettleSeconds, 1)
+        assertDocumented("overlaps at least half of it", docs)
+    }
+
+    func testResidentRunParkDepthMatchesDocumentation() throws {
+        XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
+        assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",
+                         try documentation())
+    }
+
+    func testLiftedHeaderEventCeilingMatchesDocumentation() throws {
+        XCTAssertEqual(ASSHeaderEvents.maxPayloadBytesPerTrack, 4 * 1024 * 1024)
+        assertDocumented("At most 4 MB of event text per track is lifted", try documentation())
+    }
+
+    func testLazyFragmentProbeCheckMatchesDocumentation() throws {
+        XCTAssertEqual(FragmentedMP4RandomAccess.checkedEntries, 4)
+        assertDocumented("the probe reads up to four of the `moof`s the entries name", try documentation())
     }
 
     func testLiveReplayQuarantineBoundsMatchDocumentation() throws {
@@ -45,6 +130,11 @@ final class DocumentedConstantsTests: XCTestCase {
     func testAuthorizedResourceDeadlineMatchesDocumentation() throws {
         XCTAssertEqual(HTTPRequestAuthorization.resourceTransferTimeout, 20)
         assertDocumented("**20 second** deadline", try documentation())
+    }
+
+    func testEndedSwitchFlagGraceMatchesDocumentation() throws {
+        XCTAssertEqual(DisplayCriteriaController.endedSwitchFlagGraceMs, 1000)
+        assertDocumented("until one second after the recorded end", try documentation())
     }
 
     func testSoftwarePositioningBudgetMatchesDocumentation() throws {
@@ -194,6 +284,19 @@ final class DocumentedConstantsTests: XCTestCase {
         return text
     }
 
+    /// docs/formats.md quotes the DASH subsegment cache's sizes and the fetch log (AE#1212).
+    func testDASHSubsegmentCacheMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.maxBlock, 4 * 1024 * 1024)
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.byteBudget, 2 * DASHVirtualMP4Reader.SubsegmentCache.maxBlock)
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.tracedFetches, 12)
+        XCTAssertEqual(HTTPDiscIOReader.fetchRangeContinuations, 8)
+        assertDocumented("(a subsegment over 4 MiB is cut into 4 MiB slices)", docs)
+        assertDocumented("at most two 4 MiB blocks plus the one in flight, so 12 MiB per file", docs)
+        assertDocumented("The first 12 fetches of each reader are logged", docs)
+        assertDocumented("up to 8 times per fetch", docs)
+    }
+
     /// docs/formats.md quotes the lead a software-path live join keeps behind the newest media.
     func testSoftwareLiveJoinLeadMatchesDocumentation() throws {
         XCTAssertEqual(SoftwareLiveJoinPolicy.leadSeconds, 4)
@@ -213,6 +316,42 @@ final class DocumentedConstantsTests: XCTestCase {
                          try documentation())
     }
 
+    /// docs/formats.md quotes the two bounds of the dual-reader merge (a demuxed audio rendition
+    /// across an SSAI seam).
+    func testDualSourceSeamBoundsMatchDocumentation() throws {
+        XCTAssertEqual(DualSourceSeamEpochs.forwardJumpMicros, 60_000_000)
+        XCTAssertEqual(DualSourceSeamEpochs.maxLagMicros, 10_000_000)
+        let docs = try documentation()
+        assertDocumented("two clocks more than 60 s apart", docs)
+        assertDocumented("stops holding the other back after 10 s of its media", docs)
+    }
+
+    /// docs/architecture-software.md quotes how many key frames the HDR10 static metadata scan reads (AE#957).
+    func testHDR10KeyFrameScanMatchesDocumentation() throws {
+        XCTAssertEqual(HDR10StaticMetadataSEI.keyFramesToScan, 3)
+        assertDocumented("then from the first 3 key frames", try documentation())
+    }
+
+    /// docs/cli.md quotes the bench gate's floor (AE#957).
+    func testBenchRegressionFloorMatchesDocumentation() throws {
+        XCTAssertEqual(PerFrameBenchmarkReport.regressionFloorMicroseconds, 50)
+        assertDocumented("by more than the tolerance and by more than 50 us", try documentation())
+    }
+
+    /// docs/architecture-software.md and docs/cli.md quote the tone curve's knee, the probe's default target
+    /// and the bench's curve (AE#957).
+    func testToneMapNumbersMatchDocumentation() throws {
+        let docs = try documentation()
+        let curve = try XCTUnwrap(BT2390ToneCurve(sourcePeakNits: 1000, targetPeakNits: 600))
+        let knee = BT2390ToneCurve.nits(pq: curve.kneeStart * curve.sourcePeakPQ)
+        XCTAssertEqual(knee.rounded(), 464)
+        assertDocumented("A 1000 nit source to a 600 nit target starts rolling off at 464 nit", docs)
+        XCTAssertEqual(HDR10ProbeSettings.defaultTargetPeakNits, 600)
+        assertDocumented("`AETHER_HDR10_PROBE_TARGET` nit (600 by default)", docs)
+        XCTAssertEqual(PerFrameBenchmark.toneMapCurve, curve)
+        assertDocumented("a 1000 nit master to a 600 nit target", docs)
+    }
+
     // MARK: - Documentation corpus
 
     private static var repoRoot: URL {
@@ -220,6 +359,47 @@ final class DocumentedConstantsTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
+    }
+
+    // MARK: - Inverse telecine (#853)
+
+    /// docs/formats.md states the film decision, the block the repeat is judged on, the sample's budgets
+    /// and the SD bound.
+    func testInverseTelecineSampleMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(TelecineCadenceAnalyzer.decidedWindow, 60)
+        XCTAssertEqual(TelecineCadenceAnalyzer.filmProgressiveShare, 0.90)
+        assertDocumented("over the last 60 decided frames, at least 90% read progressive after matching", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.filmCadenceShare, 0.15)
+        XCTAssertEqual(TelecineCadenceAnalyzer.minimumCadenceHits, 4)
+        assertDocumented("keeps one phase in at least 15% of the cycle pairs (four at least)", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.videoMovingCycles, 20)
+        XCTAssertEqual(TelecineCadenceAnalyzer.videoCadenceHits, 1)
+        assertDocumented("decides video early after 20 cycles in which every frame moved, with at most one such repeat", docs)
+        XCTAssertEqual(TelecineCadenceSampler.blockSide, 16)
+        assertDocumented("judged by the worst 16x16 block", docs)
+        XCTAssertEqual(TelecineCadenceProbe.startFrameCeiling, 300)
+        XCTAssertEqual(TelecineCadenceProbe.packetBudget, 3000)
+        XCTAssertEqual(TelecineCadenceProbe.wallClockBudget, 2.0)
+        assertDocumented("The sample stops at 300 frames, 3000 packets or 2 s", docs)
+        func gate(height: Int32) -> TelecineCadenceProbe.Gate {
+            TelecineCadenceProbe.gate(mode: .auto, isLive: false, isSeekable: true, codecID: AV_CODEC_ID_MPEG2VIDEO,
+                                      fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, codedHeight: height)
+        }
+        XCTAssertEqual(gate(height: 576), .sample)
+        XCTAssertNotEqual(gate(height: 577), .sample)
+        assertDocumented("of 576 lines or fewer", docs)
+    }
+
+    func testRebufferProgressNumbersMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)
+        XCTAssertEqual(RebufferProgress.publishStepSeconds, 0.1)
+        XCTAssertEqual(NativeAVPlayerHost.maximumLiveRebufferTargetMargin, 1.0)
+        assertDocumented("| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead", docs)
+        assertDocumented("`fraction` changes in steps of at least 0.1 s of buffer", docs)
+        assertDocumented("a target closer than 1 s to it is lowered to 1 s under it", docs)
+        assertDocumented("Readings are throttled to 0.1 s of change.", docs)
     }
 
     private func documentation() throws -> String {
@@ -286,7 +466,7 @@ final class DocumentedConstantsTests: XCTestCase {
 
     // MARK: - Retention budget
 
-    /// The README's Seek row and the `forwardBufferSegments` entry both rest on the 2 GiB cap.
+    /// The Seek section of docs/features.md and the `forwardBufferSegments` entry both rest on the 2 GiB cap.
     func testRetentionBudgetCapIsTwoGiB() throws {
         let docs = try documentation()
         XCTAssertEqual(HLSVideoEngine.sessionRetentionBudgetBytes(volumeAvailableBytes: nil),
@@ -314,9 +494,106 @@ final class DocumentedConstantsTests: XCTestCase {
     /// docs/api.md states the defaults a host overrides with `probesize` / `maxAnalyzeDuration`.
     func testProbeBudgetDefaultsAreWhatTheDocsSay() throws {
         let docs = try documentation()
-        XCTAssertEqual(DemuxerOpenProfile.playback.probesize, 50 * 1024 * 1024, "documented as 50 MB")
+        XCTAssertEqual(DemuxerOpenProfile.playback.probesize, 50 * 1024 * 1024, "documented as 50 MiB")
         XCTAssertEqual(DemuxerOpenProfile.playback.maxAnalyzeDuration, 60 * 1_000_000, "documented as 60 s")
-        assertDocumented("defaults 50 MB / 60 s", docs)
+        assertDocumented("defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.probesize, 50 * 1024 * 1024, "documented as 50 MiB")
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.maxAnalyzeDuration, 15 * 1_000_000, "documented as 15 s")
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.fpsProbeSize, 6, "documented as 6-frame")
+        assertDocumented("Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.probesize, 8 * 1024 * 1024, "documented as 8 MiB")
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.maxAnalyzeDuration, 5 * 1_000_000, "documented as 5 s")
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.fpsProbeSize, 6, "documented as 6-frame")
+        assertDocumented("Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s", docs)
+        assertDocumented("with the same 6-frame cap", docs)
+        assertDocumented("(50 MiB / 15 s on live, 50 MiB / 60 s on VOD)", docs)
+    }
+
+    /// docs/architecture-native.md and docs/api.md state Stage 1's 200 ms brief play-gate grace and
+    /// that only `.engine` credits elapsed load time against it.
+    func testBriefStartGraceMatchesDocumentation() throws {
+        XCTAssertEqual(DisplayCriteriaController.StartGrace.brief.budgetMs, 200, "documented as 200 ms")
+        let archNative = try sourceFile("docs/architecture-native.md")
+        let apiDoc = try sourceFile("docs/api.md")
+        assertDocumented("Stage 1's brief (200 ms) start grace", archNative)
+        assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
+    }
+
+    /// docs/architecture-native.md states the VOD stall hold's cap, and docs/formats.md the live
+    /// ingest's retry budgets, including the longer one for a network lost mid-stream.
+    func testStallHoldAndIngestRetryBudgetsMatchDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallHoldCapSeconds, 30, "documented as 30 s")
+        XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60, "documented as 60 s")
+        XCTAssertEqual(HLSLiveIngestReader.unreachableRetryBudget, 12, "documented as 12 s")
+        XCTAssertEqual(HLSLiveIngestReader.midStreamNetworkLossRetryBudget, 28, "documented as 28 s")
+        assertDocumented("One window of 30 s from the stall (`stallHoldCapSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+        let formats = try sourceFile("docs/formats.md")
+        assertDocumented("| A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |", formats)
+        assertDocumented("before the first segment was delivered | 12 s (`unreachableRetryBudget`) |", formats)
+        assertDocumented("after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |", formats)
+    }
+
+    /// docs/architecture-native.md states where the cue prewarm seeks, when an index read at open skips
+    /// it, and how long a progressive reader sleeps when nothing woke it.
+    func testCuePrewarmAndProgressiveWaitMatchDocumentation() throws {
+        XCTAssertEqual(HLSVideoEngine.cuePrewarmTargetSeconds, 0.001, "documented as 1 ms")
+        XCTAssertEqual(ProgressiveSegmentReader.fallbackWaitSeconds, 0.25, "documented as 250 ms")
+        let tb = AVRational(num: 1, den: 1000)
+        let segmentMs = Int64(HLSVideoEngine.targetSegmentDuration * 1000)
+        let index = stride(from: Int64(0), through: 100 * segmentMs, by: Int(segmentMs)).map { $0 }
+        let last = Double(index.last!) / 1000
+        XCTAssertTrue(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration),
+            "documented as within two segments of the end")
+        XCTAssertFalse(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration + 1))
+        let archNative = try sourceFile("docs/architecture-native.md")
+        assertDocumented("(`cuePrewarmTargetSeconds`, 1 ms)", archNative)
+        assertDocumented("within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`)", archNative)
+        assertDocumented("with a 250 ms fallback (`ProgressiveSegmentReader.fallbackWaitSeconds`)", archNative)
+    }
+
+    /// docs/architecture-native.md states the stall watchdog's 6 s grace window (#65, AE#422).
+    func testStallReengageGraceMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallReengageGraceSeconds, 6.0, "documented as 6 s")
+        assertDocumented("After 6 s with no media fetch (`stallReengageGraceSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+    }
+
+    /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
+    /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
+    func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {
+        XCTAssertEqual(AVIOReader.mpegtsPacketStride, 188)
+        XCTAssertEqual(AVIOReader.m2tsPacketStride, 192)
+        XCTAssertEqual(AVIOReader.mpegtsSyncByte, 0x47)
+        XCTAssertEqual(AVIOReader.mpegtsMinimumSyncMarkers, 3)
+        XCTAssertEqual(HLSLiveIngestReader.maxConcurrentSegmentFetches, 4)
+        XCTAssertEqual(HLSLiveIngestReader.sharedSessionConnectionsPerHost, 64)
+        XCTAssertEqual(HLSLiveIngestReader.budgetSlotWaitSeconds, 10)
+        XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60)
+
+        let docs = try documentation()
+        assertDocumented("one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen", docs)
+        assertDocumented("up to 4 segments in flight", docs)
+        assertDocumented("10 s per-attempt admission wait", docs)
+        assertDocumented("within the 60 s contention budget", docs)
+        assertDocumented("An explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) after about 70 s", docs)
+        assertDocumented("A learned cap goes over its limit once, after the first 10 s wait", docs)
+        assertDocumented("three aligned 188-byte TS or 192-byte M2TS packets", docs)
+    }
+
+    /// docs/formats.md states when the MPEG-TS header wait for a PMT that never arrives is released.
+    func testMissingPMTReleaseWindowMatchesDocumentation() throws {
+        XCTAssertEqual(TransportStreamHeaderWait.releaseAfterNanoseconds, 2_500_000_000, "documented as 2.5 s")
+        XCTAssertEqual(TransportStreamHeaderWait.maxCountedGapNanoseconds, 500_000_000, "documented as 0.5 s")
+        let docs = try documentation()
+        assertDocumented("once the stream analysis has received data for 2.5 s", docs)
+        assertDocumented("A stall counts as at most 0.5 s of that window", docs)
     }
 
     // MARK: - Startup ladder
@@ -378,6 +655,10 @@ final class DocumentedConstantsTests: XCTestCase {
                        "documented as capping 7.1 sources to 5.1")
         XCTAssertEqual(AudioBridge.maxEncodedChannels(for: AV_CODEC_ID_FLAC), 8,
                        "documented as FLAC up to 7.1")
+        XCTAssertEqual(WidePCMLayout.beds.map(\.channelCount), [12, 16], "documented as 7.1.4 / 9.1.6 PCM")
+        XCTAssertEqual(WidePCMLayout.maxChannels, 16)
+        XCTAssertEqual(AudioBridge.maxEncodedChannels(for: AudioBridge.pcmOutputCodecID), WidePCMLayout.maxChannels)
+        assertDocumented("7.1.4 / 9.1.6 PCM", docs)
         XCTAssertEqual(AudioBridge.encoderBitRate(for: AV_CODEC_ID_EAC3, channels: 2), 256_000,
                        "the stereo rate the #165 cascade still reaches on a build without FLAC")
         XCTAssertEqual(AudioBridge.encoderBitRate(for: AV_CODEC_ID_EAC3, channels: 6), 768_000,
@@ -391,7 +672,7 @@ final class DocumentedConstantsTests: XCTestCase {
 
     // MARK: - The Atmos rendition's CHANNELS value
 
-    /// docs/formats.md and docs/architecture.md both print the CHANNELS value a stream-copied
+    /// docs/formats.md and docs/source-map.md both print the CHANNELS value a stream-copied
     /// E-AC-3 JOC rendition is advertised with, and the object count in it is the part a reader
     /// checks against Dolby's delivery kit. If the engine ever sources it from the `dec3` box's
     /// `complexity_index_type_a` instead of stating it, both sentences stop being true at once.
@@ -474,7 +755,19 @@ final class DocumentedConstantsTests: XCTestCase {
     /// A release already rewrites three statements of the same number, so the constant is pinned to
     /// all three. A forgotten bump is a red test here rather than a log line that lies.
     func testReportedVersionMatchesEveryPublishedStatementOfIt() throws {
-        assertDocumented(#"from: "\#(AetherEngine.version)""#, try documentation())
+        let docs = try documentation()
+        assertDocumented(#"from: "\#(AetherEngine.version)""#, docs)
+
+        // Every install snippet, not just one: the README and docs/installation.md both carry them,
+        // and a sweep that bumps one file and misses the other must not stay green.
+        let installSnippet = try NSRegularExpression(
+            pattern: #"(?:superuser404notfound/AetherEngine(?:\.git)?"\s*,\s*from:\s*|upToNextMinor\(\s*from:\s*)"([^"]+)""#)
+        let snippets = installSnippet.matches(in: docs, range: NSRange(docs.startIndex..., in: docs))
+            .compactMap { Range($0.range(at: 1), in: docs).map { String(docs[$0]) } }
+        XCTAssertFalse(snippets.isEmpty, "no install snippet found in README.md or docs/")
+        for stated in snippets where stated != AetherEngine.version {
+            XCTFail("an install snippet says \(stated), the engine reports \(AetherEngine.version)")
+        }
 
         let examples = try sourceFile("Examples/README.md")
         XCTAssertTrue(examples.contains("starting from `\(AetherEngine.version)`"), """
@@ -494,7 +787,7 @@ final class DocumentedConstantsTests: XCTestCase {
             """)
     }
 
-    /// The README's Swift and Xcode rows are the toolchain CI builds and tests with, not a taste
+    /// The Swift and Xcode rows in README and docs/installation.md are the toolchain CI builds and tests with, not a taste
     /// (audit OPS-103): every macOS job runs on the `xcode-27` image and none selects another Xcode.
     /// Moving CI to another image without the rows, or the rows without CI, fails here.
     func testToolchainRowsAreTheOnesCITestsWith() throws {
@@ -534,6 +827,15 @@ final class DocumentedConstantsTests: XCTestCase {
     }
     #endif
 
+    // MARK: - Curve fold keyframe check (docs/dolby-vision-fel.md §7)
+
+    #if DolbyVisionFelCurves
+    func testFelCurveRefitDriftMatchesDocumentation() throws {
+        XCTAssertEqual(FelCurveLookahead.refitDrift, 8)
+        assertDocumented("Above 8 VDR codes (two 10-bit codes) the scene continues from the new curve", try felDocument())
+    }
+    #endif
+
     // MARK: - AVPlayer-output route (docs/dolby-vision-fel.md §5.2.4)
 
     #if DualLayerDolbyVision
@@ -551,6 +853,27 @@ final class DocumentedConstantsTests: XCTestCase {
     #endif
 
     // MARK: - Split-layer join repair (docs/dolby-vision-fel.md)
+
+    func testFramePipelineDepthAndSettleMatchDocumentation() throws {
+        XCTAssertEqual(PipelinedFrameStage.defaultDepth, 2)
+        XCTAssertEqual(PipelinedFrameStage.settleTimeout, 0.5)
+        let docs = try documentation()
+        assertDocumented("It keeps up to two frames on the GPU at once", docs)
+        assertDocumented("`settle()` gives up after 0.5 s", docs)
+    }
+
+    func testAV1ConversionSlotsAndTimingLineMatchDocumentation() throws {
+        XCTAssertEqual(GPUFrameConverter.slotCount, PipelinedFrameStage.defaultDepth)
+        XCTAssertEqual(GPUFrameConverter.statsInterval, 240)
+        let docs = try documentation()
+        assertDocumented("up to two frames convert while dav1d decodes the next", docs)
+        assertDocumented("Every 240 frames the converter logs `[GPUFrameConverter] last 240 frames", docs)
+    }
+
+    func testHeldPictureFrameWaitMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.defaultHeldPictureFrameWaitSeconds, 0.5)
+        assertDocumented("waits up to 0.5 s for that frame", try documentation())
+    }
 
     func testLayerJoinRepairRunMatchesDocumentation() throws {
         XCTAssertEqual(DolbyVisionLayerJoin<Int>.agreeingRunForRepair, 16)

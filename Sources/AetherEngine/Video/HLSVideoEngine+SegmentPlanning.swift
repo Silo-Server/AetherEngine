@@ -6,7 +6,7 @@ extension HLSVideoEngine {
 
     // MARK: - Segment plan model
 
-    struct Segment {
+    struct Segment: Equatable {
         let startPts: Int64
         let endPts: Int64
         let startSeconds: Double
@@ -19,11 +19,10 @@ extension HLSVideoEngine {
 
     /// Whether the cue prewarm may run at all (AE#550).
     ///
-    /// The prewarm exists to make libavformat load a container index by seeking into the middle of the
-    /// file, and it is priced as "one or two byte-range reads, and a seek that fails fast where it
+    /// The prewarm exists to make libavformat load a container index by seeking, and it is priced as "one or two byte-range reads, and a seek that fails fast where it
     /// cannot". On a source the demuxer cannot reposition, the second half of that price is wrong:
     /// libavformat implements a forward seek on a non-seekable pb by READING and discarding, so the
-    /// prewarm walks to the middle of the source, and on an origin that answers exactly one unranged
+    /// prewarm walks to the index at the end of the source, and on an origin that answers exactly one unranged
     /// GET there is no second pass for the producer to read.
     ///
     /// Measured on a range-less HTTPS origin (a 30.9 MB MKV, `--sequential-origin`): the prewarm
@@ -35,16 +34,48 @@ extension HLSVideoEngine {
     /// ("the scan would consume the non-replayable prefix"); this closes the larger hole above it.
     /// A segmented reader is excluded for the AE#268 reason instead: it has no index to load and every
     /// reposition refetches a segment.
-    static func cuePrewarmMayRun(hasSegmentedReader: Bool, isSourceSeekable: Bool) -> Bool {
-        !hasSegmentedReader && isSourceSeekable
+    ///
+    /// AE#1075: a DASH presentation is excluded because the seek cannot load anything. Its virtual MP4
+    /// is fragmented, the moov's sample tables are empty (no `stss`), and libavformat adds index entries
+    /// only for the fragments it parses, so the seek indexes the one fragment at the midpoint. Measured
+    /// on a 10 min SegmentBase source behind an origin with 80 ms latency and 4 MB/s, 5 runs per arm:
+    /// the seek fetched about 5.7 MB in 13 extra requests, readyToPlay moved from 4.25 s to 6.2 s, and
+    /// the plan was the same uniform-stride fallback either way (2 IRAPs with the seek, 1 without). The
+    /// plan for such a source comes from its sidx instead, see `coalescedRandomAccessStarts`.
+    static func cuePrewarmMayRun(hasSegmentedReader: Bool, isSourceSeekable: Bool,
+                                 isDASHSource: Bool = false) -> Bool {
+        !hasSegmentedReader && !isDASHSource && isSourceSeekable
+    }
+
+    /// Containers whose demuxer reads its keyframe index on the first seek rather than at open:
+    /// Matroska and WebM (Cues stored after the clusters, `matroska_parse_cues`) and ASF (the simple
+    /// index object, `asf_build_simple_index`). Every other container either has its whole index after
+    /// the open (MP4 / MOV `stss`, AVI `idx1`, NUT) or none a seek could load (MPEG-TS, M2TS, MPEG-PS,
+    /// a disc title). There the seek bought nothing for the plan: on a remote MPEG-TS it was a byte-space
+    /// binary search that could run to the 10 s cap, and the index it left was too sparse to trust anyway.
+    static func cuePrewarmCanLoadIndex(containerFormatName: String?, isDiscSource: Bool) -> Bool {
+        guard !isDiscSource, let name = containerFormatName else { return false }
+        return AetherEngine.isMatroska(containerFormat: name)
+            || name.lowercased().split(separator: ",").contains { $0.hasPrefix("asf") }
+    }
+
+    /// True when the index the open read already covers the title, so the cue prewarm has nothing to
+    /// add (Matroska with its Cues before the clusters). Stricter at the tail than the plan's own check:
+    /// a short file whose stream-info scan happened to read most of it would pass the 60 s tail rule
+    /// with an index that stops short, and the prewarm is what would have filled it in.
+    static func keyframeIndexIsCompleteAtOpen(keyframes: [Int64], videoTimeBase: AVRational,
+                                              sourceDurationSeconds: Double) -> Bool {
+        keyframeIndexIsTrustworthy(
+            keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: sourceDurationSeconds,
+            maxTrailingGapSeconds: 2 * HLSVideoEngine.targetSegmentDuration)
     }
 
     /// True when the indexed keyframe list is dense enough AND wide enough to trust for a keyframe-aligned plan (#64, #91).
     ///
     /// MPEG-TS / M2TS have no upfront keyframe table the way MKV Cues / MP4 stss do: the libavformat
-    /// index holds only what `avformat_find_stream_info` plus the mid-file cue-prewarm seek happened to
-    /// scan, so for a TS source it comes back sparse and clustered (e.g. one entry near the start, a
-    /// handful near the seek point). `buildKeyframeSegmentPlan` would then emit a single multi-thousand-
+    /// index holds only what `avformat_find_stream_info` and any seek happened to scan, so for a TS
+    /// source it comes back sparse and clustered (e.g. one entry near the start, a handful near a seek
+    /// point). `buildKeyframeSegmentPlan` would then emit a single multi-thousand-
     /// second first segment, and the `frag_custom` muxer buffers that whole span in libavformat's
     /// interleaver before its first flush, which on a 110 min Blu-ray climbed to ~13 GB of RAM and
     /// swapped until the device disk filled.
@@ -293,6 +324,31 @@ extension HLSVideoEngine {
     static func segmentedPlanBoundaryBackoff(shortestSegmentSeconds: Double) -> Double {
         guard shortestSegmentSeconds > 0 else { return 0 }
         return min(0.5, shortestSegmentSeconds / 2)
+    }
+
+    /// A DASH source's declared random-access points thinned so no plan segment is shorter than
+    /// `minimumSeconds` (AE#1075). Every kept point is still a declared SAP, so no boundary moves off a
+    /// keyframe.
+    ///
+    /// The minimum is the larger of the target segment length and the audio's read-order lead plus the
+    /// boundary backoff. The hls muxer's absolute rule (first point at or after `(N+1) * target`) allows
+    /// a segment of any length after a long one, and in the virtual file a segment shorter than the
+    /// audio's lead loses its keyframe: the audio crosses the next boundary first, the muxer moves on,
+    /// and the keyframe lands in the following segment. Measured on an irregular-GOP fixture with 4 s
+    /// audio subsegments: segverify found 27 of 30 segments independent with the absolute rule (the
+    /// three failures were the 2.25 s and 3.75 s segments), 30 of 30 with this one.
+    static func coalescedRandomAccessStarts(_ starts: [Double], minimumSeconds: Double) -> [Double] {
+        guard starts.first == 0 else { return [] }
+        var kept: [Double] = [0]
+        for start in starts.dropFirst() where start - kept[kept.count - 1] >= minimumSeconds {
+            kept.append(start)
+        }
+        return kept
+    }
+
+    /// The shortest plan segment a DASH source may get: see `coalescedRandomAccessStarts`.
+    static func dashMinimumSegmentSeconds(interleaveLeadSeconds: Double) -> Double {
+        Swift.max(targetSegmentDuration, interleaveLeadSeconds + segmentedPlanBoundaryBackoff(shortestSegmentSeconds: .infinity))
     }
 
     /// Plan built from a segmented source's own boundaries (AE#268: the HLS VOD ingest's EXTINF sums).
@@ -943,7 +999,7 @@ extension HLSVideoEngine {
     /// `moof`), so an `sdtp` (per-sample dependency flags) covering zero samples is meaningless. Apple TV's
     /// HEVC hardware track builder validates the box against the empty sample table and drops the video track
     /// (item fails -11829 / -12848); macOS and the Simulator ignore the stray box, and FFmpeg's own
-    /// fragmented init omits it. movenc (n8.1.2, the pinned FFmpegBuild) cannot emit this box under
+    /// fragmented init omits it. movenc (n9.1, the pinned FFmpegBuild, as n8.1.2 before it) cannot emit this box under
     /// `empty_moov` (it zeroes `track->entry` before writing the `stbl`), but a consumer that links an older
     /// FFmpeg the wrong way (AE#187: a `-force_load`ed 7.1.5 shadowing the vendored 2.2.0) still does, so the
     /// guard runs on the emitted init bytes and neutralizes the box regardless of who wrote it. Returns nil

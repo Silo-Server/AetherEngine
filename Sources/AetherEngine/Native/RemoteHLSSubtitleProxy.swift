@@ -20,9 +20,12 @@ import Foundation
 /// one variant for the program duration and the VOD verdict), a rewrite, a socket. Anything that does
 /// not line up, and the sidecars stay overlay-only exactly as before. A load is never failed over a
 /// subtitle feature. A refusal with a relay wanted still stands the relay up on its own, because the
-/// media has nowhere else to go. The one read that is not a playlist, the head of a media segment for
-/// the renditions' `X-TIMESTAMP-MAP` (`RemoteHLSTimestampAnchor`), runs after the build, off the load
-/// path.
+/// media has nowhere else to go. `RemoteHLSTimestampAnchor` reads the segment head for the
+/// rendition's `X-TIMESTAMP-MAP` off the load path.
+///
+/// AE#1122: the variant it fetched is served to AVPlayer from here too, so AVPlayer does not fetch it a
+/// second time (0.8 to 1.8 s per fetch on a Jellyfin transcode). And on a resume, the first answer for
+/// that variant waits until the origin has been asked for the resume segment (`RemoteHLSResumeWarm`).
 enum RemoteHLSSubtitleProxy {
 
     /// A standing stand-in: the caller plays `masterURL` and owns the teardown.
@@ -61,7 +64,11 @@ enum RemoteHLSSubtitleProxy {
                         httpHeaders: [String: String],
                         needsRelay: Bool,
                         httpRequestAuthorization: HTTPRequestAuthorization? = nil,
-                        startPosition: Double? = nil) async -> Prepared? {
+                        timelineOrigin: Double? = nil,
+                        resumeAt startPosition: Double? = nil,
+                        budgetSeconds: TimeInterval = budgetSeconds,
+                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
+                        proxied: Bool = false) async -> Prepared? {
         let needsRelay = needsRelay || httpRequestAuthorization != nil
         guard !Task.isCancelled else { return nil }
         guard !tracks.isEmpty || needsRelay else { return nil }
@@ -70,7 +77,9 @@ enum RemoteHLSSubtitleProxy {
                 let prepared = try await build(
                     originURL: originURL, tracks: tracks, httpHeaders: httpHeaders,
                     needsRelay: needsRelay, httpRequestAuthorization: httpRequestAuthorization,
-                    startPosition: startPosition)
+                    timelineOrigin: timelineOrigin,
+                    startPosition: startPosition, budgetSeconds: budgetSeconds,
+                    resumeWarmWaitSeconds: resumeWarmWaitSeconds)
                 EngineLog.emit(
                     "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
                     + "rewritten master at \(prepared.masterURL.absoluteString), media "
@@ -86,14 +95,17 @@ enum RemoteHLSSubtitleProxy {
         }
         guard needsRelay, !Task.isCancelled else { return nil }
         return relayOnly(originURL: originURL, httpHeaders: httpHeaders,
-                         httpRequestAuthorization: httpRequestAuthorization)
+                         httpRequestAuthorization: httpRequestAuthorization,
+                         timelineOrigin: timelineOrigin, proxied: proxied)
     }
 
     /// The AE#495 half with nothing to inject: no provider, no playlist reads, and the player is
     /// pointed at the relay's own address for the origin.
+    /// `proxied` is the caller's one read of the list, so the log says what the load does.
     private static func relayOnly(originURL: URL, httpHeaders: [String: String],
-                                  httpRequestAuthorization: HTTPRequestAuthorization?) -> Prepared? {
-        let relay = HLSOriginRelay(authorization: httpRequestAuthorization)
+                                  httpRequestAuthorization: HTTPRequestAuthorization?,
+                                  timelineOrigin: Double?, proxied: Bool) -> Prepared? {
+        let relay = HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin)
         relay.grantCredentials(to: originURL, httpHeaders: httpHeaders)
         let server = HLSLocalServer(relay: relay)
         do {
@@ -110,8 +122,11 @@ enum RemoteHLSSubtitleProxy {
             return nil
         }
         EngineLog.emit(
-            "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
-            + "handshake runs where the evaluator is asked", category: .engine)
+            proxied
+                ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
+                    + "the requests carry the host's proxy configurations"
+                : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
+                    + "handshake runs where the evaluator is asked", category: .engine)
         return Prepared(server: server, provider: nil, masterURL: entry)
     }
 
@@ -133,8 +148,11 @@ enum RemoteHLSSubtitleProxy {
                               httpHeaders: [String: String],
                               needsRelay: Bool,
                               httpRequestAuthorization: HTTPRequestAuthorization?,
-                              startPosition: Double?) async throws -> Prepared {
-        let session = makeSession()
+                              timelineOrigin: Double?,
+                              startPosition: Double?,
+                              budgetSeconds: TimeInterval,
+                              resumeWarmWaitSeconds: TimeInterval) async throws -> Prepared {
+        let session = makeSession(budgetSeconds: budgetSeconds)
         defer { session.finishTasksAndInvalidate() }
         let preflightRelay = httpRequestAuthorization.map {
             HLSOriginRelay(authorization: $0, authorizationTimeout: budgetSeconds,
@@ -146,24 +164,53 @@ enum RemoteHLSSubtitleProxy {
         // host's credentials go only where the host sent them.
         let credentials = CredentialScope(headers: httpHeaders, anchor: originURL)
 
-        let (body, finalURL) = try await fetchPlaylist(originURL, session: session, headers: httpHeaders, relay: preflightRelay)
+        let fetched = try await fetchPlaylist(originURL, session: session, headers: httpHeaders, relay: preflightRelay)
+        let (body, finalURL) = (fetched.body, fetched.url)
         let parsed = try parse(body, at: finalURL)
-        let variant = try await mediaPlaylist(of: parsed, body: body, at: finalURL,
-                                              session: session, credentials: credentials,
-                                              relay: preflightRelay)
-        let duration = try sumSegmentDurations(variant.media.segments)
+        let program = try await resolveProgram(of: parsed, fetched: fetched,
+                                               session: session, credentials: credentials, relay: preflightRelay)
+        let duration = try sumSegmentDurations(program.playlist.segments)
 
         try Task.checkCancellation()
+        // AE#1122: AVPlayer gets the variant this build already holds instead of fetching it again.
+        // Not behind a relay: the relay writes its playlists per request, for the address the player
+        // asked from, and a body frozen here would carry one address for every player. Not when the
+        // variant answer set a cookie either: this session is ephemeral and keeps it, so AVPlayer
+        // would ask for the segments without what the origin wanted it to hold.
+        let servedVariant = needsRelay || program.setsCookie
+            ? nil
+            : RemoteHLSMasterRewrite.ServedVariant(
+                originURL: program.namedURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)
         let rewritten = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
             originPlaylist: body,
             originURL: finalURL,
-            renditions: RemoteHLSSubtitleProvider.renditions(for: tracks))
+            renditions: RemoteHLSSubtitleProvider.renditions(for: tracks),
+            servedVariant: servedVariant)
         let master = rewritten.master
 
+        // The whole-program rendition is one entry with item-time cues; under a timeline origin the
+        // video playlist starts at item zero, so the rendition spans the origin too.
         let provider = RemoteHLSSubtitleProvider(tracks: tracks, masterBody: master,
-                                                 programDuration: duration,
+                                                 programDuration: duration + (timelineOrigin ?? 0),
                                                  defaultHeaders: httpHeaders, mediaURL: originURL)
-        let relay: HLSOriginRelay? = needsRelay ? HLSOriginRelay(authorization: httpRequestAuthorization) : nil
+        if servedVariant != nil, !rewritten.servesVariant {
+            EngineLog.emit(
+                "[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so "
+                + "AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
+        }
+        if rewritten.servesVariant {
+            provider.setVariantPlaylistBody(
+                RemoteHLSMasterRewrite.absolutizedMediaPlaylist(program.body, against: program.url))
+            if let target = RemoteHLSResumeWarm.target(
+                startPosition: startPosition, playlist: program.playlist, playlistURL: program.url,
+                variantCount: program.variantCount) {
+                provider.setResumeWarm(RemoteHLSResumeWarm.Gate(
+                    target: target, headers: credentials.headers(for: target.url),
+                    startPosition: startPosition ?? 0, waitSeconds: resumeWarmWaitSeconds))
+            }
+        }
+        let relay = needsRelay
+            ? HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin) : nil
         // Audit NET-109: the grant belongs to the URL the host handed over. A redirect target is
         // only allowed, or a cross-host redirect would move the token to the edge and leave the
         // host's own origin without it.
@@ -190,17 +237,21 @@ enum RemoteHLSSubtitleProxy {
                     master, relativeTo: finalURL, port: server.port, token: server.pathToken,
                     absoluteOnly: true))
         }
-        // Decode up front: the rendition is fetched the moment the host selects it, and a whole-program
-        // .vtt is fetched once and never again.
-        provider.startFill()
-        // Anchor the renditions to the origin's media timestamps. Started now and not awaited: the
-        // segment it reads is the one the origin is producing for the player's first request, and the
-        // `.vtt` handler holds its answer for the probe the way it holds it for the decode.
-        if let target = RemoteHLSTimestampAnchor.target(mediaPlaylistBody: variant.body, media: variant.media,
-                                                        at: variant.url, startPosition: startPosition) {
-            provider.startTimestampAnchorProbe {
-                await RemoteHLSTimestampAnchor.probe(target, credentials: credentials,
-                                                     authorization: httpRequestAuthorization)
+        // A whole-program .vtt is fetched once and never again, so it is decoded before AVPlayer sees it.
+        // AE#984 R2: only the rendition the host picks fills right away; the rest wait until the item is
+        // ready, because each one is an extraction the server runs next to the transcode's start.
+        provider.startFill(holdingUnpicked: true)
+        // The origin names segments from zero. The injected gap moves their start times to
+        // the item timeline, where the rendition's cue times live.
+        if let target = RemoteHLSTimestampAnchor.target(
+            mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
+            startPosition: startPosition, timelineOrigin: timelineOrigin) {
+            // AE#1122: let the player's own request start an fMP4 job before probing its timestamps.
+            let waitForPlayer = !needsRelay && program.playlist.hasMap
+            provider.startTimestampAnchorProbe(whenReady: waitForPlayer) { [weak provider] in
+                await RemoteHLSTimestampAnchor.probe(
+                    target, credentials: credentials, authorization: httpRequestAuthorization,
+                    userAgent: waitForPlayer ? provider?.variantUserAgent : nil)
             }
         }
         return Prepared(server: server, provider: provider, masterURL: masterURL,
@@ -209,13 +260,14 @@ enum RemoteHLSSubtitleProxy {
 
     // MARK: - Playlist reads
 
-    private static func makeSession() -> URLSession {
+    private static func makeSession(budgetSeconds: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = budgetSeconds / 2
         config.timeoutIntervalForResource = budgetSeconds
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+            delegateQueue: nil)
     }
 
     /// Matches the sibling HLS fetchers (`HLSCarriageProbe`, `HLSVODIngestReader`). This proxy fetches
@@ -224,16 +276,26 @@ enum RemoteHLSSubtitleProxy {
     /// (audit NAT-5).
     private static let maximumPlaylistBytes = 2 * 1024 * 1024
 
-    /// Returns the body and the URL it finally came from; every relative URI in the playlist resolves
-    /// against the latter, so a redirecting origin (Plex's transcode handoff) still rewrites correctly.
+    struct FetchedPlaylist {
+        let body: String
+        /// Where the body finally came from. Every relative URI in the playlist resolves against it,
+        /// so a redirecting origin (Plex's transcode handoff) still rewrites correctly.
+        let url: URL
+        /// The final response carried `Set-Cookie`.
+        let setsCookie: Bool
+    }
+
     private static func fetchPlaylist(_ url: URL,
                                       session: URLSession,
                                       headers: [String: String],
-                                      relay: HLSOriginRelay?) async throws -> (String, URL) {
+                                      relay: HLSOriginRelay?) async throws -> FetchedPlaylist {
         if let relay {
-            return try await relay.fetchPlaylist(url, headers: headers, maximumBytes: maximumPlaylistBytes)
+            let (body, finalURL) = try await relay.fetchPlaylist(
+                url, headers: headers, maximumBytes: maximumPlaylistBytes)
+            // An authorized variant always goes through the relay, never the saved variant.
+            return FetchedPlaylist(body: body, url: finalURL, setsCookie: false)
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(engineURL: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         let data: Data
         let response: URLResponse
@@ -249,7 +311,8 @@ enum RemoteHLSSubtitleProxy {
         guard let body = String(data: data, encoding: .utf8) else {
             throw Refusal.fetchFailed("body is not UTF-8")
         }
-        return (body, response.url ?? url)
+        let setsCookie = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") != nil
+        return FetchedPlaylist(body: body, url: response.url ?? url, setsCookie: setsCookie)
     }
 
     private static func parse(_ body: String, at url: URL) throws -> HLSPlaylist {
@@ -260,31 +323,48 @@ enum RemoteHLSSubtitleProxy {
         }
     }
 
-    /// The media playlist the program duration (the sum of its EXTINFs) and the timestamp anchor are
-    /// read from. A master is resolved through its first variant; the durations are identical across
-    /// variants, and one small GET buys the length, the VOD verdict and the segment list.
-    private static func mediaPlaylist(of playlist: HLSPlaylist,
-                                      body: String,
-                                      at url: URL,
-                                      session: URLSession,
-                                      credentials: CredentialScope,
-                                      relay: HLSOriginRelay?) async throws -> (media: HLSMediaPlaylist, body: String, url: URL) {
+    /// The media playlist that carries the program, as it was fetched.
+    struct Program {
+        let playlist: HLSMediaPlaylist
+        let body: String
+        /// Where the body finally came from; its relative URIs resolve against this.
+        let url: URL
+        /// The variant URL as the master names it, resolved but before any redirect. The origin URL
+        /// itself when the origin is a media playlist.
+        let namedURL: URL
+        /// Variants the master declares; 1 for a media playlist.
+        let variantCount: Int
+        /// The response that carried `body` set a cookie.
+        let setsCookie: Bool
+    }
+
+    /// A master is resolved through its first variant: the durations are identical across variants,
+    /// and one small GET buys the length, the VOD verdict and the segment list.
+    private static func resolveProgram(of playlist: HLSPlaylist,
+                                       fetched: FetchedPlaylist,
+                                       session: URLSession,
+                                       credentials: CredentialScope,
+                                       relay: HLSOriginRelay?) async throws -> Program {
+        let url = fetched.url
         switch playlist {
         case .media(let media):
             guard media.hasEndList else { throw Refusal.notVOD }
-            return (media, body, url)
+            return Program(playlist: media, body: fetched.body, url: url, namedURL: url, variantCount: 1,
+                           setsCookie: fetched.setsCookie)
         case .master(let master):
             guard let variant = master.variants.first,
                   let variantURL = HLSPlaylistParser.resolve(uri: variant.uri, against: url) else {
                 throw Refusal.unusablePlaylist("master declares no resolvable variant")
             }
-            let (body, finalURL) = try await fetchPlaylist(
+            let fetchedVariant = try await fetchPlaylist(
                 variantURL, session: session, headers: credentials.headers(for: variantURL), relay: relay)
-            guard case .media(let media) = try parse(body, at: finalURL) else {
+            let (variantBody, finalURL) = (fetchedVariant.body, fetchedVariant.url)
+            guard case .media(let media) = try parse(variantBody, at: finalURL) else {
                 throw Refusal.unusablePlaylist("variant is not a media playlist")
             }
             guard media.hasEndList else { throw Refusal.notVOD }
-            return (media, body, finalURL)
+            return Program(playlist: media, body: variantBody, url: finalURL, namedURL: variantURL,
+                           variantCount: master.variants.count, setsCookie: fetchedVariant.setsCookie)
         }
     }
 

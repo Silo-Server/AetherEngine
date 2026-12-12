@@ -159,7 +159,12 @@ struct BluRayEPMapSeekTests {
         let resolved: [(item: Int, clip: String, byteStart: Int64)] = [(0, "00001", 0), (1, "00002", 6912), (2, "00001", 13824)]
         let map = Self.clpi([(pid: 0x1011, entries: Self.tinyEntries)])
         var reads: [String] = []
-        let table = DiscReader.buildSeekTable(title: title, resolved: resolved) { clip in
+        func build(_ title: DiscTitle, _ resolved: [(item: Int, clip: String, byteStart: Int64)],
+                   _ read: @escaping (String) -> [UInt8]?) -> DiscSeekTable? {
+            DiscReader.buildSeekTable(title: title, plan: .uncut(title), resolved: resolved,
+                                      entriesOf: DiscReader.clipEntryPoints(readCLPI: read))
+        }
+        let table = build(title, resolved) { clip in
             reads.append(clip)
             return map
         }
@@ -167,10 +172,10 @@ struct BluRayEPMapSeekTests {
         #expect(table?.clips.map(\.cumulativeBeforeSec) == [0, 8, 16])
         #expect(reads == ["00001", "00002"])
 
-        let partial = DiscReader.buildSeekTable(title: title, resolved: resolved) { $0 == "00002" ? nil : map }
+        let partial = build(title, resolved) { $0 == "00002" ? nil : map }
         #expect(partial == nil)
         let noInTimes = DiscTitle(id: 0, durationTicks: 1, bdClipIDs: ["00001"])
-        #expect(DiscReader.buildSeekTable(title: noInTimes, resolved: [(0, "00001", 0)]) { _ in map } == nil)
+        #expect(build(noInTimes, [(0, "00001", 0)]) { _ in map } == nil)
     }
 
     // MARK: - Through the demuxer
@@ -236,5 +241,26 @@ struct BluRayEPMapSeekTests {
         let landed = try #require(first)
         #expect(abs(landed - keyframe) < 0.01)
         #expect(!capture.matching(String(format: "EP map seek: source=%.3fs", target)).isEmpty)
+    }
+
+    // DMX-R206: the stream-timestamp entry point used to skip the EP map.
+    @Test("the stream-timestamp seek goes by the EP map too", .timeLimit(.minutes(3)))
+    func streamTimestampSeekUsesTheEPMap() throws {
+        let capture = EngineLogCapture()
+        defer { capture.end() }
+        let demuxer = Demuxer()
+        try demuxer.open(reader: DataIOReader(data: Self.image()))
+        defer { demuxer.close() }
+        let video = demuxer.videoStreamIndex
+        #expect(demuxer.seek(to: Int64(5.0 * 90000), streamIndex: video))
+        var first: Double?
+        while first == nil, let packet = try demuxer.readPacket() {
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            defer { trackedPacketFree(&owned) }
+            guard packet.pointee.stream_index == video, packet.pointee.pts != Int64.min else { continue }
+            first = Double(packet.pointee.pts) / 90000
+        }
+        #expect(abs(try #require(first) - 4.4) < 0.01)
+        #expect(!capture.matching("EP map seek: source=5.000s").isEmpty)
     }
 }

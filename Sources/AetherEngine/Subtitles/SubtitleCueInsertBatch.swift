@@ -8,13 +8,22 @@ import Foundation
 /// so inserting them one at a time moves that whole tail once per cue. The merge moves it once.
 ///
 /// The result is identical to calling `AetherEngine.insertCueSorted` for each cue in decode order:
-/// the same dedupe (a cue whose start and flattened text match a retained cue, or one this batch
+/// the same dedupe (a cue whose start, placement and text match a retained cue, or one this batch
 /// already took, is a re-decode), the same ids stamped in the same order, and the same placement,
-/// each cue in front of those already sharing its start, so later cues of a batch sit in front of
-/// earlier ones. Bitmap cues and events that trim keep the per-cue path; see `accepts(_:)`.
+/// each cue after those already sharing its start, in source order. Bitmap cues and events that trim keep
+/// the per-cue path.
 struct SubtitleCueInsertBatch {
     private var accepted: [SubtitleCue] = []
-    private var acceptedTexts: [Double: Set<String>] = [:]
+    private struct Key: Hashable {
+        let start: Double
+        let text: String
+        let alignment: Int?
+        let x: CGFloat?
+        let y: CGFloat?
+        let hasPlacement: Bool
+    }
+
+    private var acceptedTexts: Set<Key> = []
 
     var isEmpty: Bool { accepted.isEmpty }
 
@@ -31,15 +40,18 @@ struct SubtitleCueInsertBatch {
         guard let text = cue.text else {
             preconditionFailure("SubtitleCueInsertBatch takes text cues only; see accepts(_:)")
         }
-        if acceptedTexts[cue.startTime]?.contains(text) == true { return false }
+        let key = Key(start: cue.startTime, text: text, alignment: cue.placement?.alignment,
+                      x: cue.placement?.position?.x, y: cue.placement?.position?.y,
+                      hasPlacement: cue.placement != nil)
+        guard !acceptedTexts.contains(key) else { return false }
         var index = AetherEngine.lowerBoundByStartTime(cue.startTime, in: cues)
         while index < cues.count, cues[index].startTime == cue.startTime {
-            if cues[index].text == text { return false }
+            if cues[index].text == text, cues[index].placement == cue.placement { return false }
             index += 1
         }
+        acceptedTexts.insert(key)
         accepted.append(cue.with(id: nextID))
         nextID += 1
-        acceptedTexts[cue.startTime, default: []].insert(text)
         return true
     }
 
@@ -47,17 +59,13 @@ struct SubtitleCueInsertBatch {
     @discardableResult
     mutating func merge(into cues: inout [SubtitleCue]) -> Bool {
         guard !accepted.isEmpty else { return false }
-        // Ascending start; within one start, newest first, as successive front inserts leave them.
-        let incoming = accepted.enumerated()
-            .sorted { $0.element.startTime != $1.element.startTime
-                ? $0.element.startTime < $1.element.startTime : $0.offset > $1.offset }
-            .map(\.element)
+        let incoming = accepted.sortedByStart(\.startTime)
         var merged: [SubtitleCue] = []
         merged.reserveCapacity(cues.count + incoming.count)
         var existing = 0, next = 0
         while existing < cues.count || next < incoming.count {
             if next < incoming.count,
-               existing == cues.count || incoming[next].startTime <= cues[existing].startTime {
+               existing == cues.count || incoming[next].startTime < cues[existing].startTime {
                 merged.append(incoming[next])
                 next += 1
             } else {
@@ -67,7 +75,7 @@ struct SubtitleCueInsertBatch {
         }
         cues = merged
         accepted = []
-        acceptedTexts = [:]
+        acceptedTexts = []
         return true
     }
 }

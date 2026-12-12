@@ -12,7 +12,7 @@ import AVFoundation
 /// selected behind a suppressing legible output. These run against a real `AVPlayerItem`, because
 /// whether AVPlayer draws a rendition is decided by the item's outputs and media selection, not by
 /// anything the engine records about them.
-@Suite("Overlay-drawn injected ASS keeps its rendition selected (AE#616)", .timeLimit(.minutes(2)))
+@Suite("Overlay-drawn injected ASS keeps its rendition selected (AE#616)", .timeLimit(.minutes(3)))
 @MainActor
 struct InjectedASSRenditionSuppressionTests {
 

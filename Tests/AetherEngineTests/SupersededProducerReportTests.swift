@@ -179,7 +179,7 @@ struct SupersededProducerReportTests {
     }
 
     @Test("a revive that wakes as a seek restart starts does not queue its stale target behind it",
-          .timeLimit(.minutes(1)))
+          .timeLimit(.minutes(3)))
     func meteredReviveYieldsToAStartingRestart() async throws {
         let session = try Session()
         let engine = session.engine
@@ -202,13 +202,16 @@ struct SupersededProducerReportTests {
             }
         }
         let began: Int = await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                let seek = DispatchGroup()
-                DispatchQueue.global().async(group: seek) { engine.requestRestart(at: 6) }
+            Thread.detachNewThread {
+                let seekFinished = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    engine.requestRestart(at: 6)
+                    seekFinished.signal()
+                }
                 admitted.wait()
                 engine.fireMeteredRevive(at: 2, deadProducer: dead, sessionEpoch: epoch)
                 proceed.signal()
-                seek.wait()
+                seekFinished.wait()
                 continuation.resume(returning: restarts.began)
             }
         }

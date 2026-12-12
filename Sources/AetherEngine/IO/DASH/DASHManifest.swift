@@ -62,6 +62,14 @@ struct DASHManifest: Equatable, Sendable {
     var periodCount: Int
     var durationSeconds: Double?
     var adaptationSets: [AdaptationSet]
+    /// The MPD element's own first `BaseURL`, resolved against the manifest's location. For a
+    /// manifest read from a file it names the origin the host's credentials go to (AE#1181).
+    var baseURL: URL? = nil
+
+    /// Audio tracks carried at most. Each one is its own file, reader, URLSession and block cache (up to
+    /// 8 MiB), and an 8 MB MPD can declare tens of thousands of sets (audit NET-204). Real
+    /// presentations carry a handful of languages; 16 leaves room and bounds the cost near 128 MiB.
+    static let maxAudioRepresentations = 16
 
     /// The representations the engine muxes into one virtual file: the highest-bandwidth playable
     /// video representation, then the highest-bandwidth playable representation of every audio
@@ -77,7 +85,7 @@ struct DASHManifest: Equatable, Sendable {
         let videoSets = adaptationSets.filter { $0.kind == .video }
         let audioSets = adaptationSets.filter { $0.kind == .audio }
         let video = videoSets.compactMap(best).max { $0.bandwidth < $1.bandwidth }
-        let audio = audioSets.compactMap(best)
+        let audio = Array(audioSets.compactMap(best).prefix(Self.maxAudioRepresentations))
         if !videoSets.isEmpty, video == nil {
             throw DASHSourceError.noPlayableRepresentation(Self.refusal(videoSets, kind: "video"))
         }
@@ -107,6 +115,7 @@ enum DASHSourceError: Error, Equatable, CustomStringConvertible {
     case malformedInitialization(String)
     case tooManySubsegments(Int)
     case representationUnreachable(String)
+    case manifestUnreadable(String)
     case cancelled
 
     var description: String {
@@ -121,6 +130,7 @@ enum DASHSourceError: Error, Equatable, CustomStringConvertible {
         case .malformedInitialization(let why): return "DASH: the initialization segment does not parse (\(why))"
         case .tooManySubsegments(let n): return "DASH: a representation has \(n) subsegments, more than one sidx can index"
         case .representationUnreachable(let why): return "DASH: a representation could not be read (\(why))"
+        case .manifestUnreadable(let why): return "DASH: the MPD file could not be read (\(why))"
         case .cancelled: return "DASH: the open was cancelled"
         }
     }
@@ -204,7 +214,7 @@ extension DASHManifest {
             case "0"..."9", ".":
                 number.append(ch)
             default:
-                guard let value = Double(number) else { return nil }
+                guard let value = Double(number), value.isFinite else { return nil }
                 number = ""
                 sawComponent = true
                 switch (ch, inTime) {
@@ -216,14 +226,15 @@ extension DASHManifest {
                 }
             }
         }
-        return number.isEmpty && sawComponent ? total : nil
+        guard number.isEmpty, sawComponent, total.isFinite, total <= MediaDurationCeiling.seconds else { return nil }
+        return total
     }
 
     /// `first-last`, both inclusive, as `indexRange` and `Initialization@range` write it.
     static func parseByteRange(_ text: String) -> ClosedRange<Int64>? {
         let parts = text.trimmingCharacters(in: .whitespaces).split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2, let first = Int64(parts[0]), let last = Int64(parts[1]),
-              first >= 0, last >= first else { return nil }
+              first >= 0, last >= first, last - first < DASHSourceOpener.maxHeadBytes else { return nil }
         return first...last
     }
 }
@@ -362,6 +373,9 @@ private final class MPDParserDelegate: NSObject, XMLParserDelegate {
         case "BaseURL":
             // The first BaseURL of a level wins; the others are alternative locations of the same bytes.
             withCurrentLevel { if $0.baseURL == nil, !value.isEmpty { $0.baseURL = value } }
+            if !inPeriod, manifest.baseURL == nil, !value.isEmpty {
+                manifest.baseURL = URL(string: value, relativeTo: manifestURL)?.absoluteURL
+            }
         case "Label" where inAdaptation && !inRepresentation:
             if adaptation.label == nil, !value.isEmpty { adaptation.label = value }
         case "Representation" where inRepresentation:

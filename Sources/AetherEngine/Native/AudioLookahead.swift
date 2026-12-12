@@ -32,6 +32,19 @@ enum AudioLookaheadPolicy {
     static let underrunPauseLeadSeconds = 0.15
     static let rebufferResumeLeadSeconds = 2.0
 
+    /// AE#1025: a lead this far below zero means the clock has run a full second past the last
+    /// audio fed, which an exactly-realtime origin (whose lead sits at its start offset) never
+    /// reaches. It opens the on-demand pause arm for a source that is slower than real time from
+    /// the first byte and therefore never builds `rebufferResumeLeadSeconds` to latch it.
+    static let starvedLeadSeconds = -1.0
+
+    /// Whether the software host's on-demand pause arm is open. It stays open once opened, until
+    /// a seek resets it: either the source proved it can deliver a real lead, or it proved it
+    /// cannot keep up at all.
+    static func pauseArmOpens(wasOpen: Bool, lead: Double) -> Bool {
+        wasOpen || lead >= rebufferResumeLeadSeconds || lead <= starvedLeadSeconds
+    }
+
     enum ClockAction: Equatable {
         case none
         case pauseForRebuffer
@@ -64,11 +77,89 @@ enum AudioLookaheadPolicy {
         return (atRingEnd && !sourceEnded && lead < underrunPauseLeadSeconds) ? .pauseForRebuffer : .none
     }
 
+    /// AE#1168: how far a hold is from the resume `clockAction` grants. The resume needs the audio lead
+    /// at `rebufferResumeLeadSeconds` and, with a cushion, that much media buffered ahead too, so the
+    /// reading names whichever of the two is further from its threshold. The fraction then reaches 1
+    /// exactly when both conditions of `clockAction` hold. An infinite `bufferedAheadSeconds` passes the
+    /// cushion there, and a NaN fails it, so they read as met and as empty here.
+    static func rebufferProgress(
+        lastFedAudioPTS: Double,
+        clockSeconds: Double,
+        bufferedAheadSeconds: Double = .infinity,
+        resumeCushionSeconds: Double? = nil
+    ) -> RebufferProgress {
+        let lead = lastFedAudioPTS.isFinite && clockSeconds.isFinite ? lastFedAudioPTS - clockSeconds : 0
+        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: rebufferResumeLeadSeconds)
+        guard let cushion = resumeCushionSeconds, bufferedAheadSeconds != .infinity else { return leadReading }
+        let cushionReading = RebufferProgress(
+            bufferedSeconds: bufferedAheadSeconds.isNaN ? 0 : bufferedAheadSeconds, targetSeconds: cushion)
+        guard let cushionFraction = cushionReading.fraction, let leadFraction = leadReading.fraction
+        else { return leadReading }
+        return cushionFraction < leadFraction ? cushionReading : leadReading
+    }
+
+    /// AE#1121: the clock rule for software Live without a DVR window, which reads its source through
+    /// `DirectLiveAudioReadAhead` and has no ring. An empty read-ahead is that route's dry ring, so the
+    /// feeder's rule applies unchanged, without the VOD pause arm: a live source that sits under the
+    /// underrun lead with nothing queued is about to chop either way. A session whose audio never
+    /// produced a buffer (the clock armed off video, #337) has no lead to lose and never pauses.
+    ///
+    /// `clockRunning` is whether the synchronizer actually advances. A host `play()` or `setRate` during
+    /// the hold restarts it while the hold is still on, and such a clock is judged by the underrun rule
+    /// again. `sourceDry` is read only when the lead is under the underrun point, since it takes the
+    /// read-ahead's lock.
+    static func directLiveClockAction(
+        rebuffering: Bool,
+        clockRunning: Bool,
+        lastFedAudioPTS: Double,
+        clockSeconds: Double,
+        sourceDry: () -> Bool
+    ) -> ClockAction {
+        guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
+        let lead = lastFedAudioPTS - clockSeconds
+        if rebuffering {
+            if lead >= rebufferResumeLeadSeconds { return .resume }
+            guard clockRunning else { return .none }
+        }
+        return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
+    }
+
+    /// The shortest source wait `directLiveSourceWaitSeconds` hands out, so a clock that is already
+    /// under the underrun lead costs at most this many wakes a second until the pause lands.
+    static let directLiveMinimumWaitSeconds = 0.05
+
+    /// AE#1121: how long the ringless live loop may wait on an empty source before its clock reaches
+    /// the underrun point. The loop is the only thread that can pause the clock, and an unbounded wait
+    /// there let a stalled source run the clock past every sample it had. nil sleeps until data
+    /// arrives: nothing can underrun while the clock stands (paused, held for a rebuffer, unarmed),
+    /// while nothing here may pause it (background audio paces on its own renderer), or while no
+    /// audio has been fed.
+    static func directLiveSourceWaitSeconds(
+        clockArmed: Bool,
+        clockRunning: Bool,
+        lastFedAudioPTS: Double,
+        clockSeconds: Double,
+        rate: Float
+    ) -> TimeInterval? {
+        guard clockArmed, clockRunning, rate > 0,
+              lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return nil }
+        let untilUnderrun = (lastFedAudioPTS - clockSeconds - underrunPauseLeadSeconds) / Double(rate)
+        return max(untilUnderrun, directLiveMinimumWaitSeconds)
+    }
+
+    /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet
+    /// counts as lead 0, the most starved state there is.
+    static func leadReached(lastFedAudioPTS: Double, clockSeconds: Double, targetLeadSeconds: Double) -> Bool {
+        decide(clockArmed: true, preArmPacketsFed: 0, lastFedAudioPTS: lastFedAudioPTS,
+               clockSeconds: clockSeconds, targetLeadSeconds: targetLeadSeconds) == .stop
+    }
+
     static func decide(
         clockArmed: Bool,
         preArmPacketsFed: Int,
         lastFedAudioPTS: Double,
-        clockSeconds: Double
+        clockSeconds: Double,
+        targetLeadSeconds: Double = targetLeadSeconds
     ) -> Verdict {
         guard clockArmed else {
             // Before arming the clock reads garbage, so lead is meaningless; feed a bounded
