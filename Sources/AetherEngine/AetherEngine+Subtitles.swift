@@ -622,7 +622,10 @@ extension AetherEngine {
             // #357: a cue still carrying its open-ended placeholder end cannot claim this landing.
             // Its successor's trim is what closes it, and a jump past it outran that successor; see
             // alignCueEnds.
-            if isReset, Self.closeOpenEndedCues(&cues, startingBefore: window.from) {
+            // A text event can outlast the backscan and overlap the next line.
+            // Only bitmap sets rely on a later composition for their end.
+            let isBitmap = EmbeddedSubtitleDecoder.isBitmapCodec(job.decoder.codecID)
+            if isBitmap, isReset, Self.closeOpenEndedCues(&cues, startingBefore: window.from) {
                 didMutate = true
             }
             // #357: what this tick did, counted as it happens. The cursor below advances over every
@@ -739,7 +742,7 @@ extension AetherEngine {
             // against an end that is wrong by a minute and that nothing downstream can tell from an
             // authored one.
             let derivationHorizon = window.through + Self.subtitleForwardPrefetchLeadMarginSeconds
-            if Self.alignCueEnds(&cues, toNextPacket: {
+            if isBitmap, Self.alignCueEnds(&cues, toNextPacket: {
                 guard let pts = Self.authoredSuccessorPTS(in: store, streamIndex: streamIndex,
                                                           afterCueStart: $0) else { return nil }
                 guard pts <= derivationHorizon else {
