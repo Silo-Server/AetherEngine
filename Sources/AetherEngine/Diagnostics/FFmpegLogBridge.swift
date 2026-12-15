@@ -1,16 +1,16 @@
 import Foundation
+import CoreMedia
+import os
+import AetherLibavcodec
+import AetherLibavformat
 import AetherLibavutil
+import AetherLibswresample
 
-/// Funnels FFmpeg's av_log output into EngineLog under .ffmpeg via av_log_set_callback.
-/// Without this bridge FFmpeg writes to stderr (invisible in App Store builds and in-app overlays).
-/// av_log_format_line2 preserves FFmpeg's own [mp4@...]/[h264@...] prefixes.
-/// Callback fires from arbitrary libav* threads; safe because EngineLog.emit is thread-safe.
+/// Funnels FFmpeg av_log into `EngineLog` under `.ffmpeg` with repeat collapsing.
 enum FFmpegLogBridge {
+    private struct State: Sendable { var lastLine: String?; var repeatCount = 0; var printPrefixState: Int32 = 1 }
+    private static let state = OSAllocatedUnfairLock(initialState: State())
 
-    /// Install the callback and set the global FFmpeg log level + flags. Idempotent; call unconditionally from AetherEngine.init.
-    /// Defaults to AV_LOG_WARNING (skips per-segment fMP4 muxing chatter from AV_LOG_INFO).
-    /// AV_LOG_PRINT_LEVEL prepends severity to each line (EngineLog has no per-line severity channel).
-    /// AV_LOG_SKIP_REPEATED is a no-op with a custom callback; collapse is implemented here via lastLine+counter.
     static func install(level: Int32 = AV_LOG_WARNING) {
         av_log_set_level(level)
         av_log_set_flags(AV_LOG_PRINT_LEVEL | AV_LOG_SKIP_REPEATED)
@@ -19,54 +19,89 @@ enum FFmpegLogBridge {
         }
     }
 
-    private static func handleLogLine(
-        avcl: UnsafeMutableRawPointer?, level: Int32,
-        fmt: UnsafePointer<CChar>?, vl: CVaListPointer?
-    ) {
-        // av_log_set_callback bypasses the level check; re-gate so host bumps to the level still filter correctly.
-        guard level <= av_log_get_level() else { return }
-        guard let fmt = fmt, let vl = vl else { return }
-
-        // 1024 matches ffmpeg's own default callback buffer; truncation is acceptable for diagnostic lines.
-        let bufSize: Int32 = 1024
-        var buf = [CChar](repeating: 0, count: Int(bufSize))
-        _ = buf.withUnsafeMutableBufferPointer { bp -> Int32 in
-            // printPrefixState must persist across calls: libav* emits multi-part lines without trailing \n.
-            repeatLock.lock()
-            defer { repeatLock.unlock() }
-            return av_log_format_line2(avcl, level, fmt, vl,
-                                       bp.baseAddress, bufSize,
-                                       &printPrefixState)
+    private static func handleLogLine(avcl: UnsafeMutableRawPointer?, level: Int32, fmt: UnsafePointer<CChar>?, vl: CVaListPointer?) {
+        guard level <= av_log_get_level(), let fmt, let vl else { return }
+        let formatted: String = withUnsafeTemporaryAllocation(of: CChar.self, capacity: 1024) { buf in
+            buf.initialize(repeating: 0)
+            state.withLock { _ = av_log_format_line2(avcl, level, fmt, vl, buf.baseAddress, Int32(buf.count), &$0.printPrefixState) }
+            return buf.withMemoryRebound(to: UInt8.self) { bytes in
+                var len = 0
+                while len < bytes.count, bytes[len] != 0 { len += 1 }
+                if len > 0, bytes[len - 1] == 0x0A { len -= 1 }
+                return len > 0 ? String(decoding: bytes[0..<len], as: UTF8.self) : ""
+            }
         }
-
-        // buf is a NUL-terminated CChar buffer from av_log_format_line2; decode up to the NUL as
-        // UTF-8 (String(cString:) is deprecated).
-        var line = String(decoding: buf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        if line.hasSuffix("\n") { line.removeLast() }  // av_log_format_line2 always appends \n
-        if line.isEmpty { return }
-
-        // Collapse repeated lines (AV_LOG_SKIP_REPEATED no-op with custom callback; implemented here).
-        repeatLock.lock()
-        if line == lastLine {
-            repeatCount &+= 1
-            repeatLock.unlock()
-            return
+        guard !formatted.isEmpty else { return }
+        let action: (emit: Bool, count: Int, previous: String?) = state.withLock { s in
+            if formatted == s.lastLine { s.repeatCount &+= 1; return (false, 0, nil) }
+            let out = (true, s.repeatCount, s.lastLine)
+            s.lastLine = formatted; s.repeatCount = 0
+            return out
         }
-        let suppressed = repeatCount
-        let previous = lastLine
-        lastLine = line
-        repeatCount = 0
-        repeatLock.unlock()
-        if suppressed > 0, let previous {
-            EngineLog.emit("Last message repeated \(suppressed) times: \(previous)", category: .ffmpeg)
+        guard action.emit else { return }
+        if action.count > 0, let prev = action.previous {
+            EngineLog.emit("Last message repeated \(action.count) times: \(prev)", category: .ffmpeg)
         }
+        EngineLog.emit(formatted, category: .ffmpeg)
+    }
+}
 
-        EngineLog.emit(line, category: .ffmpeg)
+/// Witnesses which FFmpeg binary answers at runtime against the compiled headers (AE#396).
+enum FFmpegRuntimeCheck {
+    struct Library: Sendable, Equatable {
+        let name: String, compiledMajor: UInt32, loadedVersion: UInt32
+        var loadedMajor: UInt32 { loadedVersion >> 16 }
+        var loadedVersionString: String { "\(loadedMajor).\((loadedVersion >> 8) & 0xFF).\(loadedVersion & 0xFF)" }
+        var matches: Bool { loadedMajor == compiledMajor }
     }
 
-    /// Guards repeat-suppression state and format-line prefix state (callback fires from arbitrary libav* threads).
-    private static let repeatLock = NSLock()
-    nonisolated(unsafe) private static var lastLine: String?
-    nonisolated(unsafe) private static var repeatCount: Int = 0
-    nonisolated(unsafe) private static var printPrefixState: Int32 = 1
+    static var loadedLibraries: [Library] {
+        [
+            Library(name: "libavcodec", compiledMajor: UInt32(LIBAVCODEC_VERSION_MAJOR), loadedVersion: avcodec_version()),
+            Library(name: "libavformat", compiledMajor: UInt32(LIBAVFORMAT_VERSION_MAJOR), loadedVersion: avformat_version()),
+            Library(name: "libavutil", compiledMajor: UInt32(LIBAVUTIL_VERSION_MAJOR), loadedVersion: avutil_version()),
+            Library(name: "libswresample", compiledMajor: UInt32(LIBSWRESAMPLE_VERSION_MAJOR), loadedVersion: swresample_version()),
+        ]
+    }
+
+    static var loadedConfiguration: String? { avcodec_configuration().flatMap { String(validatingCString: $0) } }
+
+    static func identity(of library: Library) -> String {
+        library.matches ? "\(library.name) \(library.loadedVersionString)"
+            : "\(library.name) \(library.loadedVersionString), NOT the \(library.compiledMajor).x this engine was built against"
+    }
+
+    static var avcodecIdentity: String {
+        loadedLibraries.first { $0.name == "libavcodec" }.map(identity(of:)) ?? "libavcodec (version unavailable)"
+    }
+
+    static func mismatchReport(for libraries: [Library], configuration: String?) -> String? {
+        let mismatched = libraries.filter { !$0.matches }
+        guard !mismatched.isEmpty else { return nil }
+        let list = mismatched.map { "\($0.name) compiled against \($0.compiledMajor).x, loaded \($0.loadedVersionString)" }.joined(separator: "; ")
+        var text = "ERROR: AetherEngine is executing against a different FFmpeg than it was built against: \(list). "
+            + "A second FFmpeg sorts ahead of AetherEngine's frameworks in this executable's link "
+            + "(a static archive force-loaded into the binary, or another dependency exporting the same symbols, libVLC among them). "
+            + "`nm -m <executable> | grep _avcodec_find_encoder` names the binary that wins and `otool -L <executable>` shows the order; "
+            + "link AetherEngine's frameworks first, or remove the second copy. Decoding, encoding and struct layouts are undefined past this point, "
+            + "and any message about what this FFmpeg build contains describes that one, not ours."
+        if let configuration { text += " Loaded libavcodec configuration: \(configuration)" }
+        return text
+    }
+
+    static var verdictLine: String {
+        let libs = loadedLibraries
+        return mismatchReport(for: libs, configuration: loadedConfiguration)
+            ?? libs.map { "\($0.name) \($0.loadedVersionString)" }.joined(separator: ", ")
+    }
+
+    static func logOnce() { _ = hasLogged }
+    private static let hasLogged: Bool = { EngineLog.emit("[FFmpeg] \(verdictLine)", category: .engine); return true }()
+}
+
+/// Render a FourCC ('hvc1', 'dvh1', 'mp4a', ...) as printable ASCII; non-printable bytes become '.'.
+func fourccString(_ code: FourCharCode) -> String {
+    func p(_ b: UInt8) -> UInt8 { (b >= 0x20 && b < 0x7F) ? b : UInt8(ascii: ".") }
+    let bytes = (p(UInt8((code >> 24) & 0xFF)), p(UInt8((code >> 16) & 0xFF)), p(UInt8((code >> 8) & 0xFF)), p(UInt8(code & 0xFF)))
+    return withUnsafeBytes(of: bytes) { String(decoding: $0, as: UTF8.self) }
 }

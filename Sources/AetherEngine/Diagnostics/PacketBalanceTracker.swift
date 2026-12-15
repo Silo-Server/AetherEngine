@@ -1,56 +1,30 @@
 import Foundation
+import os
 import AetherLibavcodec
 
 /// Tracks Swift-initiated av_packet_alloc/free calls; `alive = allocs - frees` in the engine memory probe.
-/// Healthy pump steady-state: low single digit (1 in-flight source packet, 1 each for pendingVideoPkt/pendingAudioPkt, 0..N FLAC bridge packets).
-/// Linearly rising alive = packet leak (~75 KB/s = 4.5 MB/min per leaked frame-rate packet).
-/// Does NOT count libavformat-internal av_packet_ref/unref (mp4 muxer interleave, matroska side data).
+/// Linearly rising alive indicates a packet leak (~75 KB/s per leaked frame-rate packet).
 enum PacketBalanceTracker {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _allocs: Int = 0
-    nonisolated(unsafe) private static var _frees: Int = 0
+    private struct Counts: Sendable { var allocs = 0; var frees = 0 }
+    private static let counts = OSAllocatedUnfairLock(initialState: Counts())
 
-    static func recordAlloc() {
-        lock.lock()
-        _allocs &+= 1
-        lock.unlock()
-    }
-
-    static func recordFree() {
-        lock.lock()
-        _frees &+= 1
-        lock.unlock()
-    }
-
-    static var alive: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _allocs - _frees
-    }
-
-    static var totalAllocs: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _allocs
-    }
+    static func recordAlloc() { counts.withLock { $0.allocs &+= 1 } }
+    static func recordFree() { counts.withLock { $0.frees &+= 1 } }
+    static var alive: Int { counts.withLock { $0.allocs - $0.frees } }
+    static var totalAllocs: Int { counts.withLock(\.allocs) }
 }
 
 /// Drop-in for av_packet_alloc() that records the alloc in PacketBalanceTracker.
 @inline(__always)
 func trackedPacketAlloc() -> UnsafeMutablePointer<AVPacket>? {
     let p = av_packet_alloc()
-    if p != nil {
-        PacketBalanceTracker.recordAlloc()
-    }
+    if p != nil { PacketBalanceTracker.recordAlloc() }
     return p
 }
 
-/// Drop-in for av_packet_free() that records the free in PacketBalanceTracker.
-/// A nil input records nothing: defer chains pass already-nil'd pointers here; counting them would drift alive negative.
+/// Drop-in for av_packet_free() that records non-nil frees in PacketBalanceTracker.
 @inline(__always)
 func trackedPacketFree(_ pkt: inout UnsafeMutablePointer<AVPacket>?) {
-    if pkt != nil {
-        PacketBalanceTracker.recordFree()
-    }
+    if pkt != nil { PacketBalanceTracker.recordFree() }
     av_packet_free(&pkt)
 }
