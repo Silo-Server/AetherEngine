@@ -184,14 +184,15 @@ final class EmbeddedSubtitleDecoder {
         let id = codecpar.pointee.codec_id
         guard let session = try? SubtitleCodecSession(
             codecpar: codecpar, preserveASSMarkup: preserveASSMarkup, splitHeaderEvents: false,
-            language: textLanguage, options: Self.decoderOptions(for: id, teletextPage: teletextPage)
-        ) { ctx in
-            // AE#971: never seed DVB canvas; dvbsubdec reads DDS or 720x576 only when unset.
-            if Self.isBitmapCodec(id), id != AV_CODEC_ID_DVB_SUBTITLE {
-                if ctx.pointee.width == 0 { ctx.pointee.width = sourceVideoWidth }
-                if ctx.pointee.height == 0 { ctx.pointee.height = sourceVideoHeight }
+            language: textLanguage, options: Self.decoderOptions(for: id, teletextPage: teletextPage),
+            configure: { ctx in
+                // AE#971: never seed DVB canvas; dvbsubdec reads DDS or 720x576 only when unset.
+                if Self.isBitmapCodec(id), id != AV_CODEC_ID_DVB_SUBTITLE {
+                    if ctx.pointee.width == 0 { ctx.pointee.width = sourceVideoWidth }
+                    if ctx.pointee.height == 0 { ctx.pointee.height = sourceVideoHeight }
+                }
             }
-        } else { return nil }
+        ) else { return nil }
         self.codecID = id; self.session = session
         self.sourceVideoWidth = sourceVideoWidth; self.sourceVideoHeight = sourceVideoHeight
         self.pqPalette = sourceIsPQ && id == AV_CODEC_ID_HDMV_PGS_SUBTITLE
