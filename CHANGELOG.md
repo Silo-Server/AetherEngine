@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Silo fork
 
+- **RealVideo B pictures keep their presentation times.** FFmpegBuild 4.1.4
+  parses RV30 and RV40 timestamps and avoids reporting Atmos for E-AC-3
+  frames that lack the second JOC byte.
 - **PGS lettering stays visible on white backgrounds.** On PQ video, the decoder keeps the
   original colors when conversion would make the opaque lettering and white background identical.
 - **Native subtitle tracks keep distinct names.** A title such as "Signs 2" can no longer

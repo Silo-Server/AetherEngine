@@ -26,7 +26,7 @@ The audio columns describe the native path. The software host decodes every trac
 | MPEG-PS (DVD VOB) | Yes | |
 | AVI, OGG / OGV, FLV | Yes | |
 | ASF / WMV | Yes | FFmpegBuild 3.1.0 and later |
-| RealMedia (.rm / .rmvb) | Yes | FFmpegBuild 3.8.0 and later |
+| RealMedia (.rm / .rmvb) | Yes | FFmpegBuild 4.1.4 parses individual timestamps for RealVideo 3 and 4 B pictures. |
 | Audio files: WAV, MP3, FLAC, AAC (ADTS, LATM), AC-3, E-AC-3, DTS, TrueHD | Yes | AVPlayer or the FFmpeg audio host ([Audio-only files](#audio)) |
 | Raw H.264, HEVC, MPEG-2, MPEG-4 Part 2 elementary streams | Demuxer in the build | |
 | Remote HLS | Yes | AVPlayer plays it from the origin; a few shapes move to the engine's ingest ([Remote HLS](#remote-hls)) |
@@ -78,7 +78,7 @@ The audio columns describe the native path. The software host decodes every trac
 | Codec | Plays? | Route (native path) | Notes |
 | --- | --- | --- | --- |
 | AAC-LC, HE-AAC / HE-AACv2 | Yes | Stream copy | LATM / LOAS, HE-AAC without an AudioSpecificConfig (live ADTS), and a layout in a PCE bridge |
-| AC-3, E-AC-3, E-AC-3 JOC (Atmos) | Yes | Stream copy | JOC reaches HDMI as Dolby MAT 2.0 ([Dolby Atmos](#dolby-atmos)) |
+| AC-3, E-AC-3, E-AC-3 JOC (Atmos) | Yes | Stream copy | FFmpegBuild 4.1.4 checks for both JOC bytes before reporting Atmos. JOC reaches HDMI as Dolby MAT 2.0 ([Dolby Atmos](#dolby-atmos)) |
 | FLAC, ALAC | Yes | Stream copy | FLAC with `min_blocksize` below 192 bridges; FLAC in a layout FLAC cannot label in fMP4 (7.1(wide) and others) goes out as PCM |
 | TrueHD, MLP, DTS, DTS-HD MA | Yes | Bridge | Atmos objects and DTS:X heights only with `objectAudioRendering` and its trait ([TrueHD Atmos](#truehd-atmos-with-heights), [DTS:X](#dtsx-with-heights)) |
 | MP3, MP2, MPEG-1 Layer I, Opus, Vorbis | Yes | Bridge | |
