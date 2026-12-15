@@ -353,7 +353,7 @@ struct DeinterlaceTimingWindow {
     }
 
     struct Report: Equatable {
-        var label: String, framesIn = 0, costs = Costs(), maxMs = 0.0, inputIntervalMs: Double?
+        var label: String, framesIn = 0, costs = Costs(), maxMs = 0.0, inputIntervalMs: Double? = nil
         var framesOut: Int { costs.outputs }
         var heldMs: Double { costs.decodeMs + costs.graphMs }
         var outputIntervalMs: Double? {

@@ -118,7 +118,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     static func makeBlockBuffer(wrapping blockSource: CustomBlockSource, size: Int, dataLength: Int? = nil) -> (buffer: CMBlockBuffer?, status: OSStatus) {
         var source = CMBlockBufferCustomBlockSource(
             version: kCMBlockBufferCustomBlockSourceVersion,
-            AllocateBlock: { $0.map { Unmanaged<CustomBlockSource>.fromOpaque($0).takeUnretainedValue().dataPtr } },
+            AllocateBlock: { refCon, _ in refCon.map { Unmanaged<CustomBlockSource>.fromOpaque($0).takeUnretainedValue().dataPtr } },
             FreeBlock: { refCon, _, _ in
                 guard let refCon else { return }
                 let holder = Unmanaged<CustomBlockSource>.fromOpaque(refCon).takeRetainedValue()
@@ -449,7 +449,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                                + (keyFrames > 0 ? ", scanning the first \(keyFrames) key frames" : ""), category: .swPlayback)
             }
         }
-        staticHDR10State.withLock { $0 = StaticHDR10State(values: values, keyFramesLeft: keyFrames) }
+        staticHDR10State.withLockUnchecked { $0 = StaticHDR10State(values: values, keyFramesLeft: keyFrames) }
     }
 
     static func extensions(_ base: NSDictionary?, carrying values: HDR10StaticMetadataSEI.Values) -> NSDictionary? {

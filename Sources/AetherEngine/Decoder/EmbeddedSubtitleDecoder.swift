@@ -163,7 +163,7 @@ final class EmbeddedSubtitleDecoder {
         let startTime: Double, endTime: Double, bodies: [BodyKey], alignment: Int?, posX: CGFloat?, posY: CGFloat?
     }
 
-    private nonisolated(unsafe) static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
     let codecID: AVCodecID
     private let session: SubtitleCodecSession
     private var nextCueID = 0, seenKeys: Set<EventKey> = [], pendingPGSCompositionState: PGSCompositionState?
