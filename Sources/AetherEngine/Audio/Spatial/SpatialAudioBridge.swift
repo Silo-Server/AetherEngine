@@ -1,37 +1,25 @@
-// Only with the TrueHDObjectAudio or DTSXObjectAudio trait (both off by default).
 #if TrueHDObjectAudio || DTSXObjectAudio
-import Foundation
+import AudioToolbox
 import CoreMedia
+import Foundation
+import os
 import AetherLibavcodec
+import AetherLibavformat
 import AetherLibavutil
 
-/// TrueHD Atmos or DTS:X in, a speaker bed out: decodes the object presentation, renders its beds and
-/// objects into a `SpatialSpeakerLayout` bed and delivers that as 24-bit PCM or Apple Positional Audio
-/// (`SpatialBedFormat`), which tvOS sends to an Atmos receiver as Dolby MAT with the heights intact.
-///
-/// The FLAC bridge keeps TrueHD and DTS-HD lossless but can only carry the 7.1 presentation (FLAC and
-/// ALAC stop at 8 channels), so every height and every object position is gone before the audio leaves
-/// the engine. PCM carries the rendered bed as rendered; APAC is lossy, at a few Mbit/s, several times
-/// the rate streaming services deliver Atmos at.
-///
-/// PCM is muxed as what it is (`ipcm`, see `PCMBedPacker.makeCodecpar`). libavformat can neither
-/// encode nor mux APAC, so for APAC the muxer is handed an ALAC stand-in stream (`encoderCodecpar`)
-/// whose sample entry the init segment rewrite replaces with the real one (`soundSampleEntryOverride`).
-/// Packets pass through movenc untouched either way.
+// MARK: - SpatialAudioBridge
+
+/// Decodes TrueHD Atmos / DTS:X, regresses objects onto a `SpatialSpeakerLayout` bed, and encodes as APAC or 24-bit PCM.
 @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
 final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
-
     static let sampleRate = ObjectAudioRendering.sampleRate
-
-    /// Default encode rate per bed channel. 3.84 Mbit/s for 7.1.4, 5.12 for 9.1.6.
     static let bitRatePerChannel = 320_000
+    static let pcmHLSCodecs = AudioBridge.pcmHLSCodecs
+    static let silentFeedPacketThreshold = AudioBridge.trueHDSilentFeedPacketThreshold
+    private static let encodeChunkFrames = 2048, maxSilenceFillFrames = sampleRate * 5, avNoPTS: Int64 = -0x7FFFFFFFFFFFFFFF - 1
 
     enum BridgeError: Error, CustomStringConvertible {
-        case codecparAllocFailed
-        case unsupportedSampleRate(Int)
-        case binauralUnavailable
-        case shapingUnavailable
-
+        case codecparAllocFailed, unsupportedSampleRate(Int), binauralUnavailable, shapingUnavailable
         var description: String {
             switch self {
             case .codecparAllocFailed: return "SpatialAudioBridge: avcodec_parameters_alloc failed"
@@ -42,214 +30,90 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         }
     }
 
-    let layout: SpatialSpeakerLayout
-    let format: SpatialBedFormat
-    /// The bed leaves as binaural stereo PCM (`BinauralBedSink`) instead of in its own layout.
-    let binaural: Bool
-    /// The bed is shaped at its full width before it is encoded (`ShapedBedSink`).
-    let shapesBed: Bool
+    let layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool, shapesBed: Bool
     private(set) var encoderCodecpar: UnsafeMutablePointer<AVCodecParameters>?
     let encoderTimeBase = AVRational(num: 1, den: Int32(SpatialAudioBridge.sampleRate))
-    let soundSampleEntryOverride: Data?
-    /// HLS `CODECS` value for the track.
-    let hlsCodecs: String
+    let soundSampleEntryOverride: Data?, hlsCodecs: String, peakOutputBitRate: Int64
+    let packetFormatDescription: CMAudioFormatDescription, encoderLeadingFrames: Int
     var servedChannelCount: Int? { binaural ? 2 : layout.channelCount }
-    let peakOutputBitRate: Int64
-    /// The encoder's packets as a sample-buffer format description, and the frames the encoder
-    /// primes with, for a host that feeds an audio renderer instead of a muxer (see `wrap`).
-    let packetFormatDescription: CMAudioFormatDescription
-    let encoderLeadingFrames: Int
 
-    private let srcTimeBase: AVRational
-    private let decoder: ObjectAudioDecoding
-    private let sink: SpatialBedSink
-    /// The elements' places in the layout, read by `splitter`; it mixes no audio.
-    private var placement: ObjectAudioPlacement?
-    private var placementGeneration = -1
-    /// What the encoder is fed, per bed channel, for the session log (see `BedLevelMeter`).
-    private var levelMeter: BedLevelMeter
-    /// Keeps the bed under full scale, since the encoder carries anything over it on (see `PeakLimiter`).
-    private var limiter: PeakLimiter
+    private let srcTimeBase: AVRational, decoder: ObjectAudioDecoding, sink: SpatialBedSink
+    private var placement: ObjectAudioPlacement?, placementGeneration = -1, levelMeter: BedLevelMeter, limiter: PeakLimiter
+    private var output: SpatialBedBuffer, pendingFrames = 0
+    /// Pre-allocated pointer scratch arrays (zero per-40-sample-block allocs on TrueHD 1,200/s).
+    private var outputOffsetScratch: [UnsafeMutablePointer<Float>], outputConstScratch: [UnsafePointer<Float>]
+    private var splitter: BedRegression?, gainSnapshot = ObjectAudioGainSnapshot()
+    private var gainsDirty = true, meterNeedsObserve = true, reportedMissingBed = false
+    private var cachedLFEIndices: [Int] = [], lfeScratch: [Float] = [], lfeScratchSamples = 0, lfeScratchFrames = 0
+    private var heldBack: Int { splitter?.backlog ?? 0 }
 
-    /// Rendered bed awaiting the encoder. TrueHD decodes one 40-frame access unit per block, 1200
-    /// a second; feeding the converter that often costs more in call overhead than the encode, so
-    /// blocks are rendered straight into this buffer and it is handed to the encoder's queue
-    /// `encodeChunkFrames` at a time (see `APACEncodePipeline`).
-    private var output: SpatialBedBuffer
-    private var pendingFrames = 0
-    /// Built from the first block that carries a bed: every output comes from that bed, and from
-    /// nothing else (see `BedRegression`). Its latency is the frames it holds, `backlog`.
-    private var splitter: BedRegression?
-    private var gainSnapshot = ObjectAudioGainSnapshot()
-    private var reportedMissingBed = false
-    /// Frames taken from the decoder that have not reached `output` yet.
-    private var heldBack: Int {
-        splitter?.backlog ?? 0
-    }
-    private static let encodeChunkFrames = 2048
-
-    /// Timeline, in 48 kHz frames on the output time base.
-    /// `originFrame`: the source PTS of the first packet pushed since the last reset.
-    /// `encoderStartFrame`: where the first frame handed to the encoder since the reset sits.
-    /// `encoderFramesIn`: frames handed to the encoder since the reset, so the next chunk sits at
-    /// `encoderStartFrame + encoderFramesIn`. The pipeline stamps the packets; see `wrap`.
-    private var originFrame: Int64?
-    private var encoderStartFrame: Int64?
-    private var encoderFramesIn: Int64 = 0
-    private var nextExpectedInputOffset: Int64?
-    private var drainedAtEOF = false
-    /// The decoder reset itself after an internal failure: its offsets count from zero again, so the
-    /// next block re-anchors on the next packet's timestamp instead of being appended to the encoder.
-    private var decoderSelfResetsSeen = 0
-    private var reanchorPending = false
-    /// Feeds in a row that threw, for a rate-limited log and the AE#641 report of a bridge that
-    /// keeps failing (a decoder that panics on every unit, a rate the renderer refuses).
-    private var consecutiveFeedFailures = 0
+    private var originFrame: Int64?, encoderStartFrame: Int64?, encoderFramesIn: Int64 = 0, nextExpectedInputOffset: Int64?
+    private var drainedAtEOF = false, decoderSelfResetsSeen = 0, reanchorPending = false, consecutiveFeedFailures = 0
 
     private let opLock = NSLock()
     private var stats = AudioBridge.FeedStats()
     private(set) var outputBytesLifetime: Int64 = 0
-
-    /// `LiveTelemetry.objectAudio`: written on the pump thread for every rendered block, read at 1 Hz
-    /// by the telemetry sampler. Behind a lock of its own, so that read never waits for a decode or
-    /// an encode holding `opLock`.
-    private let activityLock = NSLock()
-    private var latestActivity: ObjectAudioActivity?
-    var objectAudioActivity: ObjectAudioActivity? { activityLock.withLock { latestActivity } }
-
-    /// AE#641: called once, on the pump thread, when the object decoder has been fed
-    /// `silentFeedPacketThreshold` packets in a row without returning a block. The APAC
-    /// sample entry is written up front, like FLAC's, so nothing downstream fails on its own and the
-    /// session would otherwise play the picture over silence. Set before the producer starts feeding.
+    private let activityLock = OSAllocatedUnfairLock<ObjectAudioActivity?>(initialState: nil)
+    private var publishedActivity: ObjectAudioActivity?
+    var objectAudioActivity: ObjectAudioActivity? { activityLock.withLock { $0 } }
     var onDecoderProducedNothing: (@Sendable (AudioBridge.FeedStats) -> Void)?
     private var decodedNothingReported = false
 
-    private static let avNoPTS: Int64 = -0x7FFFFFFFFFFFFFFF - 1
-
-    /// Packets the object decoder may take without a block before it counts as producing nothing.
-    /// Not the channel bridge's default 64 (it takes this bound for TrueHD too, AE#786): a TrueHD
-    /// packet is one 40-frame access unit, and after a start or resume mid-stream the decoder waits
-    /// for the next major sync before its first block. Measured
-    /// on Dolby's Unfold demo, that wait was up to 102 access units; at 64 every resume past the
-    /// opening seconds was reported as a dead decoder and the session went to `.error` while it
-    /// played, ignoring every seek after it. 1200 is a second of TrueHD, still a fraction of a second
-    /// of the producer's time. A DTS-HD packet is a 512-frame frame, so for DTS:X it is 12.8 s; the
-    /// track was confirmed as DTS:X before the bridge was built, and its decoder outputs from the
-    /// third packet after every reset.
-    static let silentFeedPacketThreshold = AudioBridge.trueHDSilentFeedPacketThreshold
-
-    init(
-        srcTimeBase: AVRational,
-        layout: SpatialSpeakerLayout,
-        decoder: ObjectAudioDecoding,
-        format requestedFormat: SpatialBedFormat = .apac,
-        bitRate: Int? = nil,
-        binaural: Bool = false,
-        shaping: AudioShaping? = nil
-    ) throws {
-        // Binaural is two channels of PCM whatever the route: APAC would have to carry a bed.
+    init(srcTimeBase: AVRational, layout: SpatialSpeakerLayout, decoder: ObjectAudioDecoding,
+         format requestedFormat: SpatialBedFormat = .apac, bitRate: Int? = nil,
+         binaural: Bool = false, shaping: AudioShaping? = nil) throws {
         let format: SpatialBedFormat = binaural ? .lpcm : requestedFormat
-        self.srcTimeBase = srcTimeBase
-        self.layout = layout
-        self.format = format
-        self.binaural = binaural
-        self.decoder = decoder
-        levelMeter = BedLevelMeter(layout: layout, sampleRate: Self.sampleRate)
-        limiter = PeakLimiter(sampleRate: Self.sampleRate)
-        let rate: Int
-        let baseSink: SpatialBedSink
-        let codecpar: UnsafeMutablePointer<AVCodecParameters>?
+        self.srcTimeBase = srcTimeBase; self.layout = layout; self.format = format; self.binaural = binaural; self.decoder = decoder
+        levelMeter = BedLevelMeter(layout: layout, sampleRate: Self.sampleRate); limiter = PeakLimiter(sampleRate: Self.sampleRate)
+        let rate: Int, baseSink: SpatialBedSink, codecpar: UnsafeMutablePointer<AVCodecParameters>?
         switch format {
         case .apac:
             rate = bitRate ?? layout.channelCount * Self.bitRatePerChannel
             let encoder = try APACEncoder(layout: layout, sampleRate: Double(Self.sampleRate), bitRate: rate)
-            let pipeline = APACEncodePipeline(
-                encoder: encoder, channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
-            baseSink = pipeline
+            baseSink = APACEncodePipeline(encoder: encoder, channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
             packetFormatDescription = encoder.formatDescription
-            soundSampleEntryOverride = APACSampleEntry.sampleEntry(
-                magicCookie: encoder.magicCookie, sampleRate: Self.sampleRate)
-            hlsCodecs = APACSampleEntry.codecsString(channelCount: layout.channelCount)
-            codecpar = Self.makeStandInCodecpar()
+            soundSampleEntryOverride = APACSampleEntry.sampleEntry(magicCookie: encoder.magicCookie, sampleRate: Self.sampleRate)
+            hlsCodecs = APACSampleEntry.codecsString(channelCount: layout.channelCount); codecpar = Self.makeStandInCodecpar()
         case .lpcm where binaural:
             rate = 2 * PCMBedPacker.bytesPerSample * 8 * Self.sampleRate
-            guard let binauralSink = BinauralBedSink(layout: layout, sampleRate: Self.sampleRate,
-                                                     bufferFrames: Self.encodeChunkFrames * 4),
-                  let description = PCMBedPacker.stereoFormatDescription(sampleRate: Self.sampleRate) else {
-                throw BridgeError.binauralUnavailable
-            }
-            baseSink = binauralSink
-            packetFormatDescription = description
-            soundSampleEntryOverride = nil
-            hlsCodecs = Self.pcmHLSCodecs
+            guard let bSink = BinauralBedSink(layout: layout, sampleRate: Self.sampleRate, bufferFrames: Self.encodeChunkFrames * 4),
+                  let desc = PCMBedPacker.stereoFormatDescription(sampleRate: Self.sampleRate) else { throw BridgeError.binauralUnavailable }
+            baseSink = bSink; packetFormatDescription = desc; soundSampleEntryOverride = nil; hlsCodecs = Self.pcmHLSCodecs
             codecpar = PCMBedPacker.makeCodecpar(speakers: [.left, .right], sampleRate: Self.sampleRate)
         case .lpcm:
             rate = layout.channelCount * PCMBedPacker.bytesPerSample * 8 * Self.sampleRate
             baseSink = PCMBedPacker(channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
-            guard let description = PCMBedPacker.formatDescription(layout: layout, sampleRate: Self.sampleRate) else {
-                throw BridgeError.codecparAllocFailed
-            }
-            packetFormatDescription = description
-            soundSampleEntryOverride = nil
-            hlsCodecs = Self.pcmHLSCodecs
+            guard let desc = PCMBedPacker.formatDescription(layout: layout, sampleRate: Self.sampleRate) else { throw BridgeError.codecparAllocFailed }
+            packetFormatDescription = desc; soundSampleEntryOverride = nil; hlsCodecs = Self.pcmHLSCodecs
             codecpar = PCMBedPacker.makeCodecpar(layout: layout, sampleRate: Self.sampleRate)
         }
-        // Binaural takes the channel bridge's shaping path; a bed in its own layout is shaped here.
-        if !binaural, let shaping, shaping.shapesBedInPlace,
-           let shaper = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Self.sampleRate) {
-            sink = ShapedBedSink(inner: baseSink, shaper: shaper, bufferFrames: Self.encodeChunkFrames * 4)
-            shapesBed = true
-        } else if !binaural, let shaping, shaping.shapesBedInPlace {
-            // Unshaped Atmos would ignore night mode; the caller's channel bridge honours it.
-            baseSink.close()
-            throw BridgeError.shapingUnavailable
-        } else {
-            sink = baseSink
-            shapesBed = false
-        }
-        peakOutputBitRate = Int64(rate)
-        encoderLeadingFrames = sink.leadingFrames
-        output = sink.takeInitialBuffer()
+        if !binaural, let shaping, shaping.shapesBedInPlace {
+            guard let shaper = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Self.sampleRate) else {
+                baseSink.close(); throw BridgeError.shapingUnavailable
+            }
+            sink = ShapedBedSink(inner: baseSink, shaper: shaper, bufferFrames: Self.encodeChunkFrames * 4); shapesBed = true
+        } else { sink = baseSink; shapesBed = false }
+        peakOutputBitRate = Int64(rate); encoderLeadingFrames = sink.leadingFrames
+        let initial = sink.takeInitialBuffer()
+        output = initial; outputOffsetScratch = initial.planes; outputConstScratch = initial.planes.map { UnsafePointer($0) }
         guard let cp = codecpar else { throw BridgeError.codecparAllocFailed }
         encoderCodecpar = cp
-        EngineLog.emit(
-            "[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
-            + (binaural ? " binaural stereo" : "")
-            + (shapesBed ? " AE#923 shaped (\(shaping?.summary ?? ""))" : "") + " "
-            + "bitRate=\(rate / 1000) kbps codecs=\(hlsCodecs) priming=\(encoderLeadingFrames) frames",
-            category: .session
-        )
+        EngineLog.emit("[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
+                       + (binaural ? " binaural stereo" : "") + (shapesBed ? " AE#923 shaped (\(shaping?.summary ?? ""))" : "")
+                       + " bitRate=\(rate / 1000) kbps codecs=\(hlsCodecs) priming=\(encoderLeadingFrames) frames", category: .session)
     }
-
-    /// HLS `CODECS` value for the PCM bed, the `ipcm` sample entry's four-character code.
-    static let pcmHLSCodecs = AudioBridge.pcmHLSCodecs
 
     deinit { cleanup() }
 
-    /// ALAC, 2 channels, 48 kHz, 1024-frame packets: a stream movenc writes from parameters alone and
-    /// never inspects the packets of. Its sample entry is replaced wholesale, so only the timing
-    /// fields matter to anything downstream.
     private static func makeStandInCodecpar() -> UnsafeMutablePointer<AVCodecParameters>? {
         guard let cp = avcodec_parameters_alloc() else { return nil }
-        cp.pointee.codec_type = AVMEDIA_TYPE_AUDIO
-        cp.pointee.codec_id = AV_CODEC_ID_ALAC
-        cp.pointee.sample_rate = Int32(sampleRate)
-        cp.pointee.frame_size = Int32(APACEncoder.framesPerPacket)
-        cp.pointee.bits_per_raw_sample = 16
-        cp.pointee.bits_per_coded_sample = 16
-        av_channel_layout_default(&cp.pointee.ch_layout, 2)
-        // A well-formed 36-byte ALAC `alac` atom (ALACSpecificConfig), so movenc writes a sane box.
-        var cookie: [UInt8] = [0, 0, 0, 36] + Array("alac".utf8) + [0, 0, 0, 0]
-        cookie += [0, 0, 4, 0]                  // frameLength 1024
-        cookie += [0, 16, 40, 10, 14, 2]        // compatibleVersion, bitDepth, pb, mb, kb, numChannels
-        cookie += [0, 255]                      // maxRun
-        cookie += [0, 0, 0, 0, 0, 0, 0, 0]      // maxFrameBytes, avgBitRate
-        cookie += [0, 0, 0xBB, 0x80]            // sampleRate 48000
-        if let extradata = av_mallocz(cookie.count + Int(AV_INPUT_BUFFER_PADDING_SIZE))?
-            .assumingMemoryBound(to: UInt8.self) {
-            extradata.update(from: cookie, count: cookie.count)
-            cp.pointee.extradata = extradata
-            cp.pointee.extradata_size = Int32(cookie.count)
+        cp.pointee.codec_type = AVMEDIA_TYPE_AUDIO; cp.pointee.codec_id = AV_CODEC_ID_ALAC
+        cp.pointee.sample_rate = Int32(sampleRate); cp.pointee.frame_size = Int32(APACEncoder.framesPerPacket)
+        cp.pointee.bits_per_raw_sample = 16; cp.pointee.bits_per_coded_sample = 16; av_channel_layout_default(&cp.pointee.ch_layout, 2)
+        let cookie: [UInt8] = [0, 0, 0, 36, 0x61, 0x6C, 0x61, 0x63, 0, 0, 0, 0, 0, 0, 4, 0, 0, 16, 40, 10, 14, 2,
+                               0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBB, 0x80]
+        if let extra = av_mallocz(cookie.count + Int(AV_INPUT_BUFFER_PADDING_SIZE))?.assumingMemoryBound(to: UInt8.self) {
+            extra.update(from: cookie, count: cookie.count); cp.pointee.extradata = extra; cp.pointee.extradata_size = Int32(cookie.count)
         }
         return cp
     }
@@ -258,183 +122,101 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     var feedStats: AudioBridge.FeedStats { stats }
     var fifoSampleCount: Int { 0 }
-    var liveBytes: AudioBridge.LiveBytes {
-        AudioBridge.LiveBytes(fifoSamples: 0, fifoBytes: 0, swrDelaySamples: 0, swrDelayBytes: 0)
-    }
+    var liveBytes: AudioBridge.LiveBytes { .init(fifoSamples: 0, fifoBytes: 0, swrDelaySamples: 0, swrDelayBytes: 0) }
 
     func feed(packet: UnsafePointer<AVPacket>) throws -> [UnsafeMutablePointer<AVPacket>] {
-        opLock.lock()
-        defer { opLock.unlock() }
-        stats.packetsFed += 1
-        stats.packetsFedSinceLastEnqueue += 1
-        // Every exit: a decoder that rejects each packet has decoded nothing too.
-        defer { noteDecodedNothingIfNeeded() }
-
+        opLock.lock(); defer { opLock.unlock() }
+        stats.packetsFed += 1; stats.packetsFedSinceLastEnqueue += 1
+        defer { if stats.decodedNothing && stats.packetsFedSinceLastEnqueue >= Self.silentFeedPacketThreshold { reportDecodedNothing("the object decoder has produced nothing") } }
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
-        do {
-            try decoder.push(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
-        } catch {
-            stats.packetsRejected += 1
-            noteDecoderSelfReset()
-            noteFeedFailure(error)
-            var results: [UnsafeMutablePointer<AVPacket>] = []
-            // This feed has already counted as failed.
-            collectEncoded(into: &results, noteFailure: false)
-            return results
+        do { try decoder.push(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size))) } catch {
+            stats.packetsRejected += 1; noteDecoderSelfReset(); noteFeedFailure(error)
+            var results: [UnsafeMutablePointer<AVPacket>] = []; collectEncoded(into: &results, noteFailure: false); return results
         }
-        // The anchor is the first packet the decoder actually took, so its input offsets count from
-        // this packet. dts covers a packet whose pts the demuxer left unset.
         if originFrame == nil {
             let ts = packet.pointee.pts != Self.avNoPTS ? packet.pointee.pts : packet.pointee.dts
             if ts != Self.avNoPTS { originFrame = av_rescale_q(ts, srcTimeBase, encoderTimeBase) }
         }
-
-        // Packets already stamped stay in the result when a later block of the same packet fails:
-        // their timestamps are right, and dropping them would leave a hole the source never had.
         var results: [UnsafeMutablePointer<AVPacket>] = []
         do {
-            while let block = try decoder.nextBlock() {
-                stats.framesDecoded += 1
-                try renderAndEncode(block, into: &results)
-            }
+            while let block = try decoder.nextBlock() { stats.framesDecoded += 1; try renderAndEncode(block, into: &results) }
             consecutiveFeedFailures = 0
-        } catch {
-            stats.decodeErrors += 1
-            noteDecoderSelfReset()
-            noteFeedFailure(error)
-        }
-        collectEncoded(into: &results)
-        return results
+        } catch { stats.decodeErrors += 1; noteDecoderSelfReset(); noteFeedFailure(error) }
+        collectEncoded(into: &results); return results
     }
 
-    /// Caller holds `opLock`. After the decoder reset itself, the bytes of the failing packet are gone
-    /// and its offsets restart at zero: anchor again on the next packet it takes.
     private func noteDecoderSelfReset() {
         guard decoder.selfResetCount != decoderSelfResetsSeen else { return }
-        decoderSelfResetsSeen = decoder.selfResetCount
-        originFrame = nil
-        nextExpectedInputOffset = nil
-        reanchorPending = encoderStartFrame != nil
+        decoderSelfResetsSeen = decoder.selfResetCount; originFrame = nil; nextExpectedInputOffset = nil; reanchorPending = encoderStartFrame != nil
     }
-
-    /// Caller holds `opLock`. The first failure and every `silentFeedPacketThreshold`th after it are
-    /// logged; a run that long is reported once as a bridge that produces nothing.
     private func noteFeedFailure(_ error: Error) {
         consecutiveFeedFailures += 1
         if consecutiveFeedFailures == 1 || consecutiveFeedFailures % Self.silentFeedPacketThreshold == 0 {
-            EngineLog.emit(
-                "[SpatialAudioBridge] feed failed (\(consecutiveFeedFailures) in a row): \(error)",
-                category: .session)
+            EngineLog.emit("[SpatialAudioBridge] feed failed (\(consecutiveFeedFailures) in a row): \(error)", category: .session)
         }
-        guard !decodedNothingReported,
-              consecutiveFeedFailures >= Self.silentFeedPacketThreshold else { return }
-        // One latch with the decoded-nothing report: a decoder that refuses every packet is both.
-        decodedNothingReported = true
-        EngineLog.emit(
-            "[SpatialAudioBridge] ERROR: AE#641 every feed has failed for \(consecutiveFeedFailures) packets: "
-            + "\(stats.summary)", category: .session)
-        onDecoderProducedNothing?(stats)
+        if consecutiveFeedFailures >= Self.silentFeedPacketThreshold { reportDecodedNothing("every feed has failed for \(consecutiveFeedFailures) packets") }
     }
-
-    /// Caller holds `opLock`.
-    private func noteDecodedNothingIfNeeded() {
-        guard !decodedNothingReported, stats.decodedNothing,
-              stats.packetsFedSinceLastEnqueue >= Self.silentFeedPacketThreshold else { return }
+    private func reportDecodedNothing(_ reason: String) {
+        guard !decodedNothingReported else { return }
         decodedNothingReported = true
-        EngineLog.emit(
-            "[SpatialAudioBridge] ERROR: AE#641 the object decoder has produced nothing: "
-            + "\(stats.summary)", category: .session)
+        EngineLog.emit("[SpatialAudioBridge] ERROR: AE#641 \(reason): \(stats.summary)", category: .session)
         onDecoderProducedNothing?(stats)
     }
 
     func settle() -> [UnsafeMutablePointer<AVPacket>] {
-        opLock.lock()
-        defer { opLock.unlock() }
+        opLock.lock(); defer { opLock.unlock() }
         var results: [UnsafeMutablePointer<AVPacket>] = []
-        // Audio the decoder holds for metadata sits before the cut; released here, the cut sees what
-        // it saw before the hold existed, rather than up to 100 ms of it landing in the next segment.
         renderHeldBlocks(into: &results)
-        let settled = sink.settle()
-        wrap(settled.packets, into: &results)
-        noteEncodeErrors(settled.errors)
-        return results
+        let settled = sink.settle(); wrap(settled.packets, into: &results); noteEncodeErrors(settled.errors); return results
     }
 
     func flush() -> [UnsafeMutablePointer<AVPacket>] {
-        opLock.lock()
-        defer { opLock.unlock() }
+        opLock.lock(); defer { opLock.unlock() }
         guard !drainedAtEOF else { return [] }
-        drainedAtEOF = true
-        var results: [UnsafeMutablePointer<AVPacket>] = []
-        // Audio the decoder held back for metadata that never came plays as it is.
-        renderHeldBlocks(into: &results)
-        drainSplitter()
-        encodePending()
+        drainedAtEOF = true; var results: [UnsafeMutablePointer<AVPacket>] = []
+        renderHeldBlocks(into: &results); drainSplitter(); encodePending(); flushLFEMeter()
         logLevels(levelMeter.restart())
-        let finished = sink.finish()
-        wrap(finished.packets, into: &results)
-        noteEncodeErrors(finished.errors)
-        if !results.isEmpty {
-            EngineLog.emit("[SpatialAudioBridge] EOF flush emitted \(results.count) tail packet(s)", category: .session)
-        }
+        let finished = sink.finish(); wrap(finished.packets, into: &results); noteEncodeErrors(finished.errors)
+        if !results.isEmpty { EngineLog.emit("[SpatialAudioBridge] EOF flush emitted \(results.count) tail packet(s)", category: .session) }
         return results
     }
 
     func startSegment() {
-        opLock.lock()
-        defer { opLock.unlock() }
-        decoder.reset()
-        placement?.reset()
-        splitter?.reset()
-        sink.reset()
-        limiter.reset()
-        logLevels(levelMeter.restart())
-        pendingFrames = 0
-        originFrame = nil
-        encoderStartFrame = nil
-        encoderFramesIn = 0
-        nextExpectedInputOffset = nil
-        drainedAtEOF = false
-        decoderSelfResetsSeen = decoder.selfResetCount
-        reanchorPending = false
-        consecutiveFeedFailures = 0
+        opLock.lock(); defer { opLock.unlock() }
+        decoder.reset(); placement?.reset(); splitter?.reset(); sink.reset(); limiter.reset()
+        flushLFEMeter(); logLevels(levelMeter.restart())
+        pendingFrames = 0; originFrame = nil; encoderStartFrame = nil; encoderFramesIn = 0; nextExpectedInputOffset = nil; drainedAtEOF = false
+        decoderSelfResetsSeen = decoder.selfResetCount; reanchorPending = false; consecutiveFeedFailures = 0
+        gainsDirty = true; meterNeedsObserve = true; cachedLFEIndices.removeAll(keepingCapacity: true)
     }
 
     func noteTimelineJump(deltaSeconds: Double) {
-        opLock.lock()
-        defer { opLock.unlock() }
+        opLock.lock(); defer { opLock.unlock() }
         guard deltaSeconds > 0, let start = encoderStartFrame else { return }
         let frames = Int64((deltaSeconds * Double(Self.sampleRate)).rounded())
-        encoderStartFrame = start + frames
-        sink.shift(by: frames)
+        encoderStartFrame = start + frames; sink.shift(by: frames)
     }
 
-    func close() {
-        opLock.lock()
-        defer { opLock.unlock() }
-        // A viewer who hears no heights stops playback: the window they stopped in is the one to log.
-        logLevels(levelMeter.restart())
-        sink.close()
-        cleanup()
-    }
-
-    private func cleanup() {
-        if encoderCodecpar != nil { avcodec_parameters_free(&encoderCodecpar) }
-    }
+    func close() { opLock.lock(); defer { opLock.unlock() }; flushLFEMeter(); logLevels(levelMeter.restart()); sink.close(); cleanup() }
+    private func cleanup() { if encoderCodecpar != nil { avcodec_parameters_free(&encoderCodecpar) } }
 
     // MARK: - Pipeline
 
-    /// Caller holds `opLock`.
+    private func fillOutputOffsets() { let p = output.planes; for c in 0..<p.count { outputOffsetScratch[c] = p[c] + pendingFrames } }
+    private func flushLFEMeter() {
+        guard lfeScratchSamples > 0, lfeScratchFrames > 0 else { lfeScratchSamples = 0; lfeScratchFrames = 0; return }
+        let samples = lfeScratchSamples, frames = lfeScratchFrames; lfeScratchSamples = 0; lfeScratchFrames = 0
+        lfeScratch.withUnsafeBufferPointer { levelMeter.addLFEInput($0.baseAddress!, sampleCount: samples, frames: frames) }
+    }
+    private func publishActivityIfNeeded() {
+        let current = levelMeter.activity
+        guard current != publishedActivity else { return }
+        publishedActivity = current; activityLock.withLock { $0 = current }
+    }
     private func renderHeldBlocks(into results: inout [UnsafeMutablePointer<AVPacket>]) {
         decoder.releaseHeldBlocks()
-        do {
-            while let block = try decoder.nextBlock() {
-                stats.framesDecoded += 1
-                try renderAndEncode(block, into: &results)
-            }
-        } catch {
-            EngineLog.emit("[SpatialAudioBridge] drain of held blocks failed: \(error)", category: .session)
-        }
+        do { while let block = try decoder.nextBlock() { stats.framesDecoded += 1; try renderAndEncode(block, into: &results) } }
+        catch { EngineLog.emit("[SpatialAudioBridge] drain of held blocks failed: \(error)", category: .session) }
     }
 
     private func renderAndEncode(_ block: ObjectAudioDecodedBlock, into results: inout [UnsafeMutablePointer<AVPacket>]) throws {
@@ -443,204 +225,180 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
 
         let rebuilt = placement == nil || block.configurationGeneration != placementGeneration
         if rebuilt {
-            // Whether the presentation has an LFE element at all is the first question a missing-LFE
-            // report asks.
-            EngineLog.emit(
-                "[SpatialAudioBridge] object configuration\(placement == nil ? "" : " changed, placement rebuilt"): "
-                    + BedLevelMeter.configurationSummary(block.roles),
-                category: .session
-            )
-            placement = ObjectAudioPlacement(layout: layout, roles: block.roles)
-            placementGeneration = block.configurationGeneration
+            flushLFEMeter()
+            EngineLog.emit("[SpatialAudioBridge] object configuration\(placement == nil ? "" : " changed, placement rebuilt"): "
+                           + BedLevelMeter.configurationSummary(block.roles), category: .session)
+            placement = ObjectAudioPlacement(layout: layout, roles: block.roles); placementGeneration = block.configurationGeneration; gainsDirty = true
         }
-        levelMeter.observe(roles: block.roles, updates: block.updates, configurationChanged: rebuilt)
-        levelMeter.measureInput(roles: block.roles, planes: block.planes, frameCount: block.frameCount)
-        let activity = levelMeter.activity
-        activityLock.withLock { latestActivity = activity }
-        // Anchor the encoder on the first block after a reset, and keep the encoder's input
-        // contiguous with the source afterwards: a gap the decoder skipped (corrupt access units) is
-        // filled with silence so everything after it stays on its timestamp.
+        if rebuilt || meterNeedsObserve { cachedLFEIndices = block.roles.indices.filter { block.roles[$0] == .lfe } }
+        if rebuilt || meterNeedsObserve || !block.updates.isEmpty {
+            levelMeter.observe(roles: block.roles, updates: block.updates, configurationChanged: rebuilt)
+            meterNeedsObserve = false; publishActivityIfNeeded()
+        }
+        if !cachedLFEIndices.isEmpty {
+            let needed = lfeScratchSamples + cachedLFEIndices.count * block.frameCount
+            if lfeScratch.count < needed {
+                let cap = max(needed, Self.encodeChunkFrames * cachedLFEIndices.count)
+                lfeScratch.reserveCapacity(cap); lfeScratch.append(contentsOf: repeatElement(Float(0), count: cap - lfeScratch.count))
+            }
+            var copiedAny = false
+            lfeScratch.withUnsafeMutableBufferPointer { dst in
+                for idx in cachedLFEIndices where idx < block.planes.count {
+                    (dst.baseAddress! + lfeScratchSamples).update(from: block.planes[idx], count: block.frameCount)
+                    lfeScratchSamples += block.frameCount; copiedAny = true
+                }
+            }
+            if copiedAny { lfeScratchFrames += block.frameCount }
+        }
+
         if encoderStartFrame == nil {
             encoderStartFrame = (originFrame ?? 0) + block.inputFrameOffset
         } else if reanchorPending, let start = encoderStartFrame {
-            // After the decoder's own reset: put this block where the source says it plays.
             reanchorPending = false
-            let target = (originFrame ?? start + encoderFramesIn + Int64(pendingFrames + heldBack))
-                + block.inputFrameOffset
-            place(at: target)
-        } else if let expected = nextExpectedInputOffset, block.inputFrameOffset > expected,
-                  let start = encoderStartFrame {
-            let end = start + encoderFramesIn + Int64(pendingFrames + heldBack)
-            place(at: end + (block.inputFrameOffset - expected))
+            place(at: (originFrame ?? start + encoderFramesIn + Int64(pendingFrames + heldBack)) + block.inputFrameOffset)
+        } else if let expected = nextExpectedInputOffset, block.inputFrameOffset > expected, let start = encoderStartFrame {
+            place(at: start + encoderFramesIn + Int64(pendingFrames + heldBack) + (block.inputFrameOffset - expected))
         }
         nextExpectedInputOffset = block.inputFrameOffset + Int64(block.frameCount)
 
         output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
+        if !block.updates.isEmpty { placement!.apply(block.updates); gainsDirty = true }
         if let bed = block.bed {
             if splitter?.bedRoles != bed.roles || splitter?.folds != bed.folds {
-                drainSplitter()
-                output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
-                splitter = BedRegression(layout: layout, bedRoles: bed.roles, folds: bed.folds)
-                EngineLog.emit(
-                    "[SpatialAudioBridge] every output from the stream's \(bed.roles.count)-channel presentation, "
-                    + "regressed onto the layout (latency \(BedRegression.latency) frames)",
-                    category: .session)
+                drainSplitter(); output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
+                splitter = BedRegression(layout: layout, bedRoles: bed.roles, folds: bed.folds); gainsDirty = true
+                EngineLog.emit("[SpatialAudioBridge] every output from the stream's \(bed.roles.count)-channel presentation, "
+                               + "regressed onto the layout (latency \(BedRegression.latency) frames)", category: .session)
             }
-            placement!.apply(block.updates)
-            placement!.snapshot(into: &gainSnapshot)
-            splitter!.setGains(gainSnapshot)
-            pendingFrames += splitter!.process(
-                elements: block.planes, bed: bed.planes, frameCount: block.frameCount,
-                output: output.planes.map { $0 + pendingFrames })
+            if gainsDirty { placement!.snapshot(into: &gainSnapshot); splitter!.setGains(gainSnapshot); gainsDirty = false }
+            fillOutputOffsets()
+            pendingFrames += splitter!.process(elements: block.planes, bed: bed.planes, frameCount: block.frameCount, output: outputOffsetScratch)
         } else if let splitter {
-            // A block without its bed in a stream that has one: silence on the bed's timeline.
-            placement!.apply(block.updates)
-            pendingFrames += splitter.process(
-                elements: nil, bed: nil, frameCount: block.frameCount,
-                output: output.planes.map { $0 + pendingFrames })
+            fillOutputOffsets()
+            pendingFrames += splitter.process(elements: nil, bed: nil, frameCount: block.frameCount, output: outputOffsetScratch)
         } else {
-            // No bed yet: silence, never the element signals. TrueHD Atmos and DTS:X always carry
-            // their bed in the same frame, so this is a damaged stream.
             if !reportedMissingBed {
                 reportedMissingBed = true
-                EngineLog.emit(
-                    "[SpatialAudioBridge] WARNING: object presentation without a channel presentation, "
-                    + "playing silence until one arrives", category: .session)
+                EngineLog.emit("[SpatialAudioBridge] WARNING: object presentation without a channel presentation, playing silence until one arrives", category: .session)
             }
-            placement!.apply(block.updates)
             for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: block.frameCount) }
             pendingFrames += block.frameCount
         }
-        stats.samplesEnqueued += Int64(block.frameCount)
-        stats.packetsFedSinceLastEnqueue = 0
+        stats.samplesEnqueued += Int64(block.frameCount); stats.packetsFedSinceLastEnqueue = 0
         if pendingFrames >= Self.encodeChunkFrames { encodePending() }
     }
 
-    /// Continue the encoder's input at `target` (a source position in 48 kHz frames): a short gap
-    /// ahead is filled with silence, anything longer or behind restarts the encoder there, so every
-    /// later packet keeps its source position.
     private func place(at target: Int64) {
         guard let start = encoderStartFrame else { return }
-        let end = start + encoderFramesIn + Int64(pendingFrames + heldBack)
-        let gap = target - end
+        let gap = target - (start + encoderFramesIn + Int64(pendingFrames + heldBack))
         if gap == 0 { return }
-        if gap > 0, gap <= Int64(Self.maxSilenceFillFrames) {
-            encodeSilence(frames: Int(gap))
-            return
-        }
-        drainSplitter()
-        encodePending()
-        sink.restart()
-        limiter.reset()
-        encoderStartFrame = target
-        encoderFramesIn = 0
-        EngineLog.emit(
-            "[SpatialAudioBridge] encoder re-anchored \(String(format: "%+.3f", Double(gap) / Double(Self.sampleRate))) s "
-            + "off its running position", category: .session)
+        if gap > 0, gap <= Int64(Self.maxSilenceFillFrames) { encodeSilence(frames: Int(gap)); return }
+        drainSplitter(); encodePending(); sink.restart(); limiter.reset()
+        encoderStartFrame = target; encoderFramesIn = 0
+        EngineLog.emit("[SpatialAudioBridge] encoder re-anchored \(String(format: "%+.3f", Double(gap) / Double(Self.sampleRate))) s off its running position", category: .session)
     }
 
-    /// The longest gap filled with silence rather than by restarting the encoder.
-    private static let maxSilenceFillFrames = sampleRate * 5
-
-    /// In chunks, like rendered audio: a 5 s fill handed over in one piece would hold the encoder
-    /// for its whole length and grow every pooled buffer to it.
     private func encodeSilence(frames: Int) {
         var remaining = frames
         while remaining > 0 {
             let n = min(remaining, max(Self.encodeChunkFrames - pendingFrames, 0))
             if n == 0 { encodePending(); continue }
             output.ensureCapacity(pendingFrames + n, keeping: pendingFrames)
-            if let splitter {
-                pendingFrames += splitter.process(
-                    elements: nil, bed: nil, frameCount: n, output: output.planes.map { $0 + pendingFrames })
-                remaining -= n
-                if pendingFrames >= Self.encodeChunkFrames { encodePending() }
-                continue
-            }
-            for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: n) }
-            pendingFrames += n
-            remaining -= n
-            if pendingFrames >= Self.encodeChunkFrames { encodePending() }
+            if let splitter { fillOutputOffsets(); pendingFrames += splitter.process(elements: nil, bed: nil, frameCount: n, output: outputOffsetScratch) }
+            else { for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: n) }; pendingFrames += n }
+            remaining -= n; if pendingFrames >= Self.encodeChunkFrames { encodePending() }
         }
     }
 
-    /// The frames the splitter still holds, into `output`: before the encoder restarts somewhere else
-    /// or the input ends, so the audio up to there plays in full.
     private func drainSplitter() {
         guard let splitter, splitter.backlog > 0 else { return }
         output.ensureCapacity(pendingFrames + splitter.backlog, keeping: pendingFrames)
-        pendingFrames += splitter.drain(output: output.planes.map { $0 + pendingFrames })
+        fillOutputOffsets(); pendingFrames += splitter.drain(output: outputOffsetScratch); gainsDirty = true
     }
-
-    /// Hand the rendered frames to the encoder's queue. Its packets come back through
-    /// `collectEncoded` on a later call.
     private func encodePending() {
         guard pendingFrames > 0 else { return }
-        let frames = pendingFrames
-        pendingFrames = 0
+        let frames = pendingFrames; pendingFrames = 0
         guard let start = encoderStartFrame else { return }
+        flushLFEMeter()
         limiter.process(output.planes, frameCount: frames)
         let position = start + encoderFramesIn
-        // Where this chunk plays, for the level line: the anchor is a source PTS in 48 kHz frames.
-        logLevels(levelMeter.add(output.planes.map { UnsafePointer($0) }, frameCount: frames,
-                                 startSeconds: Double(position) / Double(Self.sampleRate)))
-        output = sink.submit(output, frames: frames, position: position)
-        encoderFramesIn += Int64(frames)
+        for c in 0..<output.planes.count { outputConstScratch[c] = UnsafePointer(output.planes[c]) }
+        logLevels(levelMeter.add(outputConstScratch, frameCount: frames, startSeconds: Double(position) / Double(Self.sampleRate)))
+        output = sink.submit(output, frames: frames, position: position); encoderFramesIn += Int64(frames)
     }
-
-    /// Caller holds `opLock`. Everything the encoder has finished since the last call.
     private func collectEncoded(into results: inout [UnsafeMutablePointer<AVPacket>], noteFailure: Bool = true) {
-        let encoded = sink.collect()
-        wrap(encoded.packets, into: &results)
-        noteEncodeErrors(encoded.errors, noteFailure: noteFailure)
+        let encoded = sink.collect(); wrap(encoded.packets, into: &results); noteEncodeErrors(encoded.errors, noteFailure: noteFailure)
     }
-
-    /// Caller holds `opLock`. A failed chunk is a gap the pipeline already stepped over; it counts
-    /// as a failed feed for the log.
     private func noteEncodeErrors(_ errors: [Error], noteFailure: Bool = true) {
         guard let first = errors.first else { return }
-        stats.encodeErrors += errors.count
-        if noteFailure { noteFeedFailure(first) }
+        stats.encodeErrors += errors.count; if noteFailure { noteFeedFailure(first) }
     }
-
-    /// The level line, with the limiter's work over the same window when it had any.
     private func logLevels(_ line: String?) {
         guard let line else { return }
         let limited = limiter.takeLimitedFrames()
-        let limiterNote = limited.frames > 0
-            ? String(format: "; limiter reduced %d frames, deepest %.1f dB", limited.frames, limited.deepestDB)
-            : ""
-        EngineLog.emit("[SpatialAudioBridge] \(line)\(limiterNote)", category: .session)
+        let note = limited.frames > 0 ? String(format: "; limiter reduced %d frames, deepest %.1f dB", limited.frames, limited.deepestDB) : ""
+        EngineLog.emit("[SpatialAudioBridge] \(line)\(note)", category: .session)
     }
-
-    /// Wrap stamped encoder packets for the muxer. The pipeline stamps packet k of an encoder run
-    /// at the run's first position plus k·1024, the encoder's priming packets included, because
-    /// AVFoundation presents an APAC packet's audio `leadingFrames` (2048) before its timestamp: it
-    /// counts the priming as part of the stream, the way AVAssetWriter writes it. So the priming
-    /// packets take the anchor's timestamp, their output falls before it and is never heard, and the
-    /// first content frame plays on the source position. Dropping them and stamping the first
-    /// content packet on the anchor played every session 2048 frames (42.7 ms) ahead of the video,
-    /// at load and after every seek (AVPlayer over HLS on macOS 27, with 5.1 APAC since macOS rejects
-    /// 7.1.4, against an ALAC reference; AVAssetReader shows the same 2048 frames for 7.1.4).
     private func wrap(_ packets: [SpatialBedPacket], into results: inout [UnsafeMutablePointer<AVPacket>]) {
-        for packet in packets {
+        for p in packets {
             guard let avpkt = trackedPacketAlloc() else { continue }
-            guard av_new_packet(avpkt, Int32(packet.data.count)) >= 0 else {
-                var p: UnsafeMutablePointer<AVPacket>? = avpkt
-                trackedPacketFree(&p)
-                continue
-            }
-            packet.data.withUnsafeBytes { raw in
-                avpkt.pointee.data.update(from: raw.bindMemory(to: UInt8.self).baseAddress!, count: packet.data.count)
-            }
-            avpkt.pointee.pts = packet.pts
-            avpkt.pointee.dts = packet.pts
-            avpkt.pointee.duration = Int64(packet.frames)
-            if packet.isSync { avpkt.pointee.flags |= AV_PKT_FLAG_KEY }
-            outputBytesLifetime += Int64(packet.data.count)
-            stats.packetsEmitted += 1
-            results.append(avpkt)
+            guard av_new_packet(avpkt, Int32(p.data.count)) >= 0 else { var owned: UnsafeMutablePointer<AVPacket>? = avpkt; trackedPacketFree(&owned); continue }
+            p.data.withUnsafeBytes { if let base = $0.bindMemory(to: UInt8.self).baseAddress, p.data.count > 0 { avpkt.pointee.data.update(from: base, count: p.data.count) } }
+            avpkt.pointee.pts = p.pts; avpkt.pointee.dts = p.pts; avpkt.pointee.duration = Int64(p.frames)
+            if p.isSync { avpkt.pointee.flags |= AV_PKT_FLAG_KEY }
+            outputBytesLifetime += Int64(p.data.count); stats.packetsEmitted += 1; results.append(avpkt)
         }
     }
+}
+
+// MARK: - SoftwareAPACProducer
+
+@available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
+final class SoftwareAPACProducer: SoftwareAudioProducing, @unchecked Sendable {
+    private let bridge: SpatialAudioBridge, sampleRate = Double(SpatialAudioBridge.sampleRate), tap: LazyTapDecoder
+    private let loggedFeedError = OSAllocatedUnfairLock(initialState: false), feedLock = NSLock()
+    private var _feedEpoch: UInt64 = 0
+
+    var objectAudioActivity: ObjectAudioActivity? { bridge.objectAudioActivity }
+    var feedEpoch: UInt64 { feedLock.withLock { _feedEpoch } }
+    var firstBufferPacketBudget: Int { SpatialAudioBridge.silentFeedPacketThreshold }
+
+    init(bridge: SpatialAudioBridge, stream: UnsafeMutablePointer<AVStream>) { self.bridge = bridge; tap = LazyTapDecoder(stream: stream) }
+    func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] { feedLock.withLock { feed(packet) } }
+    func decode(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64) -> [CMSampleBuffer] { feedLock.withLock { epoch == _feedEpoch ? feed(packet) : [] } }
+
+    private func feed(_ packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
+        do { return buffers(from: try bridge.feed(packet: packet)) } catch {
+            if loggedFeedError.withLock({ v -> Bool in defer { v = true }; return !v }) {
+                EngineLog.emit("[SWHost] ERROR: object-audio bridge refused a packet (\(error)); later ones are not logged", category: .swPlayback)
+            }
+            return []
+        }
+    }
+
+    func endOfStream() -> [CMSampleBuffer] { buffers(from: bridge.flush()) }
+    private func buffers(from packets: [UnsafeMutablePointer<AVPacket>]) -> [CMSampleBuffer] {
+        let leading = Int64(bridge.encoderLeadingFrames)
+        var out: [CMSampleBuffer] = []; out.reserveCapacity(packets.count)
+        for encoded in packets {
+            if let data = encoded.pointee.data, encoded.pointee.size > 0,
+               let sample = Self.sampleBuffer(bytes: UnsafeRawBufferPointer(start: data, count: Int(encoded.pointee.size)),
+                                              seconds: Double(encoded.pointee.pts - leading) / sampleRate,
+                                              formatDescription: bridge.packetFormatDescription,
+                                              pcmFrames: bridge.format == .lpcm ? Int(encoded.pointee.duration) : nil) {
+                out.append(sample)
+            }
+            var owned: UnsafeMutablePointer<AVPacket>? = encoded; trackedPacketFree(&owned)
+        }
+        return out
+    }
+    static func sampleBuffer(bytes: UnsafeRawBufferPointer, seconds: Double,
+                             formatDescription: CMAudioFormatDescription, pcmFrames: Int? = nil) -> CMSampleBuffer? {
+        AudioSampleBuffers.make(bytes: bytes, seconds: seconds, formatDescription: formatDescription,
+                                sampleCount: pcmFrames ?? 1, compressedPacket: pcmFrames == nil)
+    }
+    func flush() { feedLock.withLock { _feedEpoch &+= 1; bridge.startSegment() }; tap.flush() }
+    func close() { bridge.close(); tap.close() }
+    func tapBuffers(for packet: UnsafeMutablePointer<AVPacket>, produced: [CMSampleBuffer]) -> [CMSampleBuffer] { tap.buffers(for: packet) }
 }
 #endif
