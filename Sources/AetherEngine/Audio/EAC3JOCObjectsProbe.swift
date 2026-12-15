@@ -57,7 +57,7 @@ final class AtmosDecoderPrimer {
         let startNs = DispatchTime.now().uptimeNanoseconds
         Self.transition(to: .priming(startedUptimeNs: startNs), notify: false)
         let item = AVPlayerItem(url: AtmosOutputActivator.silentAtmosStream)
-        statusObservation = item.observe(\.status, options: [.initial, .new]) { item, _ in
+        statusObservation = item.observe(\.status, options: [.initial]) { item, _ in
             if item.status == .readyToPlay { Self.transition(to: .itemSettled(ready: true, startedUptimeNs: startNs)) }
             else if item.status == .failed { Self.transition(to: .itemSettled(ready: false, startedUptimeNs: startNs)) }
         }
