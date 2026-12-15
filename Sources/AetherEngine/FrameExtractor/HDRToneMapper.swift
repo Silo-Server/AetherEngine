@@ -66,9 +66,9 @@ final class HDRToneMapper: @unchecked Sendable {
         let chain = "zscale=w=\(key.outputWidth):h=\(key.outputHeight):t=linear:npl=100:f=\(key.highQuality ? "bicubic" : "bilinear"),tonemap=tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=pix_fmts=rgba"
         var inputs = avfilter_inout_alloc(), outputs = avfilter_inout_alloc()
         defer { avfilter_inout_free(&inputs); avfilter_inout_free(&outputs) }
-        guard let inputs, let outputs else { return false }
-        outputs.pointee.name = strdup("in"); outputs.pointee.filter_ctx = srcCtx; outputs.pointee.pad_idx = 0; outputs.pointee.next = nil
-        inputs.pointee.name = strdup("out"); inputs.pointee.filter_ctx = sinkCtx; inputs.pointee.pad_idx = 0; inputs.pointee.next = nil
+        guard let inp = inputs, let out = outputs else { return false }
+        out.pointee.name = strdup("in"); out.pointee.filter_ctx = srcCtx; out.pointee.pad_idx = 0; out.pointee.next = nil
+        inp.pointee.name = strdup("out"); inp.pointee.filter_ctx = sinkCtx; inp.pointee.pad_idx = 0; inp.pointee.next = nil
         let parseRet = avfilter_graph_parse_ptr(graph, chain, &inputs, &outputs, nil)
         guard parseRet >= 0 else { EngineLog.emit("[HDRToneMap] parse_ptr failed ret=\(parseRet) chain=\(chain)", category: .swPlayback); return false }
         let configRet = avfilter_graph_config(graph, nil)

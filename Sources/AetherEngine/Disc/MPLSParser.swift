@@ -84,7 +84,7 @@ enum MPLSParser {
             if entryLen >= 1 {
                 switch data[entry] {
                 case 1 where entryLen >= 3: pid = Int(MP4BoxReader.u16(data, at: entry + 1))
-                case 2, 4 where entryLen >= 5: pid = Int(MP4BoxReader.u16(data, at: entry + 3))
+                case 2 where entryLen >= 5, 4 where entryLen >= 5: pid = Int(MP4BoxReader.u16(data, at: entry + 3))
                 case 3 where entryLen >= 4: pid = Int(MP4BoxReader.u16(data, at: entry + 2))
                 default: break
                 }

@@ -6,8 +6,8 @@ import os
 /// On-device Vision recognition of bitmap subtitles (PGS / DVB / DVD) on one persistent serial utility queue.
 enum SubtitleImageOCR {
     private static let executor = Executor()
-    private nonisolated(unsafe) static let deviceRGB = CGColorSpaceCreateDeviceRGB()
-    private nonisolated(unsafe) static let opaqueBlack = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+    private static let opaqueBlack = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
 
     struct Observation: Sendable { let text: String, confidence: Float, visionBox: CGRect }
 
