@@ -73,8 +73,12 @@ extension AetherEngine {
                 case .ended, .error: return
                 case .playing where !status.isBuffering:
                     let handle = LiveTimerWakeHandle()
-                    let deallocGuard = AnyCancellable { handle.wake() }
-                    self?.nativeCancellables.insert(deallocGuard)
+                    weak var deallocGuard: AnyCancellable?
+                    if let engine = self {
+                        let token = AnyCancellable { handle.wake() }
+                        engine.nativeCancellables.insert(token)
+                        deallocGuard = token
+                    }
                     await withTaskCancellationHandler {
                         await withCheckedContinuation { continuation in
                             handle.arm(continuation: continuation) {
@@ -91,7 +95,7 @@ extension AetherEngine {
                     } onCancel: {
                         handle.wake()
                     }
-                    self?.nativeCancellables.remove(deallocGuard)
+                    if let token = deallocGuard { self?.nativeCancellables.remove(token) }
                 default:
                     do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
                     guard let engine = self, let host, !Task.isCancelled, engine.loadGeneration == generation else { return }
