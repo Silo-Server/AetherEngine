@@ -10,7 +10,7 @@ import Dovi
 enum DoviStreamWalker {
 
     struct VideoStream {
-        let demuxer: Demuxer, videoIndex: Int, stream: UnsafeMutablePointer<AVStream>
+        let demuxer: Demuxer, videoIndex: Int32, stream: UnsafeMutablePointer<AVStream>
         var timeBase: AVRational { stream.pointee.time_base }
 
         var extradata: (ptr: UnsafePointer<UInt8>?, size: Int) {
@@ -30,7 +30,7 @@ enum DoviStreamWalker {
                 else { maybePacket = try demuxer.readPacket() }
                 guard let packet = maybePacket else { break }
                 defer { DoviStreamWalker.freePacket(packet) }
-                guard packet.pointee.stream_index == Int32(videoIndex) else { continue }
+                guard packet.pointee.stream_index == videoIndex else { continue }
                 if try !body(packet) { break }
             }
         }
@@ -39,7 +39,7 @@ enum DoviStreamWalker {
             guard demuxer.seek(to: seconds) else { return nil }
             for _ in 0..<maxPackets {
                 guard let p = (try? demuxer.readPacket()) ?? nil else { break }
-                if p.pointee.stream_index == Int32(videoIndex), p.pointee.flags & AV_PKT_FLAG_KEY != 0 { return p }
+                if p.pointee.stream_index == videoIndex, p.pointee.flags & AV_PKT_FLAG_KEY != 0 { return p }
                 DoviStreamWalker.freePacket(p)
             }
             return nil
