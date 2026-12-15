@@ -220,7 +220,8 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private func graceFor(deadline: Double, clockSeconds: Double) -> Double { deadline <= clockSeconds ? 0 : enhancementGrace }
 
     private func subDecoderLossHandler(_ handler: (@Sendable () -> Void)?) -> (@Sendable () -> Void)? {
-        handler == nil ? nil : { [weak self] in self?.reportSessionLost() }
+        guard handler != nil else { return nil }
+        return { [weak self] in self?.reportSessionLost() }
     }
 
     private func reportSessionLost() {
