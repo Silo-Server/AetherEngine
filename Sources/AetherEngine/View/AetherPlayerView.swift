@@ -5,213 +5,103 @@ import AVFoundation
 #if canImport(UIKit)
 import UIKit
 import SwiftUI
+public typealias PlatformBaseView = UIView
 #elseif canImport(AppKit)
 import AppKit
 import SwiftUI
+public typealias PlatformBaseView = NSView
 #endif
 
-/// A single render surface owned by AetherEngine.
-///
-/// The host embeds one instance (UIKit on iOS/tvOS, AppKit on macOS) and
-/// hands it to `engine.bind(view:)`. The engine then attaches whichever
-/// `CALayer` is active for the current source:
-///
-/// - `AVPlayerLayer` for the native AVPlayer path (HEVC, H.264, plus AV1
-///   on devices with hardware AV1 decode).
-/// - `AVSampleBufferDisplayLayer` for the software path driven by
-///   `SoftwarePlaybackHost` (AV1 without hardware decode, VP9, MPEG-4
-///   Part 2, MPEG-2, VC-1).
-///
-/// The view swaps the hosted layer internally on dispatch changes, so the
-/// host never needs to know which backend is rendering. The active layer
-/// can also change across sessions when consecutive sources dispatch to
-/// different paths.
+/// Single render surface owned by AetherEngine. Hosts whichever `CALayer` (`AVPlayerLayer` or
+/// `AVSampleBufferDisplayLayer`) is active for the current source across path switches.
 @MainActor
 public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
-
-    private var hostedLayer: CALayer?
-    /// A layer drawn over `hostedLayer` with the same frame (the AVPlayer-output FEL route's composed picture
-    /// over AVPlayer's suppressed one).
-    private var overlayLayer: CALayer?
-    /// AE#711 follow-up: the picture held over an in-place item swap, above `hostedLayer`.
+    private var hostedLayer: CALayer?, overlayLayer: CALayer?
     private let presenter = HeldStillPresenter()
     private var stillLayer: CALayer? { presenter.layer ?? presenter.playerLayer }
-
-    /// Engine-internal. The engine this view was last bound to, so a dismantling surface can unbind
-    /// from it synchronously and a second engine binding the view can take it over (AE#536).
     weak var bindingEngine: AetherEngine?
 
+    private var pictureFit: CGSize?, pictureArea: CGSize?, clipsBeforeFit: Bool?
+    private var fillArea: CGRect?, fillScaling: PictureScaling = .cover, fillSoftwareSize: CGSize?
+    private var videoRectObservation: NSKeyValueObservation?
+
     #if canImport(UIKit)
-    public override init(frame: CGRect) {
-        super.init(frame: frame)
-        commonInit()
-    }
-
-    public required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        commonInit()
-    }
+    public override init(frame: CGRect) { super.init(frame: frame); commonInit() }
+    public required init?(coder: NSCoder) { super.init(coder: coder); commonInit() }
+    public override func layoutSubviews() { super.layoutSubviews(); applyLayerFrame() }
     #elseif canImport(AppKit)
-    public override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        commonInit()
-    }
-
-    public required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        commonInit()
-    }
+    public override init(frame frameRect: NSRect) { super.init(frame: frameRect); commonInit() }
+    public required init?(coder: NSCoder) { super.init(coder: coder); commonInit() }
+    public override func layout() { super.layout(); applyLayerFrame() }
     #endif
 
     private func commonInit() {
         #if canImport(UIKit)
         backgroundColor = .black
         #elseif canImport(AppKit)
-        wantsLayer = true
-        layer?.backgroundColor = CGColor.black
+        wantsLayer = true; layer?.backgroundColor = CGColor.black
         #endif
     }
 
-    // MARK: - Layout
-
-    #if canImport(UIKit)
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        applyLayerFrame()
-    }
-    #elseif canImport(AppKit)
-    public override func layout() {
-        super.layout()
-        applyLayerFrame()
-    }
-    #endif
-
-    /// The picture's size while picture in picture is active (nil otherwise). A system PiP window
-    /// mirrors the display layer's own geometry, so a layer sized to this view carries the view's aspect
-    /// into the window as offset or clipped video. While set, the software display layer is sized to
-    /// the picture's rectangle for the active gravity instead (aspect-fit, or the larger aspect-fill
-    /// rectangle with this view clipping it), so the window gets a layer of the picture's shape. Under
-    /// `resizeAspect` and `resizeAspectFill` this view looks the same; under `resize` the picture is
-    /// shown undistorted while PiP is up.
-    private var pictureFit: CGSize?
-    /// The size of the macOS system PiP window's picture area while it is known (nil otherwise). It takes
-    /// precedence over `pictureFit`: the layer is laid out at the origin with exactly this size and its
-    /// own gravity fits the picture. The system draws an opaque bar over the top of that window, covering
-    /// part of the picture; its height is not public, so we fit to the whole window and leave the bar
-    /// alone (FB22411168).
-    private var pictureArea: CGSize?
-    /// `clipsToBounds` / `masksToBounds` as the host had it, restored when the fit ends.
-    private var clipsBeforeFit: Bool?
-    /// Sodalite#118: the picture area the engine zooms to cover this view, and the software path's
-    /// presented size (the native path reads its plane off `AVPlayerLayer.videoRect`).
-    private var fillArea: CGRect?
-    private var fillScaling: PictureScaling = .cover
-    private var fillSoftwareSize: CGSize?
-    private var videoRectObservation: NSKeyValueObservation?
-
-    /// Engine-internal. Shape the hosted software layer to the picture (`size` non-nil, PiP active) or
-    /// back to the full view (nil). No-op for a layer that is not a sample buffer layer.
-    func setPictureFit(_ size: CGSize?) {
-        guard pictureFit != size else { return }
-        pictureFit = size
-        #if canImport(AppKit)
-        hostedLayer?.autoresizingMask = layerAutoresizing
-        #endif
-        updateClipping()
-        applyLayerFrame()
-    }
-
-    /// Engine-internal. Lay the hosted software layer out to the PiP window's picture area (`size`
-    /// non-nil) or back to the `pictureFit` / full view layout (nil). Called only on macOS.
+    private var hostLayer: CALayer? { layer }
+    func setPictureFit(_ size: CGSize?) { guard pictureFit != size else { return }; pictureFit = size; syncPictureLayout() }
     func setPictureArea(_ size: CGSize?) {
-        let size = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
-        guard pictureArea != size else { return }
-        pictureArea = size
+        let valid = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+        guard pictureArea != valid else { return }; pictureArea = valid; syncPictureLayout()
+    }
+    private func syncPictureLayout() {
         #if canImport(AppKit)
         hostedLayer?.autoresizingMask = layerAutoresizing
         #endif
-        updateClipping()
-        applyLayerFrame()
+        updateClipping(); applyLayerFrame()
     }
-
-    /// Engine-internal. Zoom the hosted layers so `area` of the picture covers (or fits) this view
-    /// (nil: no zoom).
     func setFill(area: CGRect?, scaling: PictureScaling, softwarePresentationSize: CGSize?, animated: Bool) {
-        fillArea = area
-        fillScaling = scaling
-        fillSoftwareSize = softwarePresentationSize
-        updateClipping()
-        applyFillTransform(animated: animated)
+        fillArea = area; fillScaling = scaling; fillSoftwareSize = softwarePresentationSize
+        updateClipping(); applyFillTransform(animated: animated)
     }
-
-    /// The zoom as a sublayer transform, so the hosted layer, the overlay and a held still move as one
-    /// and their frames stay what the PiP fit lays out. No zoom while a PiP fit shapes the layer: the
-    /// system window mirrors the layer's own geometry, not this view's. nil while the plane is not
-    /// known: a rebuild under a held still clears the software size and a reused native item reports an
-    /// empty `videoRect` for a moment, and dropping to identity there showed the bars for the length of
-    /// the swap, then snapped the zoom back.
     private var fillTransform: CGAffineTransform? {
         guard let area = fillArea, pictureFit == nil, pictureArea == nil else { return .identity }
-        let size = bounds.size
-        let plane: CGRect?
-        if let player = hostedLayer as? AVPlayerLayer {
-            plane = player.videoRect.isEmpty ? nil : player.videoRect
-        } else if let software = fillSoftwareSize {
-            plane = PictureFillGeometry.fitPlane(presentationSize: software, bounds: size)
-        } else {
-            plane = nil
-        }
-        guard let plane else { return nil }
-        return PictureFillGeometry.transform(plane: plane, area: area, bounds: size, scaling: fillScaling)
+        let size = bounds.size, plane: CGRect?
+        if let player = hostedLayer as? AVPlayerLayer { plane = player.videoRect.isEmpty ? nil : player.videoRect }
+        else if let sw = fillSoftwareSize { plane = PictureFillGeometry.fitPlane(presentationSize: sw, bounds: size) }
+        else { plane = nil }
+        return plane.map { PictureFillGeometry.transform(plane: $0, area: area, bounds: size, scaling: fillScaling) }
     }
 
-    /// `resize`: the backing layer's running resize animation (AE#1167). The zoom then follows it
-    /// instead of jumping to the end size's transform.
     private func applyFillTransform(animated: Bool, following resize: CABasicAnimation? = nil) {
+        guard let host = hostLayer, let transform = fillTransform else { return }
         #if canImport(UIKit)
-        let host: CALayer = layer
         let yUp = false
         #elseif canImport(AppKit)
-        guard let host = layer else { return }
-        // The view's own flip, not the layer's flag: AppKit sets a backing layer's `geometryFlipped`
-        // relative to the superview, so inside a flipped SwiftUI host it reads true over a y-up space.
         let yUp = !isFlipped
         #endif
-        guard let transform = fillTransform else { return }
-        let t = PictureFillGeometry.sublayerTransform(transform, bounds: host.bounds,
-                                                      anchorPoint: host.anchorPoint, yUp: yUp)
-        let target = CATransform3DMakeAffineTransform(t)
+        let target = CATransform3DMakeAffineTransform(
+            PictureFillGeometry.sublayerTransform(transform, bounds: host.bounds, anchorPoint: host.anchorPoint, yUp: yUp))
         guard !CATransform3DEqualToTransform(host.sublayerTransform, target) else { return }
         CATransaction.begin()
         if animated {
-            let animation = CABasicAnimation(keyPath: "sublayerTransform")
-            animation.fromValue = NSValue(caTransform3D: host.presentation()?.sublayerTransform ?? host.sublayerTransform)
-            animation.toValue = NSValue(caTransform3D: target)
-            animation.duration = 0.35
-            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            host.add(animation, forKey: "aether.fill")
+            let a = CABasicAnimation(keyPath: "sublayerTransform")
+            a.fromValue = NSValue(caTransform3D: host.presentation()?.sublayerTransform ?? host.sublayerTransform)
+            a.toValue = NSValue(caTransform3D: target); a.duration = 0.35
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            host.add(a, forKey: "aether.fill")
         } else if let resize {
             let from = host.presentation()?.sublayerTransform ?? host.sublayerTransform
             host.add(ResizeFollow.animation(keyPath: "sublayerTransform", from: NSValue(caTransform3D: from),
-                                            to: NSValue(caTransform3D: target), template: resize),
-                     forKey: "aether.fill")
-        } else {
-            // A layout or plane change mid-animation retargets: the old animation would ease to the stale zoom.
-            host.removeAnimation(forKey: "aether.fill")
-        }
-        CATransaction.setDisableActions(true)
-        host.sublayerTransform = target
+                                            to: NSValue(caTransform3D: target), template: resize), forKey: "aether.fill")
+        } else { host.removeAnimation(forKey: "aether.fill") }
+        CATransaction.setDisableActions(true); host.sublayerTransform = target
         CATransaction.commit()
     }
 
     private func observeVideoRect(of layer: CALayer) {
         videoRectObservation = nil
         guard let player = layer as? AVPlayerLayer else { return }
+        // AE#998: never pass .new/.old to KVO observe.
         videoRectObservation = player.observe(\.videoRect, options: []) { [weak self] _, _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    // The plane settles a moment after a rotation's layout pass; ease over what is left of it.
                     #if canImport(UIKit)
                     let resize = ResizeFollow.template(on: self.layer).flatMap { ResizeFollow.remainder(of: $0, on: self.layer) }
                     #else
@@ -223,38 +113,18 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         }
     }
 
-    /// Engine-internal. Re-applies the hosted layer's frame now, for a state it depends on that changed
-    /// without a layout pass (the display layer's gravity). Not a layout pass on macOS during PiP,
-    /// where the layer's autoresizing is off.
-    func refreshHostedLayerFrame() {
-        updateClipping()
-        applyLayerFrame()
-    }
-
+    func refreshHostedLayerFrame() { updateClipping(); applyLayerFrame() }
     #if canImport(AppKit)
-    /// Full-bounds sizing normally, so the layer follows a live window drag. During PiP the layer is
-    /// the picture's rectangle rather than the bounds: it keeps its size and stays centred during a
-    /// drag, and the next layout pass fits it.
     private var layerAutoresizing: CAAutoresizingMask {
-        if pictureArea != nil { return [] }
-        return pictureFit == nil
-            ? [.layerWidthSizable, .layerHeightSizable]
-            : [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
+        pictureArea != nil ? [] : pictureFit == nil
+            ? [.layerWidthSizable, .layerHeightSizable] : [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
     }
     #endif
-
-    /// The aspect-fill rectangle is larger than the view, so the view clips it while the fit is on.
     private var wantsClipping: Bool {
-        // A cover zoom overflows the view on at least one axis, and a fit zoom past painted bars
-        // pushes those bars past it. Only a fit of the whole frame stays inside, and clipping costs
-        // nothing there.
         if fillArea != nil { return true }
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return false }
-        // The area frame can exceed this view, so the view clips it.
-        if pictureArea != nil { return true }
-        return pictureFit != nil && sample.videoGravity == .resizeAspectFill
+        return pictureArea != nil || (pictureFit != nil && sample.videoGravity == .resizeAspectFill)
     }
-
     private func updateClipping() {
         #if canImport(UIKit)
         let current = clipsToBounds
@@ -262,13 +132,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         let current = layer?.masksToBounds ?? false
         #endif
         var target = current
-        if wantsClipping {
-            if clipsBeforeFit == nil { clipsBeforeFit = current }
-            target = true
-        } else if let saved = clipsBeforeFit {
-            clipsBeforeFit = nil
-            target = saved
-        }
+        if wantsClipping { if clipsBeforeFit == nil { clipsBeforeFit = current }; target = true }
+        else if let saved = clipsBeforeFit { clipsBeforeFit = nil; target = saved }
         guard target != current else { return }
         #if canImport(UIKit)
         clipsToBounds = target
@@ -276,110 +141,60 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         layer?.masksToBounds = target
         #endif
     }
-
-    /// Frame for the hosted layer inside `bounds`: the rectangle `content` occupies under `gravity`
-    /// (aspect-fit for `resizeAspect` and `resize`, the larger aspect-fill rectangle for
-    /// `resizeAspectFill`), centred; the full bounds when `content` is nil.
-    nonisolated static func hostedFrame(in bounds: CGRect, fitting content: CGSize?,
-                                        gravity: AVLayerVideoGravity = .resizeAspect) -> CGRect {
+    nonisolated static func hostedFrame(in bounds: CGRect, fitting content: CGSize?, gravity: AVLayerVideoGravity = .resizeAspect) -> CGRect {
         guard let content, content.width > 0, content.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-        let ratios = (bounds.width / content.width, bounds.height / content.height)
-        let scale = gravity == .resizeAspectFill ? max(ratios.0, ratios.1) : min(ratios.0, ratios.1)
-        let size = CGSize(width: content.width * scale, height: content.height * scale)
-        return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                      width: size.width, height: size.height)
+        let rx = bounds.width / content.width, ry = bounds.height / content.height
+        let s = gravity == .resizeAspectFill ? max(rx, ry) : min(rx, ry), w = content.width * s, h = content.height * s
+        return CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
     }
-
-    /// Frame for the layer while the PiP window's picture area is known: origin at zero, the area's size.
-    /// The layer's own gravity fits the picture inside it.
-    nonisolated static func pictureAreaFrame(_ area: CGSize) -> CGRect {
-        CGRect(origin: .zero, size: area)
-    }
-
+    nonisolated static func pictureAreaFrame(_ area: CGSize) -> CGRect { CGRect(origin: .zero, size: area) }
     private var hostedFrame: CGRect {
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return bounds }
-        if let pictureArea { return Self.pictureAreaFrame(pictureArea) }
-        return Self.hostedFrame(in: bounds, fitting: pictureFit, gravity: sample.videoGravity)
+        return pictureArea.map(Self.pictureAreaFrame) ?? Self.hostedFrame(in: bounds, fitting: pictureFit, gravity: sample.videoGravity)
     }
-
     private func applyLayerFrame() {
         guard hostedLayer != nil || stillLayer != nil else { return }
         #if canImport(UIKit)
-        // AE#1167: inside a rotation UIKit animates only this view's backing layer, so the picture's
-        // layers take its animation over; otherwise they move at once, as before.
         let resize = ResizeFollow.template(on: layer)
-        let followed: [CALayer] = resize == nil ? []
-            : ([hostedLayer, overlayLayer, presenter.layer, presenter.playerLayer] as [CALayer?]).compactMap { $0 }
+        let followed: [CALayer] = resize == nil ? [] : [hostedLayer, overlayLayer, presenter.layer, presenter.playerLayer].compactMap { $0 }
         let before = followed.map(\.frame)
         #else
         let resize: CABasicAnimation? = nil
         #endif
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        hostedLayer?.frame = hostedFrame
-        overlayLayer?.frame = bounds
-        presenter.layout(bounds)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        hostedLayer?.frame = hostedFrame; overlayLayer?.frame = bounds; presenter.layout(bounds)
         #if canImport(UIKit)
-        if let resize {
-            for (sublayer, old) in zip(followed, before) {
-                ResizeFollow.follow(sublayer, from: old, to: sublayer.frame, template: resize)
-            }
-        }
+        if let resize { for (sub, old) in zip(followed, before) { ResizeFollow.follow(sub, from: old, to: sub.frame, template: resize) } }
         #endif
         CATransaction.commit()
         applyFillTransform(animated: false, following: resize)
     }
 
-    // MARK: - Engine-only attachment
+    private func insertBelowStill(_ sublayer: CALayer) {
+        if let still = stillLayer { hostLayer?.insertSublayer(sublayer, below: still) } else { hostLayer?.addSublayer(sublayer) }
+    }
 
-    /// Engine-internal. Replace whichever layer is currently hosted with
-    /// `layer`. Synchronous, runs on the main actor, no implicit
-    /// animations so swaps don't flash. Idempotent if the same layer is
-    /// already attached. A previously hosted layer is removed only while it
-    /// still sits in this view: a layer an engine has since presented on
-    /// another surface is not pulled back out of it (AE#536).
     func attach(_ layer: CALayer) {
         if hostedLayer === layer { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let hosted = hostedLayer, hosted.superlayer === self.layer {
-            hosted.removeFromSuperlayer()
-        }
-        #if canImport(UIKit)
-        if let still = stillLayer { self.layer.insertSublayer(layer, below: still) } else { self.layer.addSublayer(layer) }
-        #elseif canImport(AppKit)
-        if let still = stillLayer { self.layer?.insertSublayer(layer, below: still) } else { self.layer?.addSublayer(layer) }
-        // Resize the video layer in lockstep with the view's bounds during a
-        // live window drag. Without this it only catches up on the next layout()
-        // pass, and because an NSView's layer is anchored bottom-left that lag
-        // reads as the image sliding off-center while resizing. Starting at full
-        // bounds with both axes flexible keeps it full-bounds throughout.
-        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        #endif
-        hostedLayer = layer
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if let hosted = hostedLayer, hosted.superlayer === hostLayer { hosted.removeFromSuperlayer() }
+        insertBelowStill(layer); hostedLayer = layer
         #if canImport(AppKit)
         layer.autoresizingMask = layerAutoresizing
         #endif
-        updateClipping()
-        layer.frame = hostedFrame
+        updateClipping(); layer.frame = hostedFrame
         CATransaction.commit()
-        observeVideoRect(of: layer)
-        applyFillTransform(animated: false)
+        observeVideoRect(of: layer); applyFillTransform(animated: false)
     }
 
-    /// Engine-internal. Draws `layer` over the hosted layer, or removes the overlay with nil. Same frame as
-    /// the hosted layer, no implicit animations.
     func attachOverlay(_ layer: CALayer?) {
         if overlayLayer === layer { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let old = overlayLayer, old.superlayer === self.layer { old.removeFromSuperlayer() }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if let old = overlayLayer, old.superlayer === hostLayer { old.removeFromSuperlayer() }
         overlayLayer = layer
         if let layer {
-            #if canImport(UIKit)
-            if let still = stillLayer { self.layer.insertSublayer(layer, below: still) } else { self.layer.addSublayer(layer) }
-            #elseif canImport(AppKit)
-            if let still = stillLayer { self.layer?.insertSublayer(layer, below: still) } else { self.layer?.addSublayer(layer) }
+            insertBelowStill(layer)
+            #if canImport(AppKit)
             layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
             #endif
             layer.frame = bounds
@@ -387,131 +202,130 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         CATransaction.commit()
     }
 
-    /// Engine-internal. Remove the current hosted layer without
-    /// replacement (used on unbind / teardown). Same ownership rule as
-    /// `attach`: a layer that has moved to another surface stays there.
     func detach() {
-        clearStill()
-        attachOverlay(nil)
-        // The PiP layout belongs to the engine that set it; a view bound again later starts clean.
-        pictureFit = nil
-        pictureArea = nil
-        fillArea = nil
-        fillScaling = .cover
-        fillSoftwareSize = nil
-        videoRectObservation = nil
-        applyFillTransform(animated: false)
-        updateClipping()
+        clearStill(); attachOverlay(nil)
+        pictureFit = nil; pictureArea = nil; fillArea = nil; fillScaling = .cover
+        fillSoftwareSize = nil; videoRectObservation = nil
+        applyFillTransform(animated: false); updateClipping()
         guard let hosted = hostedLayer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if hosted.superlayer === self.layer {
-            hosted.removeFromSuperlayer()
-        }
-        hostedLayer = nil
-        updateClipping()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if hosted.superlayer === hostLayer { hosted.removeFromSuperlayer() }
+        hostedLayer = nil; updateClipping()
         CATransaction.commit()
     }
 
-    // MARK: - Held picture
-
-    /// Engine-internal. Lays `frame` over the hosted layer until `clearStill()`, see `HeldStillPresenter`.
-    @discardableResult
-    func showStill(_ frame: CVPixelBuffer, gravity: AVLayerVideoGravity, isHDR: Bool) -> Bool {
-        let host: CALayer? = layer
-        return presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: host, bounds: bounds))
+    @discardableResult func showStill(_ frame: CVPixelBuffer, gravity: AVLayerVideoGravity, isHDR: Bool) -> Bool {
+        presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: hostLayer, bounds: bounds))
     }
-
     func showCompositorStill(file: URL, pastFirstFrameBy offset: Double, gravity: AVLayerVideoGravity,
                              budgetSeconds: Double, deletesFileOnClear: Bool) async -> Bool {
-        let host: CALayer? = layer
-        return await presenter.show(file: file, pastFirstFrameBy: offset, gravity: gravity,
-                                    mount: .sublayer(of: host, bounds: bounds), budgetSeconds: budgetSeconds,
-                                    deletesFileOnClear: deletesFileOnClear)
+        await presenter.show(file: file, pastFirstFrameBy: offset, gravity: gravity,
+                             mount: .sublayer(of: hostLayer, bounds: bounds), budgetSeconds: budgetSeconds, deletesFileOnClear: deletesFileOnClear)
     }
-
-    /// Engine-internal. Removes the held picture, if any. Idempotent.
     func clearStill() { presenter.clear() }
-
     var isHoldingStill: Bool { presenter.isShowing }
 }
 
-// MARK: - Platform base view alias
-
-#if canImport(UIKit)
-public typealias PlatformBaseView = UIView
-#elseif canImport(AppKit)
-public typealias PlatformBaseView = NSView
-#endif
-
-// MARK: - SwiftUI wrapper
-
-#if canImport(UIKit)
 /// SwiftUI surface for embedding AetherEngine playback.
-///
-/// ```swift
-/// AetherPlayerSurface(engine: engine)
-///     .ignoresSafeArea()
-/// ```
-public struct AetherPlayerSurface: UIViewRepresentable {
+@MainActor
+public struct AetherPlayerSurface {
     private let engine: AetherEngine
-
-    public init(engine: AetherEngine) {
-        self.engine = engine
-    }
-
-    public func makeUIView(context: Context) -> AetherPlayerView {
-        let view = AetherPlayerView()
-        engine.bind(view: view)
-        return view
-    }
-
-    public func updateUIView(_ uiView: AetherPlayerView, context: Context) {
-        // #188: when a host swaps its AetherEngine instance at the same structural
-        // position, SwiftUI reuses this platform view and only calls updateUIView,
-        // so the new engine's bind(view:) never runs from makeUIView. Rebinding here
-        // points the new engine at the reused view and re-attaches its layer; bind is
-        // idempotent for the steady-state existing === view case, so this is cheap.
-        engine.bind(view: uiView)
-    }
-
-    public static func dismantleUIView(_ uiView: AetherPlayerView, coordinator: ()) {
-        // AE#536: unbind now, not in a later Task. A surface remounted by identity
-        // is dismantled after the incoming one was bound, and SwiftUI may have
-        // rebound the outgoing view on its way out; unbinding it here hands the
-        // layer back to the incoming view at once. Identity-guarded, so it never
-        // detaches a successor.
-        MainActor.assumeIsolated {
-            uiView.bindingEngine?.unbind(view: uiView)
-        }
-    }
+    public init(engine: AetherEngine) { self.engine = engine }
+}
+#if canImport(UIKit)
+extension AetherPlayerSurface: UIViewRepresentable {
+    public func makeUIView(context: Context) -> AetherPlayerView { let v = AetherPlayerView(); engine.bind(view: v); return v }
+    public func updateUIView(_ uiView: AetherPlayerView, context: Context) { engine.bind(view: uiView) }
+    public static func dismantleUIView(_ uiView: AetherPlayerView, coordinator: ()) { MainActor.assumeIsolated { uiView.bindingEngine?.unbind(view: uiView) } }
 }
 #elseif canImport(AppKit)
-public struct AetherPlayerSurface: NSViewRepresentable {
-    private let engine: AetherEngine
-
-    public init(engine: AetherEngine) {
-        self.engine = engine
-    }
-
-    public func makeNSView(context: Context) -> AetherPlayerView {
-        let view = AetherPlayerView()
-        engine.bind(view: view)
-        return view
-    }
-
-    public func updateNSView(_ nsView: AetherPlayerView, context: Context) {
-        // #188: rebind on update so an engine swap at the same structural position
-        // takes over the reused view. Idempotent for the steady-state case.
-        engine.bind(view: nsView)
-    }
-
-    public static func dismantleNSView(_ nsView: AetherPlayerView, coordinator: ()) {
-        // AE#536: unbind synchronously so the layer moves to a surface bound
-        // after this one instead of waiting for the next session.
-        MainActor.assumeIsolated {
-            nsView.bindingEngine?.unbind(view: nsView)
-        }
-    }
+extension AetherPlayerSurface: NSViewRepresentable {
+    public func makeNSView(context: Context) -> AetherPlayerView { let v = AetherPlayerView(); engine.bind(view: v); return v }
+    public func updateNSView(_ nsView: AetherPlayerView, context: Context) { engine.bind(view: nsView) }
+    public static func dismantleNSView(_ nsView: AetherPlayerView, coordinator: ()) { MainActor.assumeIsolated { nsView.bindingEngine?.unbind(view: nsView) } }
 }
 #endif
+
+/// How a detected picture area meets the view: `.cover` fills both axes, `.fit` touches one axis (Sodalite#118, #271).
+public enum PictureScaling: String, Sendable, Hashable { case cover, fit }
+
+/// Zoom transforms for Fill/Fit when a picture does not fill its coded raster (Sodalite#118, #271).
+public enum PictureFillGeometry {
+    public static let noChangeScale: CGFloat = 1.01
+    public static func fitPlane(presentationSize: CGSize, bounds: CGSize) -> CGRect? {
+        guard presentationSize.width > 0, presentationSize.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+        let s = min(bounds.width / presentationSize.width, bounds.height / presentationSize.height)
+        let w = presentationSize.width * s, h = presentationSize.height * s
+        return CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    }
+    public static func coverTransform(presentationSize: CGSize, area: CGRect, bounds: CGSize) -> CGAffineTransform {
+        transform(presentationSize: presentationSize, area: area, bounds: bounds, scaling: .cover)
+    }
+    public static func coverTransform(plane: CGRect, area: CGRect, bounds: CGSize) -> CGAffineTransform {
+        transform(plane: plane, area: area, bounds: bounds, scaling: .cover)
+    }
+    public static func transform(presentationSize: CGSize, area: CGRect, bounds: CGSize, scaling: PictureScaling) -> CGAffineTransform {
+        fitPlane(presentationSize: presentationSize, bounds: bounds).map { transform(plane: $0, area: area, bounds: bounds, scaling: scaling) } ?? .identity
+    }
+    public static func transform(plane: CGRect, area: CGRect, bounds: CGSize, scaling: PictureScaling) -> CGAffineTransform {
+        guard plane.width > 0, plane.height > 0, area.width > 0, area.height > 0, bounds.width > 0, bounds.height > 0 else { return .identity }
+        let r = CGRect(x: plane.minX + area.minX * plane.width, y: plane.minY + area.minY * plane.height,
+                       width: area.width * plane.width, height: area.height * plane.height)
+        let s = scaling == .cover ? max(bounds.width / r.width, bounds.height / r.height) : min(bounds.width / r.width, bounds.height / r.height)
+        return CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: -s * (r.midX - bounds.width / 2), ty: -s * (r.midY - bounds.height / 2))
+    }
+    public static func planeRect(presentationSize: CGSize, area: CGRect, bounds: CGSize, scaling: PictureScaling = .cover) -> CGRect {
+        guard let p = fitPlane(presentationSize: presentationSize, bounds: bounds) else { return CGRect(origin: .zero, size: bounds) }
+        let t = transform(plane: p, area: area, bounds: bounds, scaling: scaling), cx = bounds.width / 2, cy = bounds.height / 2
+        return CGRect(x: cx + t.a * (p.minX - cx) + t.tx, y: cy + t.d * (p.minY - cy) + t.ty, width: p.width * t.a, height: p.height * t.d)
+    }
+    public static func changesPicture(presentationSize: CGSize, area: CGRect, bounds: CGSize, scaling: PictureScaling = .cover) -> Bool {
+        let t = transform(presentationSize: presentationSize, area: area, bounds: bounds, scaling: scaling)
+        return t.a > noChangeScale || abs(t.tx) > 0.5 || abs(t.ty) > 0.5
+    }
+    public static func sublayerTransform(_ t: CGAffineTransform, bounds: CGRect, anchorPoint: CGPoint, yUp: Bool) -> CGAffineTransform {
+        let s = t.a, dx = bounds.midX - (bounds.minX + anchorPoint.x * bounds.width), dy = bounds.midY - (bounds.minY + anchorPoint.y * bounds.height)
+        return CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: dx - s * dx + t.tx, ty: dy - s * dy + (yUp ? -t.ty : t.ty))
+    }
+}
+
+/// Copies UIKit's backing-layer resize animation onto sublayers so rotations stay in lockstep (AE#1167).
+enum ResizeFollow {
+    @MainActor private static var serial = 0
+    static func template(on layer: CALayer) -> CABasicAnimation? {
+        (layer.animationKeys() ?? []).compactMap { layer.animation(forKey: $0) as? CABasicAnimation }
+            .last { $0.keyPath == "bounds.size" || $0.keyPath == "bounds" }
+    }
+    static func animations(from old: CGRect, to new: CGRect, template: CABasicAnimation) -> [CABasicAnimation] {
+        var out: [CABasicAnimation] = []
+        let sz = CGSize(width: old.width - new.width, height: old.height - new.height)
+        if sz != .zero { out.append(copy(template, keyPath: "bounds.size", from: val(sz), to: val(CGSize.zero))) }
+        let pos = CGPoint(x: old.midX - new.midX, y: old.midY - new.midY)
+        if pos != .zero { out.append(copy(template, keyPath: "position", from: val(pos), to: val(CGPoint.zero))) }
+        return out
+    }
+    static func animation(keyPath: String, from: Any?, to: Any?, template: CABasicAnimation) -> CABasicAnimation {
+        let a = copy(template, keyPath: keyPath, from: from, to: to); a.isAdditive = false; return a
+    }
+    static func remainder(of template: CABasicAnimation, on layer: CALayer) -> CABasicAnimation? {
+        if template.beginTime == 0 { return template.copy() as? CABasicAnimation }
+        let left = template.beginTime + template.duration - layer.convertTime(CACurrentMediaTime(), from: nil)
+        guard left > 0.001 else { return nil }
+        let a = template.copy() as! CABasicAnimation
+        a.beginTime = 0; a.duration = min(left, template.duration); return a
+    }
+    @MainActor static func follow(_ layer: CALayer, from old: CGRect, to new: CGRect, template: CABasicAnimation) {
+        for a in animations(from: old, to: new, template: template) { serial &+= 1; layer.add(a, forKey: "aether.resize.\(a.keyPath ?? "").\(serial)") }
+    }
+    #if canImport(UIKit)
+    private static func val(_ s: CGSize) -> NSValue { NSValue(cgSize: s) }
+    private static func val(_ p: CGPoint) -> NSValue { NSValue(cgPoint: p) }
+    #else
+    private static func val(_ s: CGSize) -> NSValue { NSValue(size: s) }
+    private static func val(_ p: CGPoint) -> NSValue { NSValue(point: p) }
+    #endif
+    private static func copy(_ template: CABasicAnimation, keyPath: String, from: Any?, to: Any?) -> CABasicAnimation {
+        let a = template.copy() as! CABasicAnimation
+        a.keyPath = keyPath; a.fromValue = from; a.toValue = to; a.byValue = nil; a.isAdditive = true; return a
+    }
+}
