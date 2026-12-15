@@ -608,7 +608,7 @@ private final class Stage {
         }
         if let mlOut { lease.hold(mlOut) }; lease.hold(original)
         guard let cb = gpu.queue.makeCommandBuffer() else { throw MetalStageError("no command buffer") }
-        let crop = mlOut != nil ? (ml?.crop ?? (0, 0)) : (picture.x, picture.y)
+        let crop: (x: Int, y: Int) = mlOut != nil ? (ml?.crop ?? (0, 0)) : (picture.x, picture.y)
         func edge(_ ox: Int, _ oy: Int, _ sw: Int, _ sh: Int, _ cx: Int, _ cy: Int, _ band: Int) -> MLEdgeParams {
             MLEdgeParams(srcOriginX: UInt32(ox), srcOriginY: UInt32(oy), srcW: UInt32(sw), srcH: UInt32(sh), cropX: UInt32(cx), cropY: UInt32(cy), band: UInt32(band), pad: 0)
         }
