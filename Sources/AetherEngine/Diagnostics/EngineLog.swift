@@ -19,13 +19,13 @@ public enum EngineLog {
     private static let handlers = OSAllocatedUnfairLock(initialState: Handlers())
 
     public static var handler: ((String) -> Void)? {
-        get { handlers.withLock(\.handler) }
-        set { handlers.withLock { $0.handler = newValue } }
+        get { handlers.withLockUnchecked { $0.handler } }
+        set { handlers.withLockUnchecked { $0.handler = newValue } }
     }
 
     public static var structuredHandler: ((String, Category, Level) -> Void)? {
-        get { handlers.withLock(\.structured) }
-        set { handlers.withLock { $0.structured = newValue } }
+        get { handlers.withLockUnchecked { $0.structured } }
+        set { handlers.withLockUnchecked { $0.structured = newValue } }
     }
 
     static var hasHostHandler: Bool { handlers.withLock { $0.handler != nil || $0.structured != nil } }

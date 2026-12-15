@@ -23,7 +23,7 @@ enum FFmpegLogBridge {
         guard level <= av_log_get_level(), let fmt, let vl else { return }
         let formatted: String = withUnsafeTemporaryAllocation(of: CChar.self, capacity: 1024) { buf in
             buf.initialize(repeating: 0)
-            state.withLock { _ = av_log_format_line2(avcl, level, fmt, vl, buf.baseAddress, Int32(buf.count), &$0.printPrefixState) }
+            state.withLockUnchecked { _ = av_log_format_line2(avcl, level, fmt, vl, buf.baseAddress, Int32(buf.count), &$0.printPrefixState) }
             return buf.withMemoryRebound(to: UInt8.self) { bytes in
                 var len = 0
                 while len < bytes.count, bytes[len] != 0 { len += 1 }

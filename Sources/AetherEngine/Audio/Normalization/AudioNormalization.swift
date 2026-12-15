@@ -187,7 +187,7 @@ final class NormalizationTap: @unchecked Sendable {
 
         fileprivate func prepare(format: AudioStreamBasicDescription) {
             let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0, ch = Int(format.mChannelsPerFrame)
-            lock.withLock { s in
+            lock.withLockUnchecked { s in
                 if let prev = s.processor?.statistics { s.carried = s.carried.merged(with: prev) }
                 guard format.mFormatID == kAudioFormatLinearPCM, isFloat, format.mBitsPerChannel == 32, ch > 0 else {
                     s.processor = nil; s.preparation = .unsupported("format=\(format.mFormatID) flags=\(format.mFormatFlags) bits=\(format.mBitsPerChannel) ch=\(ch)"); return

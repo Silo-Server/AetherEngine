@@ -204,7 +204,7 @@ final class AudioPlaybackHost {
                     let lead = lastEnqueuedEnd - aOut.currentTimeSeconds
                     guard lead > maxBufferAhead else { break }
                     let wait = max(0.05, min(2.0, (lead - lowWaterAhead) / Double(max(aOut.rate, s.lastRate, 0.25))))
-                    wake.wait(for: wait) { flags.withLock { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
+                    wake.wait(for: wait) { flags.withLockUnchecked { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
                 }
             }
 
@@ -218,22 +218,22 @@ final class AudioPlaybackHost {
             }
 
             guard let packet else {
-                if let aDec = audioDecoder, let aOut = audioOutput, flags.withLock({ $0.seekGeneration == seenGen }) {
+                if let aDec = audioDecoder, let aOut = audioOutput, flags.withLockUnchecked({ $0.seekGeneration == seenGen }) {
                     let drained = aDec.drain()
-                    if flags.withLock({ $0.seekGeneration == seenGen }),
+                    if flags.withLockUnchecked({ $0.seekGeneration == seenGen }),
                        drained.allSatisfy({ aOut.enqueue(sampleBuffer: $0, ifEpoch: epochBeforeRead) }) { trackEnd(drained) }
                 }
                 audioDecoder?.flush()
-                while flags.withLock({ !$0.stopRequested && $0.seekGeneration == seenGen }) {
+                while flags.withLockUnchecked({ !$0.stopRequested && $0.seekGeneration == seenGen }) {
                     if !flags.withLock({ $0.isPlaying }) {
-                        wake.wait(for: nil) { flags.withLock { !$0.isPlaying && !$0.stopRequested && $0.seekGeneration == seenGen } }; continue
+                        wake.wait(for: nil) { flags.withLockUnchecked { !$0.isPlaying && !$0.stopRequested && $0.seekGeneration == seenGen } }; continue
                     }
                     let remaining = (lastEnqueuedEnd - 0.25) - (audioOutput?.currentTimeSeconds ?? lastEnqueuedEnd)
                     guard remaining > 0 else { break }
                     let wait = max(0.05, min(1.0, remaining / Double(max(audioOutput?.rate ?? 0, 0.25))))
-                    wake.wait(for: wait) { flags.withLock { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
+                    wake.wait(for: wait) { flags.withLockUnchecked { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
                 }
-                if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
+                if flags.withLockUnchecked({ $0.seekGeneration != seenGen }) { return true }
                 if flags.withLock({ $0.stopRequested }) { return false }
                 let gen = seenGen, endPos = lastEnqueuedEnd
                 Task { @MainActor in
@@ -244,11 +244,11 @@ final class AudioPlaybackHost {
             }
 
             defer { av_packet_unref(packet); av_packet_free_safe(packet) }
-            if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
+            if flags.withLockUnchecked({ $0.seekGeneration != seenGen }) { return true }
 
             if packet.pointee.stream_index == audioStreamIndex, let aDec = audioDecoder, let aOut = audioOutput {
                 let buffers = aDec.decode(packet: packet)
-                if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
+                if flags.withLockUnchecked({ $0.seekGeneration != seenGen }) { return true }
                 for buf in buffers { if !aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) { return true } }
                 trackEnd(buffers)
                 if !flags.withLock({ $0.clockArmed }), !buffers.isEmpty {

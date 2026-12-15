@@ -734,6 +734,7 @@ private final class MLScaler: @unchecked Sendable {
             timerBox.value.cancel()
             let (first, dst, abandonedID) = pass.finish()
             guard first else { if let abandonedID { abandoned.remove(abandonedID) }; return }
+            let dstBox = dst.map(UncheckedSendable.init)
             let deliver: @Sendable () -> Void = { [self] in
                 var times = launchTimes; times.ml += MetalFrameIO.elapsedMs(since: t0)
                 if let error {
@@ -744,8 +745,8 @@ private final class MLScaler: @unchecked Sendable {
                     }
                     gate.signal(); done(.failure(EncodedGPUWork.isBackgroundRefusal(error) ? error : MLPassFailure(underlying: error)), times); return
                 }
-                guard let dst else { gate.signal(); done(.failure(MetalStageError("missing ML destination")), times); return }
-                done(.success(UncheckedSendable(dst)), times); gate.signal()
+                guard let dstBox else { gate.signal(); done(.failure(MetalStageError("missing ML destination")), times); return }
+                done(.success(dstBox), times); gate.signal()
             }
             if inlineDone { deliver() } else { Self.finishQueue.async(execute: deliver) }
         }

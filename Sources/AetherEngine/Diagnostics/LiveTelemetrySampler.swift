@@ -37,12 +37,12 @@ struct SoftwareReadings: Sendable {
 @MainActor
 final class LiveTelemetrySampler {
     typealias NativeRead = @Sendable (AVPlayer, AVPlayerItem) -> NativeAVFReadings
-    typealias SoftwareRead = @MainActor (AetherEngine) async -> SoftwareReadings
+    typealias SoftwareRead = @MainActor @Sendable (AetherEngine) async -> SoftwareReadings
 
     private weak var engine: AetherEngine?
     private var task: Task<Void, Never>?
     private let nativeRead: @Sendable (AVPlayer, AVPlayerItem, Bool, Bool) -> NativeAVFReadings
-    private let softwareRead: @MainActor (AetherEngine, Bool) async -> SoftwareReadings
+    private let softwareRead: @MainActor @Sendable (AetherEngine, Bool) async -> SoftwareReadings
     private let readQueue = DispatchQueue(label: "engine.telemetry.avfread", qos: .utility)
     private var byteWindow = RollingWindow<Int64>(capacity: 10, zero: 0)
     private var frameWindow = RollingWindow<Int>(capacity: 10, zero: 0)
@@ -57,8 +57,16 @@ final class LiveTelemetrySampler {
 
     init(engine: AetherEngine, nativeRead: NativeRead? = nil, softwareRead: SoftwareRead? = nil) {
         self.engine = engine
-        self.nativeRead = nativeRead.map { custom in { @Sendable p, i, _, _ in custom(p, i) } } ?? Self.batchReadNativeAVF
-        self.softwareRead = softwareRead.map { custom in { @MainActor e, _ in await custom(e) } } ?? Self.readSoftwareHost
+        if let nativeRead {
+            self.nativeRead = { @Sendable p, i, _, _ in nativeRead(p, i) }
+        } else {
+            self.nativeRead = Self.batchReadNativeAVF
+        }
+        if let softwareRead {
+            self.softwareRead = { @MainActor @Sendable e, _ in await softwareRead(e) }
+        } else {
+            self.softwareRead = Self.readSoftwareHost
+        }
     }
 
     func start() {
