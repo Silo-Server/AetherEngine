@@ -40,7 +40,7 @@ final class VideoTranscoder: @unchecked Sendable {
     struct Configuration: Equatable, Sendable {
         var codec: VideoTranscodeCodec, width: Int32, height: Int32, isTenBit: Bool, frameRate: Double
         var colorPrimaries: AVColorPrimaries, colorTransfer: AVColorTransferCharacteristic, colorMatrix: AVColorSpace
-        var fullRange: Bool, masteringDisplay: Data?, contentLightLevel: Data?
+        var fullRange: Bool, masteringDisplay: Data? = nil, contentLightLevel: Data? = nil
         var isHDR: Bool { colorTransfer == AVCOL_TRC_SMPTE2084 || colorTransfer == AVCOL_TRC_ARIB_STD_B67 }
         var bitRate: Int {
             VideoTranscoder.targetBitRate(codec: codec, width: Int(width), height: Int(height), frameRate: frameRate, isTenBit: isTenBit)

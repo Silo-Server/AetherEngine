@@ -17,7 +17,7 @@ public struct DiscInspection: Sendable {
 
     public var kind: Kind = .notADisc
     public var iso9660Signature = false, udfAnchor = false, bdmvPresent = false, wrapRecognized = false
-    public var udfParseError: String?, wrapFormatHint: String?
+    public var udfParseError: String? = nil, wrapFormatHint: String? = nil
     public var rootEntries: [String] = [], playlistFiles: [String] = [], selectedTitleClipIDs: [String] = []
     public var streamFiles: [String] = [], dvdVOBFiles: [String] = [], parsedPlaylists: [PlaylistSummary] = []
     public var resolvedM2TSExtentCount = 0, cutPlayItems = 0, selectedTitleIndex = 0

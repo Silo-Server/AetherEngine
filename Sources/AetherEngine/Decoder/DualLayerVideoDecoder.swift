@@ -92,7 +92,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let metadata: FrameSideDataRing.DisplayMetadataPayload, reason: String
     }
     private struct LastGoodRPU {
-        var params: DoviMetalParams?, dmNAL: [UInt8]?, baseLayerNAL: [UInt8]?, rawRPU: [UInt8]?, rawRPUIsFEL = false, borrowedRun = 0
+        var params: DoviMetalParams? = nil, dmNAL: [UInt8]? = nil, baseLayerNAL: [UInt8]? = nil, rawRPU: [UInt8]? = nil, rawRPUIsFEL = false, borrowedRun = 0
     }
     private enum PairingOutcome { case queued, bypass(BypassRequest), compose(ComposeRequest) }
     private enum SlotOutcome { case acquired, retired, stalled }

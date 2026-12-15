@@ -12,7 +12,7 @@ import AetherLibswscale
 /// with GPU P010 + AV1 film grain conversion, optional VideoToolbox hwaccel, and deinterlace/IVTC.
 final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     struct DecodedFormatKey: Equatable {
-        var pixelFormat: Int32, color: ColorDescription, pixelBufferType: OSType = 0, deinterlace: VideoDeinterlace?
+        var pixelFormat: Int32, color: ColorDescription, pixelBufferType: OSType = 0, deinterlace: VideoDeinterlace? = nil
     }
 
     struct OutputFormat: Equatable {
@@ -643,7 +643,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             CVPixelBufferGetBaseAddressOfPlane(pb, 1)?.assumingMemoryBound(to: UInt8.self), nil, nil, nil, nil, nil, nil)
         var dstLs: (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) = (
             Int32(CVPixelBufferGetBytesPerRowOfPlane(pb, 0)), Int32(CVPixelBufferGetBytesPerRowOfPlane(pb, 1)), 0, 0, 0, 0, 0, 0)
-        withUnsafePointer(to: &frame.pointee.data) { sd in withUnsafePointer(to: &frame.pointee.linesize) { sl in
+        _ = withUnsafePointer(to: &frame.pointee.data) { sd in withUnsafePointer(to: &frame.pointee.linesize) { sl in
             withUnsafeMutablePointer(to: &dstData) { dd in withUnsafeMutablePointer(to: &dstLs) { dl in
                 sws_scale(swsContext, UnsafeRawPointer(sd).assumingMemoryBound(to: UnsafePointer<UInt8>?.self),
                           UnsafeRawPointer(sl).assumingMemoryBound(to: Int32.self), 0, Int32(frame.pointee.height),

@@ -113,7 +113,7 @@ struct FrameSideDataRing: Sendable {
     static func isWithinJitter(_ a: Int64, _ b: Int64) -> Bool { distance(a, b).map { $0 <= UInt64(jitterToleranceTicks) } ?? false }
 
     struct DisplayMetadataPayload: Sendable {
-        var composed: [UInt8]?, baseLayer: [UInt8]?, rawRPU: [UInt8]?, rawRPUIsFEL = false
+        var composed: [UInt8]? = nil, baseLayer: [UInt8]? = nil, rawRPU: [UInt8]? = nil, rawRPUIsFEL = false
     }
 
     struct Entry: Sendable {

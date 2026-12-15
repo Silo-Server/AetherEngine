@@ -28,10 +28,10 @@ struct SubtitleChannelState {
 struct SubtitleSessionCarryover: Sendable, Equatable {
     struct SeededExternalTrack: Sendable, Equatable { var id: Int, track: ExternalSubtitleTrack }
     var externalTracks: [SeededExternalTrack] = [], nextExternalOrdinal = 0, hostExplicitSubtitleAction = false
-    var activeSubtitleTrackIndex: Int?, primarySidecarURL: URL?, primarySidecarHeaders: [String: String]?
-    var secondaryTrackIndex: Int?, secondarySidecarURL: URL?, secondarySidecarHeaders: [String: String]?
-    var nativeReapplyOrdinal: Int?, nativeSubtitleRenderingRequested = false, reapplyOrdinalMatchesActiveTrack = false
-    var nativeMarkerOrdinal: Int?
+    var activeSubtitleTrackIndex: Int? = nil, primarySidecarURL: URL? = nil, primarySidecarHeaders: [String: String]? = nil
+    var secondaryTrackIndex: Int? = nil, secondarySidecarURL: URL? = nil, secondarySidecarHeaders: [String: String]? = nil
+    var nativeReapplyOrdinal: Int? = nil, nativeSubtitleRenderingRequested = false, reapplyOrdinalMatchesActiveTrack = false
+    var nativeMarkerOrdinal: Int? = nil
 }
 
 enum SubtitleSelectionRestoreAction: Equatable { case none, reselect(index: Int), sidecar(URL), clear }

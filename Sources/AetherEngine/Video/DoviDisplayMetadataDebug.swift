@@ -21,8 +21,8 @@ final class DoviPinTest: @unchecked Sendable {
     private struct State: Sendable {
         let config: Config
         var scanned = 0, unparseableCount = 0, isDisarmed = false
-        var best: [UInt8]?, bestL1: L1?, bestIndex = 0
-        var pinned: [UInt8]?, pinnedL1: L1?, pinnedSourceIndex = 0
+        var best: [UInt8]? = nil, bestL1: L1? = nil, bestIndex = 0
+        var pinned: [UInt8]? = nil, pinnedL1: L1? = nil, pinnedSourceIndex = 0
         var armedAt: CFAbsoluteTime = 0, lastPhaseWasPinned = false, pendingLogs: [String] = []
     }
 

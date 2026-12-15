@@ -13,7 +13,7 @@ enum DualLayerRouteDecision: Equatable {
     }
 
     struct Geometry: Equatable {
-        var width: Int, height: Int, frameRate: Double?
+        var width: Int, height: Int, frameRate: Double? = nil
         var effectiveFrameRate: Double {
             guard let frameRate, frameRate.isFinite, frameRate > 0 else { return DualLayerRouteDecision.assumedFrameRate }
             return frameRate

@@ -105,7 +105,7 @@ struct PeakLimiter {
 
 struct ObjectAudioDecodedBlock {
     var sampleRate: Int, frameCount: Int, inputFrameOffset: Int64, configurationGeneration: Int, isDiscontinuity = false
-    var roles: [ObjectAudioRole], planes: [UnsafePointer<Float>], updates: [ObjectAudioMetadataUpdate], bed: ObjectAudioBed?
+    var roles: [ObjectAudioRole], planes: [UnsafePointer<Float>], updates: [ObjectAudioMetadataUpdate], bed: ObjectAudioBed? = nil
 }
 struct ObjectAudioBed { var roles: [ObjectAudioRole], planes: [UnsafePointer<Float>], folds: [ObjectAudioBedFold] = [] }
 struct ObjectAudioBedFold: Equatable { var element: Int, plane: Int, gain: Float }
