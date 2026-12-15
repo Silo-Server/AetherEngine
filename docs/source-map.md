@@ -103,38 +103,17 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `AtmosConfirmationWorker.swift` | `LoadOptions.confirmAtmos`: after the session is up, runs the bounded JOC pass on a side demuxer, one E-AC-3 track at a time, and republishes `audioTracks` through a ledger keyed by source and disc title (#214). On a disc it reads the title that plays, and a title switch starts it again. Declined on an origin limited to one request, `sequentialOrigin` and `heldSourceConnection`, rechecked per track. |
-| `AtmosDetectionProbe.swift` | Opt-in bounded E-AC-3 JOC decode pass behind `probeDetectingAtmos`: `AtmosDetectionOptions` caps, one decoder, no playback session (#214). |
+| `AtmosDetectionProbe.swift` | Opt-in bounded E-AC-3 JOC / TrueHD Atmos probe (`probeDetectingAtmos`, `AtmosDetectionOptions`), plus the post-load `LoadOptions.confirmAtmos` confirmation worker that scans E-AC-3 tracks on a side demuxer and republishes `audioTracks` through a per-source/title ledger (#214; declined on single-request origins, `sequentialOrigin` and `heldSourceConnection`). |
 | `AudioAVPlayerHost.swift` | Audio-only path: bare AVPlayer host for whitelisted codecs. Owns the persistent per-player `MPNowPlayingSession` (tvOS / iOS). Publishes the rebuffer axis (`waitingToPlayAtSpecifiedRate` / `AVPlayerItemPlaybackStalled` after first play) that the engine folds into `isBuffering`. |
 | `AudioBridge.swift` | Native path: decode and re-encode per `AudioBridgeMode` (EAC3 5.1 default, or lossless FLAC opt-in) for source codecs that cannot stream-copy into fMP4. Packs 24-bit PCM itself for a layout FLAC cannot label (AE#1120) and for PCM wider than 7.1. |
-| `AudioClockAnchor.swift` | Software path: sample-count PTS anchor so consecutive buffers line up exactly; re-anchors on >100 ms drift (AVSampleBufferAudioRenderer crackle, #89). |
 | `AudioDecoder.swift` | Software path: libavcodec → PCM → `CMSampleBuffer`, with channel-layout tagging that names the resampler's own order (#401). |
-| `AudioDecoderOptions.swift` | How every audible FFmpeg audio decoder opens: AC-3 and E-AC-3 without the stream's dynamic range compression (`drc_scale` 0), as Apple's decoder plays them. |
 | `AudioOutput.swift` | Software path: `AVSampleBufferAudioRenderer` + synchronizer (master clock). |
 | `AudioPlaybackHost.swift` | Audio-only path: FFmpeg demux and decode into `AVSampleBufferAudioRenderer` for codecs off the whitelist. |
 | `AudioTailPadding.swift` | Native path: writes silence in the delivered codec from where a title's audio ends to where its video ends, into the final segment at end of file, because AVPlayer ends an item when its audio runs out (AE#847). Also fills a hole in the middle of a file's audio (`HLSSegmentProducer.fillAudioHole`). A bridged track fills its own holes inside `AudioBridge` (AE#1208). |
-| `SoftwareAtmosRoute.swift` | Software path: the pure choice of how a track's audio reaches the renderer (PCM decode, compressed E-AC-3 JOC, or TrueHD Atmos / DTS:X rendered into a bed as APAC, PCM or binaural stereo), from codec, stream shape, live and `objectAudioRendering`. |
-| `SoftwareAudioProducing.swift` | Software path: what the host asks of whatever turns an audio packet into renderer input. Implemented by `AudioDecoder`, `SoftwareEAC3Passthrough` and `SoftwareAPACProducer`. |
-| `LazyTapDecoder.swift` | The PCM decoder the audio tap reads on a producer that does not decode itself, opened on the first tap. Shared by the three software producers. |
-| `AudioSampleBuffers.swift` | The CMSampleBuffer builder (compressed packet or PCM) the software producers share. |
-| `SoftwareEAC3Passthrough.swift` | Software path: E-AC-3 JOC packets sent compressed to the audio renderer, with the `dec3` format description built from the stream, so the system's Atmos decoder gets the objects. |
-| `AACAudioSpecificConfig.swift` | Reads the `channelConfiguration` of an AAC AudioSpecificConfig and decides when CoreMedia refuses the record because its layout sits in a PCE (AE#1047). |
-| `EAC3JOCObjectsProbe.swift` | Native path: decodes a stream-copied E-AC-3 JOC track's first frames through the system's object decoder and its core decoder. When the core is audible and the objects are exact zeros, the init goes out without the `dec3` JOC extension (`EAC3SampleEntry`), so AVPlayer plays the 5.1 core instead of silence. |
-| `AtmosDecoderPrimer.swift` | Registers the system's Atmos decoders in the process once (by creating an AVPlayer). The renderer needs this before it decodes compressed E-AC-3 as Atmos. |
-| `AudioDelayPolicy.swift` | AE#464: where a host's audio-delay nudge lands on each video route. |
-| `AudioRatePolicy.swift` | Pitch handling for host-driven rate changes on both transport surfaces (#434). |
-| `AudioRouteDescription.swift` | The audio route as one log fragment, shared by every host so native and software logs describe it in the same words. |
-| `AudioTranscodingBridge.swift` | Native path: the protocol the segment producer drives a bridge through. `AudioBridge` and `SpatialAudioBridge` implement it. |
-| `DTSXConfirmation.swift` | #744 follow-up: sets `TrackInfo.isDTSX` from the DTS:X decoder's verdict, kept beyond the session that produced it. |
-| `WidePCMLayout.swift` | Which linear PCM tracks above 8 channels keep their full width (a 7.1.4 or 9.1.6 bed) and the order they leave in. |
-| `FLACChannelLabels.swift` | The channel layouts CoreMedia assumes for a FLAC track in fMP4, which reads no layout of its own, and whether a source's layout is one of them (AE#1120). |
-| `FLACStreamInfo.swift` | Reads the `STREAMINFO` blocksize fields CoreMedia keys FLAC on, and decides when CoreMedia would refuse or mistime the track (AE#764). |
-| `RendererChannelPreference.swift` | Sodalite#256: keeps the session's channel preference from before the first renderer write and hands it back when the last renderer path ends, so the next native title is not sent at the old channel count. Also steps a refused 7.1 preference down to 5.1 instead of leaving the output in stereo. |
-| `RendererClockResume.swift` | AE#549: what a renderer path's `play()` does with a clock the system stopped rather than the host. |
-| `RendererTimeline.swift` | AE#395: the renderer axis (source time minus `origin`) the renderers and their synchronizer run on. |
-| `ResamplerInputParameters.swift` | The input a `SwrContext` was built for, so a context is rebuilt when the frames feeding it change. |
-| `SoftwareEAC3AtmosDecoder.swift` | Software path on tvOS, and on iOS and macOS under a shaping that runs on the bed: decodes E-AC-3 JOC through the system Atmos decoder into the speaker bed and hands it to the renderer as PCM. |
-| `EAC3JOCBedBridge.swift` | AE#923: E-AC-3 JOC on the native path while a shaping runs on the bed. Wraps `SoftwareEAC3AtmosDecoder` (system decode, shaping, timing) and hands its PCM bed to the HLS producer as `ipcm` packets, in place of stream copy. |
+| `AudioPrimitives.swift` | Shared audio decode, resample and packet primitives: `AudioDecoderOptions` (`drc_scale` 0 for AC-3 / E-AC-3), `AudioCodecSession`, `ResamplerInputParameters`, `AudioPCMResampler`, `PCM24Packer`, `AudioConverterPacketInput`, `AudioISOBox`, `AudioSampleBuffers`, `AudioTranscodingBridge`, `SoftwareAudioProducing` and `LazyTapDecoder`. |
+| `AudioPolicies.swift` | Audio codec, route and renderer policies: `AACAudioSpecificConfig` (AE#1047), `AudioClockAnchor` (#89), `AudioDelayPolicy` (AE#464), `AudioRatePolicy` (#434), `AudioRouteDescription`, `DTSXConfirmation` / `ConfirmedTrackLedger` (#744), `FLACChannelLabels` (AE#1120), `FLACStreamInfo` (AE#764), `RendererChannelPreference` (Sodalite#256), `RendererClockResume` (AE#549), `RendererTimeline` (AE#395), `SoftwareAtmosRoute` and `WidePCMLayout`. |
+| `EAC3JOCObjectsProbe.swift` | Native path: decodes a stream-copied E-AC-3 JOC track's first frames through the system's object decoder and its core decoder; when the core is audible and the objects are exact zeros, the init goes out without the `dec3` JOC extension (`EAC3SampleEntry`), so AVPlayer plays the 5.1 core instead of silence. Also houses `AtmosDecoderPrimer`, which registers the system's Atmos decoders once per process. |
+| `SoftwareEAC3AtmosDecoder.swift` | E-AC-3 JOC Atmos delivery on software and shaped-bed native paths: `SoftwareEAC3Passthrough` (compressed E-AC-3 JOC with `dec3` to the audio renderer), `SoftwareEAC3AtmosDecoder` (system Atmos decode to PCM bed on tvOS or under bed shaping), and `EAC3JOCBedBridge` (AE#923: native-path shaped PCM bed as `ipcm` packets). |
 
 ### `Audio/Shaping/`
 
@@ -152,8 +131,7 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `NormalizationGainProcessor.swift` | The track gain and a 5 ms lookahead limiter at -1 dBFS on Float32 PCM, interleaved or planar, with its statistics (Sodalite#242). The FFmpeg audio host runs it in `AudioDecoder`. |
-| `NormalizationTap.swift` | The same processor inside an `AVPlayerItem` through an `MTAudioProcessingTap` on its `AVAudioMix`, for `AudioAVPlayerHost`. |
+| `AudioNormalization.swift` | `NormalizationGainProcessor` (per-track loudness gain and 5 ms lookahead limiter at -1 dBFS on Float32 PCM, interleaved or planar, run in `AudioDecoder`, Sodalite#242) and `NormalizationTap` (the same processor inside an `AVPlayerItem` through an `MTAudioProcessingTap` on its `AVAudioMix`, for `AudioAVPlayerHost`). |
 
 ### `Audio/Spatial/`
 
@@ -185,16 +163,9 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `AudioTapController.swift` | Lifecycle owner for one tap: owns the `AsyncStream` continuation and (native path) the `LoopbackAudioReader`. One per engine; installing again replaces it (#95). |
-| `AudioTapDecoder.swift` | FFmpeg decode of tap packets into mono Float32 48 kHz `AVAudioPCMBuffer`s (lazy resampler, own lock discipline). |
-| `AudioTapPCMConverter.swift` | Software path: `AVAudioConverter` sink mirroring `AudioDecoder` PCM into the tap's mono 48 kHz format. Carries the source channel layout and checks the mixdown itself (#400). |
-| `AudioTapTypes.swift` | `AudioTapBuffer` value type (single-consumer `@unchecked Sendable`) and the pure loopback pacing decision. |
-| `AudioTapHLSVariantResolver.swift` | Remote-HLS tap: finds the active audio rendition / muxed variant from the master playlist (#95). |
-| `AudioTapHLSFetcher.swift` | Remote-HLS tap: segment fetch and AES-128 clear-key decrypt for self-contained TS / fMP4 segments (#95). |
-| `AudioTapHLSReader.swift` | Remote-HLS tap worker: follows the playhead and decodes fetched segments (VOD and live) (#95). |
-| `AudioTapReaderSelection.swift` | Pure per-session reader choice (loopback, software sink, remote HLS, or none) behind `audioTapHasDeliverySource` (#95). |
-| `LoopbackAudioReader.swift` | Native-path tap worker: pulls fMP4 segments from `SegmentCache` near the playhead and decodes their audio out-of-band on a utility thread (cannot stall playback). |
-| `AudioTapMonotonicGate.swift` | Keeps `sourceTime` strictly increasing and non-overlapping across consecutive tap buffers. SpeechAnalyzer ends its input loop on the first overlap, and decoder priming at segment seams produces small backward steps (#95 follow-up). |
+| `AudioTapPipeline.swift` | Audio tap decode, conversion, gating and lifecycle (#95): `AudioTapDecoder` / `AudioTapSegmentDecoder` (FFmpeg decode to mono Float32 48 kHz `AVAudioPCMBuffer`s), `AudioTapPCMConverter` (software-path PCM mirror, #400), `AudioTapMonotonicGate` / `AudioTapMonotonicFilter` (keeps `sourceTime` strictly increasing and non-overlapping across segment seams) and `AudioTapController` (owns the `AsyncStream` continuation and reader lifecycle). |
+| `AudioTapReaders.swift` | Audio tap reader selection and workers (#95): `AudioTapReaderSelection` (loopback, software sink, remote HLS or none behind `audioTapHasDeliverySource`), `AudioTapHLSVariantResolver`, `AudioTapHLSFetcher` (segment fetch and AES-128 clear-key decrypt), `LoopbackAudioReader` (native-path out-of-band `SegmentCache` reader) and `AudioTapHLSReader` (remote-HLS playhead worker). |
+| `AudioTapTypes.swift` | `AudioTapChannels`, `AudioTapBuffer` value type (single-consumer `@unchecked Sendable`), `AudioTapHeldBuffers` and the pure loopback pacing decision (`AudioTapPacing`). |
 
 ## `Decoder/`
 
@@ -252,26 +223,18 @@ Notes:
 | File | What it does |
 | --- | --- |
 | `AVIOProvider.swift` | Internal seam over a custom-AVIO byte source. `AVIOReader` and `CustomIOReaderBridge` both plug into the Demuxer through it, including the bounded-seek read deadline and the resolved byte size behind the byte-estimate seek fallback (#112). |
-| `AVIOReader.swift` | URLSession-backed `avio_alloc_context` with three modes. See note. |
-| `AVIOReader+ForwardOnly.swift` | The forward-only half of `AVIOReader`: the sequential read, the background streaming download and its URLSession delegate. |
-| `ResidentSpan.swift` | Bytes already in memory that a read can be served from without a round trip: the open window kept across a parse seek, and the speculative tail fetch. Not a cache (no fetch on miss, no eviction, no block alignment); it either covers an offset or it does not (#281). |
-| `RangeHonestyProbe.swift` | Checks a ranged reconnect against bytes already held. The request starts a few KB early, and delivery waits until those KB match. A mismatch latches the reader into failing reads and records the origin, so the session fails as `sourceFabricatesRanges` instead of playing another chunk's bytes (AE#958). |
-| `ContentRange.swift` | One parser for a `Content-Range: bytes first-last/total` value, used by every ranged reader so they agree on case, order and the total (audit DMX-R202). |
+| `AVIOReader.swift` | URLSession-backed `avio_alloc_context` with three modes, including the forward-only sequential read and background streaming download. See note. |
+| `AVIOReaderSupport.swift` | Consolidated `AVIOReader` and probe support types: `ChunkedByteWindow` (AE#619), `ContentRange` (DMX-R202), `ResidentSpan` (#281), `SourceThrottle`, `ConnStartLogGate`, `RangeHonestyProbe` / `FabricatedRangeOrigins` (AE#958), `FragmentedLiveIndexTrim`, `SourceContentLengthCache` (#112), `SourceSizeProbeScope` and `ProbeRangeGrowth` (AE#927). |
+| `HTTPTransferPrimitives.swift` | Shared HTTP delegate and transfer plumbing: `redirectPreservingHeaders`, `PersistentTransfer`, `EngineHTTPDelegate` (TLS trust, redirect header scrubbing, task metrics), `BoundedHTTPFetch` (bounded, clamped and header-only single requests) and `StreamingHTTPTransfer` (chunk-by-chunk streaming with `OriginRequestBudget` ticket release). |
 | `CustomIOReaderBridge.swift` | Bridges a host-supplied `IOReader` into `avio_alloc_context` read / seek callbacks, with the same read deadline and reversible read abort as `AVIOReader`, so bounded seeks also bound (and unwedge) disc-adapter sources. |
-| `FragmentedLiveIndexTrim.swift` | Keeps the `mp4` demuxer's index bounded on an endless fMP4 stream: at a segment end the source reports, with the AVIO buffer consumed, the byte position is set to 0 and the demuxer drops its index. |
 | `FragmentedMP4RandomAccess.swift` | A fragmented MP4's video random-access points from its `mfra`, read before the open so the demuxer can index the file lazily, and the check that puts them on the index axis. |
 | `Demuxer.swift` | libavformat wrapper: seek, bounded seek, byte-estimate positioning fallback, per-open probe budgets. See note. |
 | `RedirectHeaderPolicy.swift` | Which headers are replayed on a redirect, for `AVIOReader` and every other engine session (audit NET-108, NET-109). See note. |
 | `SlowReadDiagnostics.swift` | One-shot explanation of a very slow `AVIOReader.read()` (detour fetch / connStall / reconnect / backoff / dropped-generation bytes), #93 restart latency. |
-| `SourceThrottle.swift` | Pure virtual-clock leaky-bucket rate limiter on the source read path (slow-CDN simulation for `aetherctl --throttle`). Unit-testable without sleeping. |
-| `SourceContentLengthCache.swift` | Remembers a source URL's resolved total byte length across demuxer opens, so a subtitle side demuxer opening the same origin later inherits the size the video producer already resolved (#112). |
-| `ChunkedByteWindow.swift` | AE#619: the persistent reader's byte window as the chunks the connection delivered, so dropping the head copies nothing. |
-| `ConnStartLogGate.swift` | Decides which `conn start` lines a reader writes, so a fast forward walk does not flood the host log. |
 | `HeldSourceConnection.swift` | #377: the read path behind `LoadOptions.heldSourceConnection`, one long-lived connection instead of a range per refill. |
 | `OriginRequestBudget.swift` | #377: one request budget per origin shared by every pool the reader fetches on, plus the transport log. |
 | `RequestHeaderStore.swift` | AE#792: a session's request headers as one value every reader reads at request time, so a rotated token reaches them all. |
 | `LiveReopenAlignment.swift` | Where a fresh `AVIOContext` starts reading when a retained live reader is rebuilt (AE#460 follow-up). |
-| `SourceSizeProbeScope.swift` | One file-size discovery with its delayed workers and requests, cancelled and joined as a unit under one deadline. |
 | `SourcePrewarmFetcher.swift` | #551: fetches a source's head (and tail where useful) before it plays; `SourcePrewarmReport` says what a warm did. |
 | `SourcePrewarmPlan.swift` | #551: which tail a warm still has to fetch once its head is in, only for layouts that will look for it. |
 | `SourcePrewarmStore.swift` | #551: holds prewarmed bytes until a `load()` of the same URL takes them. |
@@ -302,25 +265,18 @@ Notes:
 | --- | --- |
 | `EngineDiagnostics.swift` | `engine.diagnostics`: timer-sampled values (`liveTelemetry`) as a separate `ObservableObject`. |
 | `EngineLog.swift` | Gated OSLog output with severity levels (`.verbose` is suppressed from the default and from the host handler). |
-| `FFmpegLogBridge.swift` | `av_log_set_callback` funnel: FFmpeg's internal warnings come out through `EngineLog`. |
+| `FFmpegLogBridge.swift` | `av_log_set_callback` funnel into `EngineLog`, `FFmpegRuntimeCheck` (witnesses which FFmpeg answers in this process) and `fourccString` (printable FourCC rendering for codec-tag diagnostics). |
 | `LiveTelemetry.swift` | Value type emitted at 1 Hz. See note. |
-| `FourCC.swift` | Printable FourCC rendering for codec-tag diagnostics. |
 | `LiveTelemetrySampler.swift` | @MainActor 1 Hz sampler that reads existing subsystem counters and builds `LiveTelemetry` snapshots. |
 | `PacketBalanceTracker.swift` | Process-wide AVPacket alloc/free balance counter for leak diagnostics. |
-| `SubtitlePrefetchTelemetry.swift` | Live gauge for the #151 forward prefetcher (lead, park, link yield, exit reason), plus the #250 fence its banked read position belongs to. |
-| `SubtitleResolutionStatement.swift` | Value and formatter for the #250 line: the decode window clamped to a fenced harvest frontier, with the frontier's source (`via=prefetch\|eof\|pump`) alongside so the number's worth is clear. |
+| `SubtitleResolutionStatement.swift` | Subtitle pipeline telemetry statements: `SubtitleResolutionStatement` (#250 decode window clamped to a fenced harvest frontier), `SubtitleDeliveryStatement` (#357 per-tick drain outcome; see note) and `SubtitlePrefetchTelemetry` (#151 forward prefetcher gauge and fence). |
 | `PacketTimingProbe.swift` | Offline differential probe (#93 judder): raw demuxer packet timing per open profile, before NOPTS repair and muxing. Backs `aetherctl pktdump`. |
 | `AudioTapProbe.swift` | Headless native-session tap check (#95): `LoopbackAudioReader` decode to mono 48 kHz WAV. Backs `aetherctl audiotap`. |
-| `AVFoundationOffMain.swift` | Off-main hop for batched synchronous AVFoundation property reads (#134). Figplayer-backed getters are sync XPC round trips, and a busy media server would otherwise block the main thread into a watchdog kill. |
-| `AVPlayerItemDiagnostics.swift` | Item-bound log snapshots, merged notification/failure reads, bounded shared admission and asynchronous counter retirement. |
-| `MallocBlockCensus.swift` | In-process census of live malloc blocks by size class (#220), so a step in resident memory can name the allocation instead of guessing it from a block count and a total. |
-| `MallocBlockCensusTrigger.swift` | Captures that census when memory jumps. Every recorded kill is flat and then steps inside a single 30 s memprobe sample, so a periodic sampler can never catch the allocation (#220). |
+| `AVPlayerItemDiagnostics.swift` | `AVFoundationOffMain` (off-main hop for batched synchronous AVFoundation / Figplayer XPC property reads, #134), item-bound log snapshots, merged notification/failure reads, bounded shared admission and asynchronous counter retirement. |
+| `MallocBlockCensus.swift` | In-process census of live malloc blocks by size class (#220), jump-triggered census capture (`startTriggerWatch`) and `VMRegionCensus` (per-`user_tag` delta of dirty + swapped pages in `phys_footprint`, AE#445). |
 | `ThreadCPUSampler.swift` | CPU time per thread group between two samples (consumed time, including ended threads): the `cpuprobe` line next to every memprobe. Public, so a host can profile its UI from a field log. |
 | `PerFrameBenchmark.swift` | `AetherEngine.runPerFrameBenchmarks` (AE#957): per-frame time of the software path's frame work, the frame chain and the upscale stage. Backs `aetherctl bench`. |
-| `VMRegionCensus.swift` | Per-`user_tag` census of the dirty + swapped pages `phys_footprint` counts, as a delta against the session's first tick. Names the region a rising footprint rose in when every itemized bucket (heap census included) is flat, which is where AE#445 kept ending up. |
-| `SubtitleDeliveryStatement.swift` | Value and formatter for the #357 line. See note. |
 | `LogRedaction.swift` | Strips credentials (tokens in URL queries, auth headers) out of a line before `EngineLog` emits it. |
-| `FFmpegRuntimeCheck.swift` | Witnesses which FFmpeg answers in this process, so a second FFmpeg in the host's link is caught. |
 | `SourceNetworkDiagnostics.swift` | Public observer of real source requests, tagged with a playback and attempt id. No headers or bodies. |
 | `PlayedMediaLedger.swift` | AE#514: media bytes keyed by presentation time, so bitrate is metered from what the playhead crossed, not what was transferred. |
 | `VideoFrameProgress.swift` | Whether the video presentation is actually advancing, judged apart from a progressing audio or item clock. |
@@ -330,7 +286,7 @@ Notes:
 Notes:
 
 - **`LiveTelemetry.swift`.** Instant / average bitrate, buffer, network, dropped frames, observed FPS, A/V sync gap, plus subsystem byte counters. The software path reports its own read bytes, throughput, reader runway (`readerWindowAheadBytes`), decoded cushion (`displayCushionSeconds`) and dropped / late frames (#306). `forwardBufferSeconds` stays nil there, because a pump held back by the renderer has no seconds-deep reservoir to report.
-- **`SubtitleDeliveryStatement.swift`.** States what a drain tick did with the packets it found, so "nothing appeared on screen" can be attributed from outside instead of guessed from a missing log line. `harvestHole` names the tick that decoded nothing on purpose, which would otherwise read as `empty` (#362). `landingWithheld=` counts the sets refused the landing because the ground between them and the playhead was never read (#416).
+- **`SubtitleResolutionStatement.swift` (`SubtitleDeliveryStatement`).** States what a drain tick did with the packets it found, so "nothing appeared on screen" can be attributed from outside instead of guessed from a missing log line. `harvestHole` names the tick that decoded nothing on purpose, which would otherwise read as `empty` (#362). `landingWithheld=` counts the sets refused the landing because the ground between them and the playhead was never read (#416).
 
 ## `Disc/`
 
@@ -384,10 +340,8 @@ Notes:
 | `IOReader.swift` | Public custom byte-source protocol and `MediaSource` (the `load(source:)` input). |
 | `DataIOReader.swift` | Ready-made in-memory `IOReader` over an immutable `Data` buffer. |
 | `FileIOReader.swift` | Seekable `IOReader` over a local file via `FileHandle` (multi-GB ISO images). |
-| `HTTPDiscIOReader.swift` | Seekable `IOReader` over a remote HTTP(S) disc image with adaptive read-ahead (the network counterpart to `FileIOReader`). |
-| `ProgressiveRangeStream.swift` | `HTTPDiscIOReader`'s playback path: a bounded FIFO over ranges of up to 64 MiB whose bytes reach the demuxer as they arrive (#1007). Once it has run, a seek pays one base-size fetch and the continuation streams again. Each stream logs one summary line at close (rate while not held, ranges, worst time to first byte, holds, read waits). |
+| `HTTPDiscIOReader.swift` | Seekable `IOReader` over a remote HTTP(S) disc image with adaptive read-ahead (the network counterpart to `FileIOReader`), plus `ProgressiveRangeStream` (its bounded FIFO playback path over ranges of up to 64 MiB, #1007). |
 | `ProbeIOReader.swift` | Wraps a probe's readers (plain, HTTP, disc folder) so every read counts against its `ProbeControl` and can be cancelled. |
-| `ProbeRangeGrowth.swift` | AE#927: range sizing for a controlled probe's seekable reads, doubling while reads continue. |
 
 ### `IO/DASH/`
 
@@ -574,12 +528,10 @@ Notes:
 | `HLSVideoEngine+SegmentPlanning.swift` | Native path: keyframe / uniform segment plans, extradata and AAC fixups. |
 | `HLSVideoEngine+LiveReopen.swift` | Native path: live source-loss recovery (capped-backoff reopen on the same timeline), and the VOD backpressure-wedge re-anchor plus consumer re-engage nudge. The nudge re-reads the rendered position at nudge time, so the zero-tolerance seek never lands behind the on-screen frame (#115). |
 | `CodecRoutePolicy.swift` | Native path: DV / HDR / codec routing decisions (track types, CODECS strings, VIDEO-RANGE). |
-| `AnnexB.swift` | The one Annex-B NAL scanner (3- and 4-byte start codes, leading bytes skipped, trailing zeros trimmed, empty NALs dropped). Every NAL walker goes through it. |
-| `AnnexBSampleConverter.swift` | Native path: the session muxer rewrites Annex-B HEVC samples to length-prefixed NALs, keeping in-band VPS/SPS/PPS. movenc's own conversion under `hvc1` drops them, so a stream that sends a new PPS mid-title stopped decoding at the change (PR #703). |
+| `AnnexB.swift` | Foundation-only bitstream and NAL primitives: the Annex-B NAL scanner (3- and 4-byte start codes, streaming `forEachNALUnit`), `RBSP` (stack-buffered unescape, escape and `forEachSEIMessage`) and word-buffered MSB-first `BitReader`. |
 | `HEVCConformanceCrop.swift` | tvOS native path on AppleTV18 and later: clears the SPS conformance window of HEVC coded 3840x2176 and cropped to 2160, in the init segment and in-band, because that Apple TV restarts on it; the muxer crops with `clap` instead (PR #1072). Older models keep the window, since the `clap` does not crop PQ HDR (AE#1094). |
 | `FelCurves/` | `DolbyVisionFelCurves` trait. See note. |
-| `DoviRpuConverter.swift` | libdovi RPU surgery for both routes. See note. |
-| `DoviRpuGapFiller.swift` | Native path: appends the last RPU to Dolby Vision frames that carry none, which Apple's decoder drops along with every frame that references them. |
+| `DoviRpuConverter.swift` | libdovi RPU surgery for both routes, plus `DoviRpuGapFiller` (appends the last RPU to Dolby Vision frames that carry none, which Apple's decoder otherwise drops). See note. |
 | `DoviRpuConverter+Probe.swift` | Diagnostic DV-conversion probe (`doviConvertProbe` / `DoviConvertProbeResult`); backs `aetherctl dovitest`. |
 | `HEVCPictureOrderCount.swift` | H.265 picture order count (8.3.1) of one layer from parameter sets and first slice headers, without decoding; nil for anything it cannot follow (#702). |
 | `DoviDisplayMetadata.swift` | Software FEL path (`DualLayerDolbyVision` trait): sets `DolbyVisionRPUData` (the Profile 8.1 RPU without its NAL header) and `DolbyCompatibilityID` (the CFString "1", never a number) on every emitted buffer, or clears both. tvOS consumes them in backboardd. |
@@ -611,8 +563,7 @@ Notes:
 | `MP4SegmentMuxer.swift` | Native path: session-long fragmented-MP4 muxer (`+empty_moov+default_base_moof+frag_custom+delay_moov`). |
 | `AACPrimingEditList.swift` | Native path: the fixed "trim nothing" `elst` an AAC track gets in the init when its source states its priming, so CoreMedia does not take 2112 samples off a second time and play the audio early (Sodalite#267). |
 | `InitSegmentBoxes.swift` | The box walk and size-keeping splice the init rewrites share (`APACSampleEntry`, `AACPrimingEditList`). |
-| `VideoNALUnits.swift` | Walks the NAL units of an H.264 / HEVC packet in either framing, giving each unit's full span (prefix or start code included) and its payload, for passes that read or rewrite single units. |
-| `NALUnitChain.swift` | Last-stage payload guard before the fMP4 mux: cuts a length-prefixed NAL chain at its last complete unit when it overruns a sample (AE#561), and removes incomplete one-byte HEVC headers while preserving valid payloads (#960). |
+| `NALUnitChain.swift` | Unified packet NAL walker and rewriters: `PacketNALPass` / `VideoNALUnits` (framing-agnostic unit spans and single-pass inspection), `AnnexBSampleConverter` (Annex-B HEVC to length-prefixed NALs keeping in-band VPS/SPS/PPS, PR #703) and `NALUnitChain` (truncation guard, AE#561, and incomplete one-byte HEVC header removal, #960). |
 | `AudioLanguageMap.swift` | Native path: the ISO 639-2/T code an audio track is declared with in the master's `EXT-X-MEDIA:TYPE=AUDIO` rendition and written into its `mdhd` (AE#458). See note. |
 | `FragmentSplitter.swift` | Native path: splits the mp4 muxer's avio output into `init.mp4` (ftyp+moov) and per-segment moof+mdat files. |
 | `PacketRingBuffer.swift` | Live path: keyframe-indexed, disk-spooled packet ring behind the software DVR rewind. Append-only chunk files, a 24-byte index record per packet, eviction by time and by the session retention budget, evict-and-retry when the volume or quota is full. |
@@ -645,12 +596,9 @@ Notes:
 | `StereoVideoSignal.swift` | `StereoPresentation` (`LoadOptions.stereoPresentation`), `VideoStereoLayout` (what the source declares, `sourceVideoStereoLayout`) and how the native path signals frame-packed 3D in the served HLS. |
 | `HDR10PlusDetectionProbe.swift` | `probe(url:detecting:)`: the opt-in HDR10+ / HDR Vivid pre-playback scan, its bounds and `ProbeDetail`. |
 | `VideoPacketMetadata.swift` | `VideoPacketMetadata` and its observer: each muxed packet's Dolby Vision RPU unit and HDR10+ T.35 payload, read by the producer before the packet is changed. |
-| `HDR10PlusStrip.swift` | `HDR10PlusHandling` and the in-place removal of the ST 2094-40 SEI messages (re-escaping the units that keep other messages) and side data behind `LoadOptions.hdr10PlusHandling = .strip`. |
-| `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ confirmation from T.35 SEI / OBU or Matroska side data, for playback and the probe. |
-| `ForcedDolbyVisionHDR10Plus.swift` | Sodalite#245: when the load reads the head of the stream for HDR10+, and when the forced Dolby Vision route (AE#455) steps aside for it. |
+| `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ (ST 2094-40) and HDR Vivid (`HDRVividMetadataScan`, #699) confirmation from T.35 SEI / OBU or Matroska side data, plus `HDR10PlusHandling` and in-place `stripHDR10Plus` removal behind `LoadOptions.hdr10PlusHandling = .strip`. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |
-| `HDRVividMetadataScan.swift` | Decoder-free HDR Vivid (CUVA) confirmation for the detail probe (#699). |
-| `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims. |
+| `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims, plus `ForcedDolbyVisionHDR10Plus` (Sodalite#245: head HDR10+ scan and when the forced Dolby Vision route steps aside for it). |
 | `DoviRpuGuard.swift` | CRC-checks every RPU before libdovi (built panic=abort) parses it. |
 | `DoviDmDigest.swift` | `DualLayerDolbyVision` trait: a field-by-field reading of one RPU's display-management metadata, for comparing two. |
 | `DoviDmPassthroughProbe.swift` | `DualLayerDolbyVision` trait: checks that composed frames keep the source RPU's display metadata (`aetherctl dmpass`). |
@@ -667,7 +615,7 @@ Notes:
 | `IFramePayloadCache.swift` | AE#682: byte-capped on-disk cache of keyframe payloads read for the rendition. |
 | `FrameUpscaler.swift` | The per-frame upscale stage (#846): optional VT super resolution, then MetalFX, with overrun fallback. `UpscaleBenchmarkStage` builds the same stage for the benchmark. |
 | `PipelinedFrameStage.swift` | AE#957: runs a per-frame GPU stage with two frames in flight, delivered in decode order; `settle()` delivers them after a decoder flush; `.drop` frees a frame's slot without delivering it. Also runs the software decoder's 10-bit AV1 conversion. `EncodedGPUWork` is one frame's uncommitted command buffer. |
-| `FrameToneMapper.swift` | #957: the per-frame picture processing stage: a frame chain with the tone map, rebuilt for a frame's own metadata, with the overrun and HDR10+ switch-off. |
+| `FrameToneMapper.swift` | #957: the per-frame picture processing stage: a frame chain with the tone map that updates BT.2390 uniforms in place on metadata changes, with the overrun and HDR10+ switch-off. |
 | `BT2390ToneCurve.swift` | AE#957: the BT.2390 tone curve from a source peak to a target peak on PQ values (the CPU reference), the PQ conversions, which source value sets the peak (`ToneMapSourcePeak`), and the curve's shader parameters. |
 | `FrameChainOutput.swift` | AE#957: `FrameChainColorVolume`, the colour volume a frame chain stage declares for its output, and the attachments a chain's output buffer carries (the source's, minus its geometry, with the declared HDR10 metadata). |
 | `UpscaleRouteDecision.swift` | Whether and how a load upscales: source geometry, the plan, which scaler each source size gets (`UpscaleSizePolicy`), and process-wide failure and cost memory. |
@@ -695,12 +643,11 @@ The `Dovi*` files build only with the `DualLayerDolbyVision` trait.
 
 | File | What it does |
 | --- | --- |
-| `FrameChain.swift` | The GPU frame chain (AE#957, AE#1039): a decoded 8 or 10-bit 4:2:0 frame to half-float RGB, through a list of `FrameChainStage`s, and back to the input's format at the target size, in one command buffer. `PassThroughStage`, `ToneMapStage` (BT.2390, which also runs inside the one round-trip kernel) and `LineArtStage` are its stages; `FrameUpscaler` runs it for the `.lineArt` plan. A chain of identity stages at its own size runs as one kernel without the RGB texture (four luma samples per access where the width allows). Each stage declares its output's colour volume, and `attach` writes the frames' HDR10 metadata from it. |
-| `MetalFrameIO.swift` | The Metal plumbing the GPU frame stages share: plane textures from one texture cache, a dispatch that falls back to whole threadgroups on GPUs without non-uniform ones (A10X), `MetalTextureLease` (a frame's textures with their cache, held until its work is done) and `MetalPipelineCache` (pipelines per device, failed builds kept for a retry interval or for good). |
-| `LineArtShaderSource.swift` | Generated (`Scripts/generate-line-art-shader.py`) from Anime4K's Upscale CNN x2 (S), MIT: four half-precision convolution kernels and the depth-to-space kernel, compiled at runtime. |
+| `FrameChain.swift` | The GPU frame chain (AE#957, AE#1039): a decoded 8 or 10-bit 4:2:0 frame to half-float RGB, through a list of `FrameChainStage`s, and back to the input's format at the target size, in one command buffer. `PassThroughStage`, `ToneMapStage` (BT.2390, with in-place curve updates and one-kernel round-trip) and `LineArtStage` are its stages; `FrameUpscaler` runs it for the `.lineArt` plan. Also houses `UpscaleShaderSource`, `UpscaleMatrix` and `UpscaleColorParams` (NV12 / RGBA and edge-blend kernels around MetalFX for the automatic upscale stage). A chain of identity stages at its own size runs as one kernel without the RGB texture (four luma samples per access where the width allows). Each stage declares its output's colour volume, and `attach` writes the frames' HDR10 metadata from it. |
+| `MetalFrameIO.swift` | The Metal plumbing the GPU frame stages share: plane textures from one texture cache, a dispatch that falls back to whole threadgroups on GPUs without non-uniform ones (A10X), `MetalStageError`, `MetalPixelBufferPool`, `MetalTextureLease` (a frame's textures with their cache, held until its work is done) and `MetalPipelineCache` (pipelines per device, failed builds kept for a retry interval or for good). |
+| `LineArtShaderSource.swift` | Parameterized threadgroup-tiled Anime4K Upscale CNN x2 (S) and Restore CNN (S) kernels (MIT) plus packed float16 weights buffer, compiled at runtime (AE#1039). |
 | `EWAPlaneScaler.swift` | `LoadOptions.ewaLanczos`: EWA Lanczos on the luma and chroma planes of a 4:2:0 frame, one pass per plane. Generates the per-plan kernel for a repeating ratio, holds the any-ratio kernel and the border fill, keeps every kernel within the device's threadgroup memory, and caches compiled kernels for the process (`EWAPipelines`). `FrameUpscaler`'s stage runs it for a `.lanczos` plan with EWA settings. |
 | `LanczosPlaneScaler.swift` | `UpscaleScaler.lanczos`: Lanczos-3 on the luma and chroma planes of a 4:2:0 frame, rows then columns in one kernel per plane (the row pass for an output tile in threadgroup memory), rounded to the plane's codes. `FrameUpscaler` runs it for the `.lanczos` plan. Its kernels (`LanczosShaderSource`) compile at runtime. |
-| `UpscaleShaderSource.swift` | NV12 / RGBA kernels around MetalFX for the automatic upscale stage, and the Y'CbCr matrix from a buffer's tag. |
 | `DoviFelChromaFormat.swift` | Chroma sampling of the composed frame: 4:2:0 (the composition), 4:2:2 and 4:4:4 (experimental, `AETHER_FEL_CHROMA`), and each format's CoreVideo layout. |
 | `DoviFelComposer.swift` | BL + EL + RPU composition: pipelines compiled at runtime, pooled P010 output, `composeAsync` bounded at `maxFramesInFlight` with completions on its own serial queue; RPU → `DoviMetalParams` parsing. |
 | `DoviShaderSource.swift` | Luma / chroma compose kernels (reshaping, inverse NLQ, bilinear EL upsampling, ordered dither) and the ABI layout probe, compiled at runtime. |
