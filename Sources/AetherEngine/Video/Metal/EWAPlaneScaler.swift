@@ -19,9 +19,9 @@ import CoreVideo
 import Foundation
 import Metal
 
-/// Single-pass 2D EWA Lanczos plane scaler (libplacebo filters, anti-ringing, sigmoid). Dispatches luma and
-/// chroma concurrently; uses compiled repeating-ratio kernels where ratios repeat or snap, else the tiled
-/// any-ratio kernel (4/8 KB TG memory, tight circular tap bounds, 1-load float2 LUT FMA).
+/// Single-pass 2D EWA Lanczos plane scaler (libplacebo filters, anti-ringing, sigmoid). Uses compiled
+/// repeating-ratio kernels where ratios repeat or snap, else the tiled any-ratio kernel with a
+/// threadgroup-cached weight LUT and fixed unrolled tap loops.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class EWAPlaneScaler {
     typealias Failure = MetalStageError
@@ -68,7 +68,7 @@ final class EWAPlaneScaler {
         let chromaPass = try chromaPass(for: ChromaSiting.of(input))
         let output = try outputPool.buffer(width: targetWidth, height: targetHeight, format: format), lease = io.lease()
         let (iy, ic) = try io.twoPlanes(input, tenBit: tenBit, in: lease), (oy, oc) = try io.twoPlanes(output, tenBit: tenBit, in: lease)
-        guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder(dispatchType: .concurrent) else { throw Failure("no command buffer") }
+        guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw Failure("no command buffer") }
         let codeScale: Float = tenBit ? 65535.0 / 64.0 : 255, maxCode: Float = tenBit ? 1023 : 255, shift: Float = tenBit ? 4 : 1
         let (low, span) = taps.sigmoid && videoRange ? (16 * shift, 219 * shift) : (0, maxCode), out = self.picture
         var lumaU = EWAUniforms(originX: UInt32(picture.x), originY: UInt32(picture.y), width: UInt32(picture.width), height: UInt32(picture.height),
@@ -82,7 +82,6 @@ final class EWAPlaneScaler {
         luma.encode(enc, uniforms: &lumaU, from: iy, to: oy)
         chromaPass.encode(enc, uniforms: &chromaU, from: ic, to: oc)
         if let border {
-            enc.memoryBarrier(scope: .textures)
             let black = (videoRange ? 16 * shift : 0) / codeScale, gray = 128 * shift / codeScale
             fillBorder(enc, border, oy, picture: out, value: SIMD4(black, 0, 0, 1))
             fillBorder(enc, border, oc, picture: (out.x / 2, out.y / 2, out.width / 2, out.height / 2), value: SIMD4(gray, gray, 0, 1))
@@ -96,8 +95,7 @@ final class EWAPlaneScaler {
         enc.setComputePipelineState(pipeline); enc.setTexture(plane, index: 0)
         let passes = [(false, (width: plane.width - picture.width, height: plane.height)),
                       (true, (width: plane.width, height: plane.height - picture.height))].filter { $0.1.width > 0 && $0.1.height > 0 }
-        for (idx, (vertical, grid)) in passes.enumerated() {
-            if idx > 0 { enc.memoryBarrier(scope: .textures) }
+        for (vertical, grid) in passes {
             var params = EWABorderParams(value: value, skipFrom: UInt32(vertical ? picture.y : picture.x), skip: UInt32(vertical ? picture.height : picture.width),
                                          vertical: vertical ? 1 : 0, gridWidth: UInt32(grid.width), gridHeight: UInt32(grid.height))
             enc.setBytes(&params, length: MemoryLayout<EWABorderParams>.stride, index: 0)
@@ -134,11 +132,10 @@ final class EWAPlanePass {
         let mem = EWAShaderSource.generalMemory(chroma: chroma)
         guard mem <= memoryLimit else { throw EWAPlaneScaler.Failure("EWA kernel needs \(mem) bytes of threadgroup memory, the GPU has \(memoryLimit)") }
         pipeline = try EWAPipelines.shared.general(device: device, chroma: chroma, antiringing: taps.antiringing > 0, sigmoid: sigmoid, half: taps.half)
-        let cut2 = taps.cutRadius * taps.cutRadius, count = EWATaps.tableCount, raw = taps.squaredDistanceTable(count: count)
-        // Pack (w[i], w[i+1] - w[i]) so each tap does one float2 L1 load + FMA with zero TG LUT copy.
-        let pairs: [SIMD2<Float>] = (0..<count).map { SIMD2(raw[$0], raw[min($0 + 1, count - 1)] - raw[$0]) }
+        let cut2 = taps.cutRadius * taps.cutRadius, count = EWATaps.tableCount
         let params = EWAGeneralParams(cut2: Float(cut2), zero2: Float(taps.zeroRadius * taps.zeroRadius), tableScale: Float(Double(count - 1) / cut2), tableLast: UInt32(count - 1), antiringing: Float(taps.antiringing))
-        buffers = [try MetalFrameIO.makeBuffer(device, [params], label: "EWA buffer"), try MetalFrameIO.makeBuffer(device, pairs, label: "EWA buffer"),
+        buffers = [try MetalFrameIO.makeBuffer(device, [params], label: "EWA buffer"),
+                   try MetalFrameIO.makeBuffer(device, taps.squaredDistanceTable(count: count), label: "EWA buffer"),
                    try MetalFrameIO.makeBuffer(device, xs.map { Int32($0.base) }, label: "EWA buffer"), try MetalFrameIO.makeBuffer(device, xs.map { Float($0.frac) }, label: "EWA buffer"),
                    try MetalFrameIO.makeBuffer(device, ys.map { Int32($0.base) }, label: "EWA buffer"), try MetalFrameIO.makeBuffer(device, ys.map { Float($0.frac) }, label: "EWA buffer")]
         let tile = EWAShaderSource.generalTile
@@ -242,7 +239,7 @@ final class EWAPipelines: @unchecked Sendable {
 
 enum EWAShaderSource {
     static let generalTile = 16, generalWindow = 32
-    static func generalMemory(chroma: Bool) -> Int { generalWindow * generalWindow * (chroma ? 8 : 4) }
+    static func generalMemory(chroma: Bool) -> Int { generalWindow * generalWindow * (chroma ? 8 : 4) + EWATaps.tableCount * 4 }
     static func fitsWindow(_ bases: [Int], half: Int) -> Bool {
         stride(from: 0, to: bases.count, by: generalTile).allSatisfy { i0 in bases[min(i0 + generalTile, bases.count) - 1] - bases[i0] + 2 * half <= generalWindow }
     }
@@ -291,33 +288,36 @@ enum EWAShaderSource {
     constant bool kSigmoid [[function_constant(1)]];
     struct EWAGeneral { float cut2; float zero2; float tableScale; uint tableLast; float antiringing; };
     #define kHalf \(half)
+    #define TABLE \(EWATaps.tableCount)
     #define TILE \(generalTile)
     #define MAXWIN \(generalWindow)
     template <typename T>
-    static void ewaGeneral(constant EWAUniforms &u, constant EWAGeneral &g, device const float2 *table,
+    static void ewaGeneral(constant EWAUniforms &u, constant EWAGeneral &g, constant float *table,
                            constant int *baseX, constant float *fracX, constant int *baseY, constant float *fracY,
-                           texture2d<float, access::read> src, texture2d<float, access::write> dst, threadgroup T *tile, uint2 tid, uint2 tgid) {
+                           texture2d<float, access::read> src, texture2d<float, access::write> dst,
+                           threadgroup T *tile, threadgroup float *lut, uint2 tid, uint2 tgid) {
         const uint2 o0 = tgid * TILE, o1 = min(o0 + (TILE - 1), uint2(u.outWidth - 1, u.outHeight - 1));
         const int2 org = int2(baseX[o0.x], baseY[o0.y]) - (kHalf - 1);
         const int tw = baseX[o1.x] - baseX[o0.x] + 2 * kHalf, th = baseY[o1.y] - baseY[o0.y] + 2 * kHalf;
         for (int ty = int(tid.y); ty < th; ty += TILE) { for (int tx = int(tid.x); tx < tw; tx += TILE) { tile[ty * tw + tx] = load<T>(src, u, org + int2(tx, ty), kSigmoid); } }
+        for (uint i = tid.y * TILE + tid.x; i <= g.tableLast; i += TILE * TILE) { lut[i] = table[i]; }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const uint2 o = o0 + tid; if (o.x >= u.outWidth || o.y >= u.outHeight) { return; }
         const int2 b = int2(baseX[o.x], baseY[o.y]) - (kHalf - 1) - org;
-        const float fx = fracX[o.x], fy = fracY[o.y], cx = float(kHalf - 1) + fx;
+        const float fx = fracX[o.x], fy = fracY[o.y];
         float ex2[2 * kHalf];
         #pragma unroll
         for (int gx = 0; gx < 2 * kHalf; gx++) { float e = float(gx - (kHalf - 1)) - fx; ex2[gx] = e * e; }
         T acc = T(0); float wsum = 0; Antiring<T> ar;
+        #pragma unroll
         for (int gy = 0; gy < 2 * kHalf; gy++) {
-            const float ey = float(gy - (kHalf - 1)) - fy, ey2 = ey * ey; if (ey2 >= g.cut2) { continue; }
-            const float r = sqrt(g.cut2 - ey2);
-            const int gx0 = max(0, int(floor(cx - r))), gx1 = min(2 * kHalf - 1, int(ceil(cx + r)));
+            const float ey = float(gy - (kHalf - 1)) - fy, ey2 = ey * ey;
             threadgroup const T *row = tile + (b.y + gy) * tw + b.x;
-            for (int gx = gx0; gx <= gx1; gx++) {
+            #pragma unroll
+            for (int gx = 0; gx < 2 * kHalf; gx++) {
                 const float d2 = ex2[gx] + ey2; if (d2 >= g.cut2) { continue; }
                 const float t = d2 * g.tableScale; const uint i = min(uint(t), g.tableLast - 1);
-                const float2 td = table[i]; const float w = fma(td.y, t - float(i), td.x);
+                const float w = mix(lut[i], lut[i + 1], t - float(i));
                 const T c = row[gx]; acc += w * c; wsum += w;
                 if (kAntiring && w > 0.0f && d2 <= g.zero2) { ar.add(c, w); }
             }
@@ -325,15 +325,17 @@ enum EWAShaderSource {
         acc /= wsum; if (kAntiring) { acc = ar.apply(acc, g.antiringing); }
         dst.write(store(acc, u, kSigmoid), o + uint2(u.outX, u.outY));
     }
-    kernel void ewaGeneralLuma(constant EWAUniforms &u [[buffer(0)]], constant EWAGeneral &g [[buffer(1)]], device const float2 *tb [[buffer(2)]],
+    kernel void ewaGeneralLuma(constant EWAUniforms &u [[buffer(0)]], constant EWAGeneral &g [[buffer(1)]], constant float *tb [[buffer(2)]],
                                constant int *bX [[buffer(3)]], constant float *fX [[buffer(4)]], constant int *bY [[buffer(5)]], constant float *fY [[buffer(6)]],
                                texture2d<float, access::read> s [[texture(0)]], texture2d<float, access::write> d [[texture(1)]], uint2 tid [[thread_position_in_threadgroup]], uint2 tgid [[threadgroup_position_in_grid]]) {
-        threadgroup float tile[MAXWIN * MAXWIN]; ewaGeneral<float>(u, g, tb, bX, fX, bY, fY, s, d, tile, tid, tgid);
+        threadgroup float tile[MAXWIN * MAXWIN]; threadgroup float lut[TABLE];
+        ewaGeneral<float>(u, g, tb, bX, fX, bY, fY, s, d, tile, lut, tid, tgid);
     }
-    kernel void ewaGeneralChroma(constant EWAUniforms &u [[buffer(0)]], constant EWAGeneral &g [[buffer(1)]], device const float2 *tb [[buffer(2)]],
+    kernel void ewaGeneralChroma(constant EWAUniforms &u [[buffer(0)]], constant EWAGeneral &g [[buffer(1)]], constant float *tb [[buffer(2)]],
                                  constant int *bX [[buffer(3)]], constant float *fX [[buffer(4)]], constant int *bY [[buffer(5)]], constant float *fY [[buffer(6)]],
                                  texture2d<float, access::read> s [[texture(0)]], texture2d<float, access::write> d [[texture(1)]], uint2 tid [[thread_position_in_threadgroup]], uint2 tgid [[threadgroup_position_in_grid]]) {
-        threadgroup float2 tile[MAXWIN * MAXWIN]; ewaGeneral<float2>(u, g, tb, bX, fX, bY, fY, s, d, tile, tid, tgid);
+        threadgroup float2 tile[MAXWIN * MAXWIN]; threadgroup float lut[TABLE];
+        ewaGeneral<float2>(u, g, tb, bX, fX, bY, fY, s, d, tile, lut, tid, tgid);
     }
     """ }
 
