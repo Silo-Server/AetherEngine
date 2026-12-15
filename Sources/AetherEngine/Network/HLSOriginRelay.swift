@@ -239,7 +239,7 @@ final class HLSOriginRelay: @unchecked Sendable {
         }
         while true {
             let resolved: [String: String]
-            do { resolved = retryHeaders ?? downgradeSafe(try authorize(url, rejectedHeaders: nil, fallback: staticHeaders), to: url) }
+            do { resolved = try retryHeaders ?? downgradeSafe(authorize(url, rejectedHeaders: nil, fallback: staticHeaders), to: url) }
             catch { reportRequestFailure(); return .failed }
             retryHeaders = nil
             var request = URLRequest(engineURL: url)
