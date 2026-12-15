@@ -823,7 +823,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     // MARK: - AES-128 Key Cache & Coalescing
     private func decryptSegment(_ ciphertext: Data, key: Data, crypt: HLSSegmentCrypt) throws -> Data {
         guard let pt = HLSSegmentDecryptor.decryptAES128CBC(ciphertext, key: key, iv: crypt.iv) else {
-            throw HLSIngestError.segmentDecryptFailed(reason: "AES-128-CBC failed (key=\(key.count)B iv=\(crypt.iv.count)B ct=\(ciphertext.count)B)")
+            EngineLog.emit("[HLSIngest] AES-128-CBC decrypt failed (key=\(key.count)B iv=\(crypt.iv.count)B ct=\(ciphertext.count)B)", category: .engine)
+            throw HLSIngestError.segmentDecryptFailed(reason: "AES-128-CBC failed")
         }
         return pt
     }

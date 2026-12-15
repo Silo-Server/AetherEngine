@@ -377,7 +377,8 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | --- | --- |
 | `HLSLocalServer.swift` | Native path: local HTTP server for playlist and segments (all interfaces for AirPlay, every path behind a per-session token, loopback URLs handed to the local player). See note. |
 | `EngineTLS.swift` | Public host TLS trust policy (`serverTrustEvaluator`) for every engine session, the redirect-scrubbing session delegate and `TransportSecurityFailure` (tells a refused TLS handshake apart from an unreadable source, AE#495). |
-| `EngineNetwork.swift` | AE#1196: public host proxy list (`proxyConfigurations`) put on every engine session, which hosts it covers, `keepsFromAVPlayer`, session rebuild holder and `URLRequest(engineURL:)` (turns off CFNetwork content sniffing so refusals and `text/plain` responses are not held back, AE#986). |
+| `EngineNetwork.swift` | AE#1196: public host proxy list (`proxyConfigurations`) put on every engine session, which hosts it covers, `keepsFromAVPlayer` and the session rebuild holder. |
+| `URLRequest+ContentSniffing.swift` | `URLRequest(engineURL:)`, the one way the engine builds an origin request. It turns off CFNetwork's content sniffing, which otherwise holds back a `text/plain` or untyped response, refusals included, until 512 body bytes or the end of the connection (AE#986). |
 | `HTTPRequestAuthorization.swift` | Resolves current request headers for HLS, subtitles and bounded auxiliary downloads. |
 | `HLSOriginRelay.swift` | AE#495: fetches a remote HLS origin for AVPlayer through the local server so the host's TLS policy applies, plus `RelayTransferMeter` (times overlapping media responses and completed bursts for bandwidth recovery). |
 

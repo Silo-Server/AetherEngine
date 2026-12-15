@@ -38,13 +38,11 @@ enum SubtitleRectText {
     }
     static func plainText(fromASSEventLine line: String) -> String? {
         var s = capped(line)
-        let out = s.withUTF8 { scanPlain($0, range: bodyRange(in: $0), escapes: true) }.trimmingCharacters(in: .whitespacesAndNewlines)
-        return out.isEmpty ? nil : out
+        return s.withUTF8 { cleanRange($0, bodyRange(in: $0)) }
     }
     static func cleanASSBody(_ raw: String) -> String? {
         var s = capped(raw)
-        let out = s.withUTF8 { scanPlain($0, range: 0..<$0.count, escapes: true) }.trimmingCharacters(in: .whitespacesAndNewlines)
-        return out.isEmpty ? nil : out
+        return s.withUTF8 { cleanRange($0, 0..<$0.count) }
     }
     static func strippingOverrideBlocks(_ text: String) -> String {
         guard text.utf8.contains(0x7B) else { return text }
@@ -188,6 +186,23 @@ enum SubtitleRectText {
             if commas == 8 { return parseASCIIInt(buf, start..<firstComma, signed: true) != nil ? (i + 1)..<buf.count : start..<buf.count }
         }
         return start..<buf.count
+    }
+
+    private static func cleanRange(_ buf: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> String? {
+        let slice = buf[range]
+        let hasBackslash = slice.contains(0x5C)
+        let out: String
+        if hasBackslash, slice.contains(where: { $0 >= 0x80 }) {
+            let raw = String(decoding: slice, as: UTF8.self)
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\h", with: " ")
+            out = strippingOverrideBlocks(raw)
+        } else {
+            out = scanPlain(buf, range: range, escapes: hasBackslash)
+        }
+        let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     fileprivate static func scanPlain(_ buf: UnsafeBufferPointer<UInt8>, range: Range<Int>, escapes: Bool) -> String {

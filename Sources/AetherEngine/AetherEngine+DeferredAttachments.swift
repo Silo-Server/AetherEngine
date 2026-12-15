@@ -170,7 +170,7 @@ private struct ArmedAttachmentWakeup {
     weak var deallocGuard: AnyCancellable?
     func wait() async -> Bool {
         let gate = self.gate, ns = self.timeoutNanos, timedOut = OSAllocatedUnfairLock(initialState: false)
-        let timeout = Task.detached { try? await Task.sleep(nanoseconds: ns); if !Task.isCancelled { timedOut.withLock { $0 = true }; gate.fire() } }
+        let timeout = Task { try? await Task.sleep(nanoseconds: ns); if !Task.isCancelled { timedOut.withLock { $0 = true }; gate.fire() } }
         defer { cancellable.cancel(); timeout.cancel() }
         await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.fire() }
         return timedOut.withLock { $0 }

@@ -82,7 +82,7 @@ public struct SubtitleCaptionStyle: Sendable, Equatable {
 
     nonisolated static func edgeStyle(forSystem raw: Int) -> EdgeStyle? {
         switch MACaptionAppearanceTextEdgeStyle(rawValue: raw) {
-        case .none?: return .none; case .raised?: return .raised; case .depressed?: return .depressed
+        case .none?: return EdgeStyle.none; case .raised?: return .raised; case .depressed?: return .depressed
         case .uniform?: return .uniform; case .dropShadow?: return .dropShadow; default: return nil
         }
     }

@@ -141,7 +141,9 @@ final class DASHSourceOpener: @unchecked Sendable {
     private func openRepresentation(_ rep: DASHManifest.Representation) throws -> (IOReader, DASHVirtualLayout.Source) {
         guard let sb = rep.segmentBase else { throw DASHSourceError.noPlayableRepresentation("representation \(rep.id) has no SegmentBase") }
         guard ["http", "https"].contains(rep.url.scheme?.lowercased() ?? "") else {
-            throw DASHSourceError.representationUnreachable("representation \(rep.id) is a \(rep.url.scheme ?? "relative") URL, not http(s)")
+            throw DASHSourceError.representationUnreachable(
+                "representation \(rep.id) is a \(rep.url.scheme ?? "relative") URL, not http(s); "
+                + "a manifest read from a file needs an absolute http(s) BaseURL")
         }
         let initR = sb.initialization, idxR = sb.index
         let initialization: [UInt8], index: [UInt8], total: Int64
