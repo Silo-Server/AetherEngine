@@ -1,185 +1,92 @@
+import CoreGraphics
 import Foundation
+import os
 
-/// #112 rework: playhead-paced decode planning for the subtitle overlay. The drainer
-/// replaces the embedded side reader's positioning/pacing half: it reads packets from
-/// the SubtitlePacketStore near the playhead and decodes them into the existing
-/// applySubtitleEvent path, so the PGS stale-arrival gate, trim state machine, and
-/// retention semantics stay playhead-relative and untouched.
+/// One-shot Sendable gate resuming a `CheckedContinuation<Void, Never>` at most once.
+final class SubtitleWakeupGate: @unchecked Sendable {
+    private struct State: Sendable { var continuation: CheckedContinuation<Void, Never>?; var fired = false }
+    private static let parkedGates = OSAllocatedUnfairLock<[ObjectIdentifier: SubtitleWakeupGate]>(initialState: [:])
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func wait() async { await withCheckedContinuation { arm($0) } }
+    func arm(_ continuation: CheckedContinuation<Void, Never>) {
+        if state.withLock({ s -> Bool in if s.fired { return true }; s.continuation = continuation; return false }) { continuation.resume() }
+    }
+    func fire() {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            guard !s.fired else { return nil }
+            s.fired = true; let c = s.continuation; s.continuation = nil; return c
+        }?.resume()
+    }
+
+    static func registerParked(_ gate: SubtitleWakeupGate, for id: ObjectIdentifier) { parkedGates.withLock { $0[id] = gate } }
+    static func clearParked(_ gate: SubtitleWakeupGate, for id: ObjectIdentifier) {
+        parkedGates.withLock { if $0[id] === gate { $0.removeValue(forKey: id) } }
+    }
+    static func fireParked(for id: ObjectIdentifier) { parkedGates.withLock { $0.removeValue(forKey: id) }?.fire() }
+}
+
+/// Playhead-paced decode cursor for one overlay channel (#112 rework).
 struct SubtitleDrainCursor: Sendable {
-    /// Source PTS (seconds) of the last packet handed to the decoder.
-    var lastDecodedPts: Double
-    /// #362: harvest sequence of that packet, 0 when the cursor sits on a window boundary rather
-    /// than on a packet. What the next tick compares its first entry against, to see whether the
-    /// two were read by the same run or whether a hole opened right at the cursor.
-    var lastDecodedSequence: UInt64 = 0
-    /// Playhead at the previous tick; a jump beyond the threshold means the user
-    /// seeked (or the producer re-anchored) and the decoder must be rebuilt.
-    var lastPlayhead: Double
-    /// #250: where the current contiguous decoded run started, i.e. the window start of the last
-    /// `.resetAndDecode`. Steady ticks decode forward from the cursor, so the tick's own window
-    /// start says nothing about how far back determination reaches. nil until the first reset.
-    var coverageStart: Double? = nil
-    /// #276: the retained run, i.e. the same span folded ACROSS seeks for as long as the runs keep
-    /// touching. Lives on the cursor because the cursor's lifetime is exactly the claim's: both are
-    /// cleared by `stopSubtitleDrainer` and by every track switch, and those are the same points
-    /// that empty the channel's cue array.
-    var retained: SubtitleResolutionStatement.Retention? = nil
-    /// #362: the near side of a hole in the stored window this tick stopped at.
+    var lastDecodedPts: Double, lastDecodedSequence: UInt64 = 0, lastPlayhead: Double
+    var coverageStart: Double? = nil, retained: SubtitleResolutionStatement.Retention? = nil
     var harvestGap: SubtitleOverlayDrainer.HarvestGapHold? = nil
+    var lastAlignedAppendCounter: UInt64 = 0, lastAlignedHorizon: Double = -.infinity
+    var lastPrunedPlayhead: Double = -.infinity, lastPrunedFloor: Double = -.infinity, lastPrunedAhead: Double = -.infinity
 }
 
 enum SubtitleDrainPlan: Equatable, Sendable {
-    /// Continue decoding forward from the cursor (exclusive) through the lead edge.
-    case decode(from: Double, through: Double)
-    /// Discontinuity: rebuild the decoder, then decode the window around the playhead.
-    case resetAndDecode(from: Double, through: Double)
-    /// Caught up; nothing worth scanning this tick.
-    case idle
+    case decode(from: Double, through: Double), resetAndDecode(from: Double, through: Double), idle
+}
+
+enum SubtitleDrainStopReason: String, Sendable {
+    case sidecarSelected, secondarySidecarSelected, externalStoreBackfill, closedCaptionsSelected
+    case injectedRenditionSelected, liveRenditionSelected, sidecarReleased, subtitlesCleared
+    case sessionStopped, prefetchRebuild, noAdvanceReach
 }
 
 enum SubtitleOverlayDrainer {
-    /// Sub-second forward windows are not worth a store scan; the next tick accumulates.
-    /// The cursor only ever advances to an actually-decoded packet's PTS, so deferring
-    /// the scan never skips late-arriving packets.
     static let minimumScanWindowSeconds: Double = 1.0
+    struct HarvestGapHold: Equatable, Sendable { var at: Double; var sequence: UInt64 }
 
-    /// #271: `elapsedSinceLastPlan` is the wall time between this plan and the previous one. Steady
-    /// playback advances the playhead by roughly that much, so a tick that itself took longer than
-    /// `jumpThreshold` would otherwise read its own duration as a seek and reset onto a fresh,
-    /// disjoint window: a positive feedback loop where one slow tick guarantees the next one is
-    /// slower. Only FORWARD drift is forgiven; playback never moves the playhead backwards, so a
-    /// backward delta is a seek at any tick duration. Rate is not modelled: above 1x a pathologically
-    /// slow tick can still trip the threshold, which costs a redundant window decode, not correctness.
-    static func drainPlan(cursor: SubtitleDrainCursor?, playhead: Double,
-                          lead: Double, backscan: Double,
-                          jumpThreshold: Double,
-                          elapsedSinceLastPlan: Double = 0) -> SubtitleDrainPlan {
+    static func drainPlan(cursor: SubtitleDrainCursor?, playhead: Double, lead: Double, backscan: Double,
+                          jumpThreshold: Double, elapsedSinceLastPlan: Double = 0) -> SubtitleDrainPlan {
         let through = playhead + lead
-        guard let cursor else {
-            return .resetAndDecode(from: playhead - backscan, through: through)
-        }
+        guard let cursor else { return .resetAndDecode(from: playhead - backscan, through: through) }
         let delta = playhead - cursor.lastPlayhead
         let allowance = delta > 0 ? jumpThreshold + max(0, elapsedSinceLastPlan) : jumpThreshold
-        if abs(delta) > allowance {
-            return .resetAndDecode(from: playhead - backscan, through: through)
-        }
-        guard through - cursor.lastDecodedPts >= minimumScanWindowSeconds else {
-            return .idle
-        }
-        return .decode(from: cursor.lastDecodedPts.nextUp, through: through)
+        if abs(delta) > allowance { return .resetAndDecode(from: playhead - backscan, through: through) }
+        return through - cursor.lastDecodedPts >= minimumScanWindowSeconds ? .decode(from: cursor.lastDecodedPts.nextUp, through: through) : .idle
     }
 
-    /// #271: how far into a PTS-ordered store window one tick may decode. The window is bounded in
-    /// seconds of content (backscan + lead) and never in packets, so its size is set by the file's
-    /// subtitle density; a typeset ASS track puts thousands of packets in one window and the decode
-    /// loop has no suspension point. `cap` bounds the batch, and the boundary is then extended
-    /// forward to the end of the run sharing the last packet's PTS.
-    ///
-    /// That extension is required, not a nicety: the drain cursor is a bare PTS advanced by
-    /// `lastDecodedPts.nextUp`, so a cut INSIDE a same-PTS run would skip its remainder rather than
-    /// resume it on the next tick. Bitmap tracks put one composition on a PTS and never notice;
-    /// dense ASS deliberately keeps hundreds of distinct payloads on one timestamp and would lose
-    /// every one of them past the cut. A single run longer than the cap is therefore decoded whole.
     static func batchEnd(count: Int, cap: Int, ptsAt: (Int) -> Double) -> Int {
-        guard cap > 0 else { return count }
-        guard count > cap else { return count }
-        let boundary = ptsAt(cap - 1)
-        var end = cap
+        guard cap > 0, count > cap else { return count }
+        let boundary = ptsAt(cap - 1); var end = cap
         while end < count, ptsAt(end) == boundary { end += 1 }
         return end
     }
 
-    /// The cap for one tick's window, which starts at the cursor: `cap`, raised to take every packet
-    /// due by `urgentThrough` (the playhead plus `subtitleDrainUrgentLeadSeconds`), up to `catchUpCap`.
-    /// A drain already past that horizon keeps the steady cap; one that is behind it (a fresh
-    /// selection, a seek, a passage denser than the steady cap's throughput) catches up in one tick
-    /// instead of trailing the viewer. The window is PTS-ascending, so the count is a binary search.
-    /// A track that does not `catchesUp` (bitmap and teletext, `EmbeddedSubtitleDecoder.drainCatchesUp`)
-    /// keeps the steady cap: a catch-up batch of decoded images would hold hundreds of megabytes.
     static func tickCap(count: Int, cap: Int, urgentThrough: Double, catchUpCap: Int,
                         catchesUp: Bool = true, ptsAt: (Int) -> Double) -> Int {
         guard cap > 0, catchesUp else { return cap }
-        var low = 0, high = count
-        while low < high {
-            let mid = (low + high) / 2
-            if ptsAt(mid) <= urgentThrough { low = mid + 1 } else { high = mid }
-        }
-        return max(cap, min(catchUpCap, low))
+        var lo = 0, hi = count
+        while lo < hi { let m = (lo + hi) / 2; if ptsAt(m) <= urgentThrough { lo = m + 1 } else { hi = m } }
+        return max(cap, min(catchUpCap, lo))
     }
 
-    /// AE#1174: whether a tick the cap cut short runs again at once instead of on the next 0.5 s beat.
-    /// The cap alone is a ceiling of about 512 packets a second, and typeset ASS at 60 events a frame
-    /// needs about 1,440. Only while the cursor is short of `playhead + horizon`, so the rest of the
-    /// lead still fills over the beats as #271 intends. A batch stopped by a harvest hole or a window
-    /// decoded whole is not `capped`.
-    static func needsCatchUp(capped: Bool, lastDecodedPts: Double, playhead: Double,
-                             horizon: Double) -> Bool {
+    static func needsCatchUp(capped: Bool, lastDecodedPts: Double, playhead: Double, horizon: Double) -> Bool {
         capped && lastDecodedPts < playhead + horizon
     }
 
-    /// #362: where a tick has to stop because the stored window has a hole the harvest is still
-    /// filling, rather than a stretch the author left empty. Returns how many entries may decode,
-    /// the position the hold is anchored on and the harvest sequence there, or nil when the window
-    /// reads as one run.
-    ///
-    /// After a seek the pump restarts behind the landing and fills forward while the store still
-    /// holds an island the previous run harvested further ahead, so the window reads as "packets,
-    /// hole, packets". Decoding straight across it advances the cursor to the far side, and the
-    /// cursor only ever moves forward: the hole's packets land a second later and are never read,
-    /// leaving a stretch of the film with no subtitles at all until some later seek resets the
-    /// window behind it (report: eleven authored sets between 2966.6 s and 2988.5 s delivered as
-    /// two).
-    ///
-    /// The size of the gap cannot tell the two apart, and a threshold on it is actively harmful: a
-    /// PGS set is separated from its own clear by its display duration, so a 3 s rule stopped the
-    /// tick at every authored line and delivery fell to a sixth of the sets in a fixture run.
-    /// **Harvest ORDER tells them apart.** A run reads a stream forwards, so its entries carry
-    /// ascending PTS and ascending sequence; where a PTS-ascending pair's sequence descends, the
-    /// far side was written by an EARLIER run, which means the run that wrote the near side has not
-    /// reached the far side yet and the span between them is unread. An authored silence looks
-    /// contiguous in sequence and never stops anything, however long it is.
-    ///
-    /// Stopping at the near side costs nothing visible: the drain runs a 60 s lead ahead of the
-    /// playhead, a hole is only honoured while its FAR side lies past `notBefore` (the playhead plus
-    /// a short release lead), so everything at or behind the playhead decodes whole and the landing
-    /// region with it. #941 moved this from the near side: a refill at about 1x keeps the playhead
-    /// just behind the filling run, past the last packet before the hole while the hole itself is
-    /// still ahead. What it does change is the cursor's claim: a tick that stopped at a hole no longer
-    /// reports determination past it, which is the honest reading and the one #250 asks for.
-    ///
-    /// `resumeFrom` is the packet the cursor sits on, i.e. the last one a steady tick decoded, and
-    /// it is not optional detail: a hole that opens right at the cursor leaves a window holding
-    /// nothing but the island, so there is no pair inside it to compare and the tick would decode
-    /// the island and carry the cursor past the hole. That is the reported shape exactly (a set at
-    /// 280 s closed at 295 s, the four packets between them never read). Pass nil on a reset, whose
-    /// window starts at a backscan boundary rather than at something that was read.
-    ///
-    /// #941: `isRead` is the #416 ledger, and it covers the half order cannot. A run re-anchored
-    /// FORWARD hangs its island behind the stretch it skipped with ascending sequences, so after a
-    /// seek past the front and straight back the window reads "old run, hole, newer island" and no
-    /// pair descends. Any pair whose span no reader has read is a hole whatever its order says.
-    ///
-    /// Silo fork: a descending pair is also what a re-harvest leaves when the forward prefetch is
-    /// AHEAD of the pump: the prefetch stores the stretch first, the pump re-reads it behind and each
-    /// duplicate takes the fresh sequence, so wherever the pump has got to the order breaks over
-    /// ground the prefetch has already read. That seam moves with the pump, renewing the hold on
-    /// every tick and pinning the drain a few seconds ahead of the playhead instead of its 60 s lead.
-    /// `provesRead` answers whether the current prefetch run demonstrably read the span between the
-    /// pair (`SubtitlePacketStore.ReadProof`, stricter than the ledger); a descending pair over proven
-    /// ground is a seam, not a hole, and does not stop the tick.
-    static func harvestGapCut(count: Int, ptsAt: (Int) -> Double,
-                              sequenceAt: (Int) -> UInt64,
-                              resumeFrom: (pts: Double, sequence: UInt64)?,
-                              notBefore: Double,
+    static func harvestGapCut(count: Int, ptsAt: (Int) -> Double, sequenceAt: (Int) -> UInt64,
+                              resumeFrom: (pts: Double, sequence: UInt64)?, notBefore: Double,
                               isRead: ((Double, Double) -> Bool)? = nil,
-                              provesRead: ((Double, Double) -> Bool)? = nil)
-        -> (index: Int, at: Double, sequence: UInt64)? {
+                              provesRead: ((Double, Double) -> Bool)? = nil) -> (index: Int, at: Double, sequence: UInt64)? {
         guard count > 0 else { return nil }
         var previous = resumeFrom
         for index in 0..<count {
             if let previous, previous.sequence > 0, ptsAt(index) > notBefore {
-                let read = isRead?(previous.pts, ptsAt(index))
-                let descends = sequenceAt(index) < previous.sequence
+                let read = isRead?(previous.pts, ptsAt(index)), descends = sequenceAt(index) < previous.sequence
                 if read == false || (descends && !(provesRead?(previous.pts, ptsAt(index)) ?? read ?? false)) {
                     return (index, previous.pts, previous.sequence)
                 }
@@ -189,81 +96,126 @@ enum SubtitleOverlayDrainer {
         return nil
     }
 
-    /// #362: the near side of a hole a tick stopped at, and the harvest sequence there.
-    struct HarvestGapHold: Equatable, Sendable {
-        var at: Double
-        var sequence: UInt64
-    }
-
-    /// #362: how far one tick may decode through its window, given the hold the previous tick left.
-    /// A hold stays while the window past it still begins with the island, until the island is
-    /// due (`releaseAt`, the playhead plus the release lead) or the filling run has read up to it;
-    /// otherwise the window is checked for a hole afresh.
-    ///
-    /// #941: there is no tick budget. Ticks run on wall time and kept counting while the playhead
-    /// stood still in a seek or a rebuffer, so the hold gave up and decoded the island over the sets
-    /// the refill was about to harvest (reported: 50..68 s lost, the set at 71 s published at
-    /// 44.86 s). The release lead already ends a hold exactly when its far side is due, and nothing
-    /// before that is on screen, so a hole the harvest never closes costs no visible delay either.
-    ///
-    /// AE#1104: `resetFrom` is the window start when this tick is a reset, nil on a steady tick.
-    /// A reset checks the ground in front of its first entry too, from that start clamped at 0
-    /// like every reader's read start. A backward seek past the
-    /// session's earliest reading leaves the store holding only what an earlier run read further
-    /// on, so the first stored entry is that island and the stretch from the window start to it is
-    /// unread. Decoding the island put the cursor on its far side, and the cues the readers then
-    /// found from the landing on were stored behind the cursor and never decoded (reported: opened
-    /// at 46.2 s, sought to 0, the cues from 7.25 to 25.25 s never arrived). Only where the ledger
-    /// speaks: harvest order has no pair to compare at a window boundary.
-    static func harvestGapStep(count: Int, ptsAt: (Int) -> Double,
-                               sequenceAt: (Int) -> UInt64,
-                               held: HarvestGapHold?,
-                               resumeFrom: (pts: Double, sequence: UInt64)?,
-                               resetFrom: Double?, releaseAt: Double,
-                               isRead: ((Double, Double) -> Bool)?,
+    static func harvestGapStep(count: Int, ptsAt: (Int) -> Double, sequenceAt: (Int) -> UInt64,
+                               held: HarvestGapHold?, resumeFrom: (pts: Double, sequence: UInt64)?,
+                               resetFrom: Double?, releaseAt: Double, isRead: ((Double, Double) -> Bool)?,
                                provesRead: ((Double, Double) -> Bool)? = nil) -> (decodeEnd: Int, hold: HarvestGapHold?) {
         let isReset = resetFrom != nil
         if let held, !isReset, count > 0, ptsAt(0) > releaseAt,
            !harvestGapHoldResumes(firstSequence: sequenceAt(0), heldSequence: held.sequence,
-                                  firstPts: ptsAt(0), heldAt: held.at, isRead: isRead) {
-            return (0, held)
-        }
+                                  firstPts: ptsAt(0), heldAt: held.at, isRead: isRead) { return (0, held) }
         if let resetFrom, let isRead, count > 0, ptsAt(0) > releaseAt {
             let from = max(0, resetFrom)
             if !isRead(from, ptsAt(0)) { return (0, HarvestGapHold(at: from, sequence: 0)) }
         }
         if let cut = harvestGapCut(count: count, ptsAt: ptsAt, sequenceAt: sequenceAt,
-                                   resumeFrom: isReset ? nil : resumeFrom,
-                                   notBefore: releaseAt, isRead: isRead, provesRead: provesRead) {
+                                   resumeFrom: isReset ? nil : resumeFrom, notBefore: releaseAt,
+                                   isRead: isRead, provesRead: provesRead) {
             return (cut.index, HarvestGapHold(at: cut.at, sequence: cut.sequence))
         }
         return (count, nil)
     }
 
-    /// #362: whether a tick holding at a hole may resume. The window it now sees starts past the
-    /// hold position, so the near side is no longer in it and the pair that revealed the hole
-    /// cannot be re-formed; what answers instead is the first entry's provenance. A sequence newer
-    /// than the one held at means the filling run has reached this position and everything from
-    /// the hold to here is read; an older one is still the island on the far side of the hole.
-    ///
-    /// #941: a newer sequence is not sufficient. A later reader re-harvesting the island stamps it
-    /// newer too, so the ledger has to agree that the ground from the hold up to that entry was
-    /// read. #1021: nor is it necessary. Where the ledger speaks it decides alone, the same rule as
-    /// `harvestGapCut`, so a run that read across the hold before the hold was taken releases it.
-    static func harvestGapHoldResumes(firstSequence: UInt64?, heldSequence: UInt64,
-                                      firstPts: Double? = nil, heldAt: Double = 0,
-                                      isRead: ((Double, Double) -> Bool)? = nil) -> Bool {
+    static func harvestGapHoldResumes(firstSequence: UInt64?, heldSequence: UInt64, firstPts: Double? = nil,
+                                      heldAt: Double = 0, isRead: ((Double, Double) -> Bool)? = nil) -> Bool {
         if let isRead, let firstPts { return isRead(heldAt, firstPts) }
-        guard let firstSequence else { return false }
-        return firstSequence > heldSequence
+        return firstSequence.map { $0 > heldSequence } ?? false
     }
 
-    /// Whether a reconstruction pass should be finalized after its drain window has decoded.
-    /// A renderable composition at/after the playhead ends the pass inside
-    /// `admitDuringReconstruction`. If the pass is still active with a seeded candidate, only
-    /// non-rendering packets such as a PGS clear were decoded ahead, or no successor was present.
-    static func shouldFinalizeReconstruction(reconstructing: Bool,
-                                             hasCandidate: Bool) -> Bool {
-        reconstructing && hasCandidate
+    static func shouldFinalizeReconstruction(reconstructing: Bool, hasCandidate: Bool) -> Bool { reconstructing && hasCandidate }
+}
+
+/// Holdback and seek-reconstruction gate for PGS cues arriving behind the playhead (#100, #112, #143, #146, #416).
+struct PGSStaleArrivalGate {
+    let staleEpsilonSeconds: Double
+    private(set) var heldCues: [SubtitleCue] = []
+    var reconstructing: Bool = false
+    private(set) var reconstructionCandidates: [SubtitleCue] = []
+
+    init(staleEpsilonSeconds: Double = 5.0) { self.staleEpsilonSeconds = staleEpsilonSeconds }
+    var hasHeld: Bool { !heldCues.isEmpty || !reconstructionCandidates.isEmpty }
+    var hasReconstructionCandidate: Bool { !reconstructionCandidates.isEmpty }
+
+    mutating func resolveHeld(trimAt: Double, playhead: Double) -> [SubtitleCue] {
+        reconstructionCandidates = reconstructionCandidates.map { c in (c.startTime < trimAt && c.endTime > trimAt) ? c.with(endTime: trimAt) : c }
+        guard !heldCues.isEmpty else { return [] }
+        let resolved = heldCues.map { $0.with(endTime: min($0.endTime, trimAt)) }
+        heldCues = []
+        return resolved.filter { $0.startTime <= playhead && playhead < $0.endTime }
+    }
+
+    mutating func admit(cues: [SubtitleCue], isPGS: Bool, isSelfContained: Bool = false,
+                        playhead: Double, groundIsRead: Bool = true) -> [SubtitleCue] {
+        guard isPGS, !cues.isEmpty else { return cues }
+        if reconstructing { return admitDuringReconstruction(cues: cues, playhead: playhead, groundIsRead: groundIsRead) }
+        guard cues.allSatisfy({ $0.startTime < playhead - staleEpsilonSeconds }) else { return cues }
+        guard groundIsRead else { return [] }
+        heldCues = cues; return []
+    }
+
+    private mutating func admitDuringReconstruction(cues: [SubtitleCue], playhead: Double, groundIsRead: Bool) -> [SubtitleCue] {
+        let behind = groundIsRead ? cues.filter { $0.startTime <= playhead } : []
+        if let newestStart = behind.map(\.startTime).max(),
+           reconstructionCandidates.first.map({ newestStart >= $0.startTime }) ?? true {
+            reconstructionCandidates = behind.filter { $0.startTime == newestStart }
+        }
+        guard cues.contains(where: { $0.startTime >= playhead }) else { return [] }
+        reconstructing = false
+        var out = cues.filter { $0.startTime > playhead }
+        let active = reconstructionCandidates; reconstructionCandidates = []
+        let successorStart = out.map(\.startTime).min()
+        for line in active where line.startTime <= playhead && playhead < line.endTime {
+            out.append(line.with(endTime: min(line.endTime, successorStart ?? line.endTime)))
+        }
+        return out
+    }
+
+    mutating func finalizeReconstruction(playhead: Double) -> [SubtitleCue] {
+        guard reconstructing else { return [] }
+        reconstructing = false
+        let active = reconstructionCandidates.filter { $0.startTime <= playhead && playhead < $0.endTime }
+        reconstructionCandidates = []; return active
+    }
+
+    mutating func reset() { heldCues = []; reconstructionCandidates = []; reconstructing = false }
+}
+
+/// Merges a batch of text cues into a retained start-sorted cue array in one linear pass.
+struct SubtitleCueInsertBatch {
+    private struct Key: Hashable {
+        let start: Double, text: String, alignment: Int?, x: CGFloat?, y: CGFloat?, hasPlacement: Bool
+    }
+    private var accepted: [SubtitleCue] = [], acceptedTexts: Set<Key> = []
+    var isEmpty: Bool { accepted.isEmpty }
+
+    static func accepts(_ event: EmbeddedSubtitleDecoder.SubtitleEvent) -> Bool {
+        !event.isPGS && event.pgsTrimAt == nil && event.textTrimAt == nil && event.cues.allSatisfy { $0.text != nil }
+    }
+
+    mutating func add(_ cue: SubtitleCue, existing cues: [SubtitleCue], nextID: inout Int) -> Bool {
+        guard let text = cue.text else { preconditionFailure("SubtitleCueInsertBatch takes text cues only") }
+        let key = Key(start: cue.startTime, text: text, alignment: cue.placement?.alignment,
+                      x: cue.placement?.position?.x, y: cue.placement?.position?.y, hasPlacement: cue.placement != nil)
+        guard !acceptedTexts.contains(key) else { return false }
+        var index = AetherEngine.lowerBoundByStartTime(cue.startTime, in: cues)
+        while index < cues.count, cues[index].startTime == cue.startTime {
+            if cues[index].text == text, cues[index].placement == cue.placement { return false }
+            index += 1
+        }
+        acceptedTexts.insert(key); accepted.append(cue.with(id: nextID)); nextID += 1; return true
+    }
+
+    @discardableResult
+    mutating func merge(into cues: inout [SubtitleCue]) -> Bool {
+        guard !accepted.isEmpty else { return false }
+        let incoming = accepted.sortedByStart(\.startTime)
+        var merged: [SubtitleCue] = [], existing = 0, next = 0
+        merged.reserveCapacity(cues.count + incoming.count)
+        while existing < cues.count || next < incoming.count {
+            if next < incoming.count, existing == cues.count || incoming[next].startTime < cues[existing].startTime {
+                merged.append(incoming[next]); next += 1
+            } else { merged.append(cues[existing]); existing += 1 }
+        }
+        cues = merged; accepted = []; acceptedTexts = []; return true
     }
 }
