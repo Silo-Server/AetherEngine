@@ -2,733 +2,291 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import Combine
+import os
 import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// Audio-only playback host (lean sibling of `SoftwarePlaybackHost`): FFmpeg decode -> `AVSampleBufferAudioRenderer`
-/// for sources with no video track, skipping video decoder/display/HDR/HLS/muxer/loopback. The synchronizer is the
-/// master clock; `seekClock(to:rate:)` anchors it once on the first decoded packet (SoftwarePlaybackHost clock-arming
-/// pattern), then `currentTime` is polled at 4 Hz off the synchronizer.
+/// FFmpeg audio-only playback host with computed `NSCondition` back-pressure waits and 0 Hz idle pause.
 @MainActor
 final class AudioPlaybackHost {
-
-    // MARK: - Published state (mirrors SoftwarePlaybackHost surface)
-
-    @Published private(set) var isReady: Bool = false
+    @Published private(set) var isReady = false
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var rate: Float = 0
-    /// #376: carries the classification with the message, so the engine can publish both.
     @Published private(set) var failure: PlaybackErrorInfo?
-    @Published private(set) var didReachEnd: Bool = false
+    @Published private(set) var didReachEnd = false
 
-    // MARK: - Internals
+    private struct Flags: Sendable {
+        var isPlaying = false, stopRequested = false, lastRate: Float = 1.0, clockArmed = false
+        var sessionZeroSeconds: Double = 0, seekGeneration: UInt64 = 0
+    }
+    private final class WeakHost: @unchecked Sendable { weak var value: AudioPlaybackHost?; init(_ v: AudioPlaybackHost) { value = v } }
+    private final class DemuxWake: @unchecked Sendable {
+        private let c = NSCondition()
+        func broadcast() { c.lock(); c.broadcast(); c.unlock() }
+        func wait(for seconds: Double?, check: () -> Bool) {
+            c.lock(); defer { c.unlock() }
+            if let seconds { if check() { _ = c.wait(until: Date(timeIntervalSinceNow: seconds)) } }
+            else { while check() { c.wait() } }
+        }
+    }
 
-    private var audioDecoder: AudioDecoder?
-    private var audioOutput: AudioOutput?
-    private var demuxer: Demuxer?
-
-    /// One demux queue per host so rapid load() calls don't fight over the same execution context.
+    private let flags = OSAllocatedUnfairLock(initialState: Flags()), demuxWake = DemuxWake()
     private let demuxQueue = DispatchQueue(label: "engine.audio.demux", qos: .userInitiated)
-
-    /// #254: every demuxer reposition runs here, never on the main actor. See
-    /// `Demuxer.seekBounded(to:anchorStreamIndex:timeout:on:isSuperseded:)` for why the main actor is
-    /// the wrong thread for it. Serial and separate from `demuxQueue`, whose block never returns.
     private let seekQueue = DispatchQueue(label: "engine.audio.seek", qos: .userInitiated)
-
-    /// Read-deadline budget for a reposition (#254). Matches `SoftwarePlaybackHost`.
     private static let seekBudgetSeconds: TimeInterval = 8.0
 
-    /// True while a reposition is awaiting `seekQueue`; gates the 250 ms tick so it cannot republish
-    /// the pre-seek synchronizer position over the target this seek already committed to.
-    private var seekInFlight = false
+    private var audioDecoder: AudioDecoder?, audioOutput: AudioOutput?, demuxer: Demuxer?, audioStreamIndex: Int32 = -1
+    private var timeTimer: AnyCancellable?, initialClockTime: CMTime = .zero
+    private var demuxLoopStarted = false, pausedByHost = false, didParkClockAtEnd = false, seekInFlight = false, inFlightSeekResumeIntent = false
 
-    /// Transport intent for the reposition currently in flight (#292; mirrors
-    /// `SoftwarePlaybackHost.inFlightSeekResumeIntent`). A seek entering while another is suspended in
-    /// its off-main reposition (#254) must not read the `isPlaying` its predecessor cleared.
-    private var inFlightSeekResumeIntent = false
-
-    /// AE#1190: whether the seek in flight lands playing, valid only inside a seek window (see
-    /// `SoftwarePlaybackHost.seekLandsPlaying`).
     var seekLandsPlaying: Bool { inFlightSeekResumeIntent }
+    var audioShaping = AudioShaping(), audioBridgeMode: AudioBridgeMode = .surroundCompat
+    var normalizationGainDB: Double? { didSet { audioDecoder?.normalizationGainDB = normalizationGainDB } }
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { audioDecoder?.normalizationStatistics }
+    var volume: Float = 1.0 { didSet { audioOutput?.volume = volume } }
 
-    /// Guards playing/stop flags: read on demux thread every iteration, written on main actor.
-    private let flagsLock = NSLock()
-    nonisolated(unsafe) private var _isPlaying: Bool = false
-    nonisolated(unsafe) private var _stopRequested: Bool = false
-
-    /// Demux thread waits on this while paused so it doesn't busy-loop stacking up packets.
-    private let demuxCondition = NSCondition()
-
-    private var audioStreamIndex: Int32 = -1
-
-    /// 250 ms mirror of currentTimeSeconds into published currentTime (matches SoftwarePlaybackHost).
-    private var timeTimer: AnyCancellable?
-
-    /// The speed the clock runs at. Locked because the demux loop reads it when it arms the clock.
-    nonisolated(unsafe) private var _lastRate: Float = 1.0
-    nonisolated private var lastRate: Float {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _lastRate }
-        set { flagsLock.lock(); _lastRate = newValue; flagsLock.unlock() }
+    var normalizationReport: NormalizationGainReport? {
+        let stats = normalizationStatistics
+        guard let req = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else {
+            return stats.map { NormalizationGainReport(requestedDB: 0, appliedDB: 0, host: .ffmpeg, stage: .decoder, statistics: $0, note: nil) }
+        }
+        return NormalizationGainReport(requestedDB: req, appliedDB: req, host: .ffmpeg, stage: .decoder, statistics: stats, note: nil)
     }
 
-    /// Source-position seconds the host opened at; the demux loop resolves the master clock's anchor from it
-    /// and the first decoded sample's PTS (`clockAnchor`). `.zero` on cold start, resume offset on a
-    /// start-position load.
-    private var initialClockTime: CMTime = .zero
+    nonisolated private func wakeDemux() { demuxWake.broadcast() }
+    nonisolated var isPlaying: Bool { get { flags.withLock { $0.isPlaying } } set { flags.withLock { $0.isPlaying = newValue }; wakeDemux() } }
+    nonisolated var stopRequested: Bool { get { flags.withLock { $0.stopRequested } } set { flags.withLock { $0.stopRequested = newValue }; wakeDemux() } }
 
-    /// Where the clock is anchored for a first decoded sample at `firstPTS`, and the session zero the host
-    /// then subtracts from the raw clock. The anchor stays `initialClockTime` for a source that starts where
-    /// it was asked to (a resume lands within `SWClockAnchorPolicy.toleranceSeconds`), and moves to the
-    /// sample for one whose timestamps start far past it: a clock at 0 under buffers stamped 3600 s never
-    /// reaches them, and the back-pressure gate parks the loop against the gap (audit DEC-102).
-    nonisolated static func clockAnchor(initialClockTime: CMTime, firstPTS: CMTime)
-        -> (anchor: CMTime, sessionZeroSeconds: Double) {
-        let resolution = SWClockAnchorPolicy.resolve(
-            initialSeconds: initialClockTime.seconds,
-            firstSampleSeconds: firstPTS.isValid ? firstPTS.seconds : Double.nan)
-        let anchor = resolution.anchorSeconds == initialClockTime.seconds
-            ? initialClockTime
-            : CMTime(seconds: resolution.anchorSeconds, preferredTimescale: 90000)
-        return (anchor, resolution.sessionZeroSeconds)
+    nonisolated static func clockAnchor(initialClockTime: CMTime, firstPTS: CMTime) -> (anchor: CMTime, sessionZeroSeconds: Double) {
+        let r = SWClockAnchorPolicy.resolve(initialSeconds: initialClockTime.seconds, firstSampleSeconds: firstPTS.isValid ? firstPTS.seconds : .nan)
+        return (r.anchorSeconds == initialClockTime.seconds ? initialClockTime : CMTime(seconds: r.anchorSeconds, preferredTimescale: 90_000), r.sessionZeroSeconds)
     }
 
-    /// The position published for a raw synchronizer time.
     nonisolated static func publishedTime(raw: Double, sessionZeroSeconds: Double) -> Double {
         sessionZeroSeconds > 0 ? max(0, raw - sessionZeroSeconds) : raw
     }
 
-    /// Latched once the first `play()` has spun up the demux loop.
-    private var demuxLoopStarted: Bool = false
-
-    /// True between pause() and next play() so play() resumes the synchronizer rate (mirrors SoftwarePlaybackHost.pausedByHost).
-    private var pausedByHost: Bool = false
-
-    /// #694: latched when end of media parks the clock (AE#374 on this host). Keeps `play()` from
-    /// restarting a clock the source stopped; a seek clears it.
-    private var didParkClockAtEnd = false
-
-    /// Shared clock-armed latch (mirrors SoftwarePlaybackHost._clockArmed): demux loop arms once on first decoded
-    /// packet; seek() anchors directly and sets this so the loop doesn't snap back to the stale initial anchor.
-    nonisolated(unsafe) private var _clockArmed = false
-    nonisolated private var clockArmed: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _clockArmed }
-        set { flagsLock.lock(); _clockArmed = newValue; flagsLock.unlock() }
-    }
-
-    /// Audit DEC-102: the offset between the source's own timestamps and the published position, set once by
-    /// the demux loop when it anchors the clock on a first sample that lies past the load anchor (an Ogg
-    /// radio stream's granule position, an audio-only TS that joined mid-broadcast). 0 for a source that
-    /// starts where it was asked to. Same meaning and same policy as `SoftwarePlaybackHost.clockSessionZero`.
-    nonisolated(unsafe) private var _sessionZeroSeconds: Double = 0
-    nonisolated private var sessionZeroSeconds: Double {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _sessionZeroSeconds }
-        set { flagsLock.lock(); _sessionZeroSeconds = newValue; flagsLock.unlock() }
-    }
-
-    /// Bumped by every seek(); demux loop resets its enqueue high-water mark on change so the back-pressure
-    /// gate can't park against a pre-seek mark after a backward seek.
-    nonisolated(unsafe) private var _seekGeneration: UInt64 = 0
-    nonisolated private var seekGeneration: UInt64 {
-        flagsLock.lock(); defer { flagsLock.unlock() }; return _seekGeneration
-    }
-
-    /// Sync hop for seek(to:): NSLock is unavailable directly from async contexts.
-    nonisolated private func bumpSeekGeneration() {
-        flagsLock.lock(); _seekGeneration &+= 1; flagsLock.unlock()
-    }
-
-    nonisolated var isPlaying: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _isPlaying }
-        set {
-            flagsLock.lock(); _isPlaying = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
-    }
-
-    nonisolated var stopRequested: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _stopRequested }
-        set {
-            flagsLock.lock(); _stopRequested = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
-    }
-
-    // MARK: - Init
-
     init() {}
+    deinit { flags.withLock { $0.stopRequested = true; $0.isPlaying = false }; demuxWake.broadcast() }
 
-    // MARK: - Load
-
-    func load(
-        demuxer dem: Demuxer,
-        startPosition: Double?,
-        audioSourceStreamIndex: Int32?
-    ) async throws {
-        if stopRequested {
-            dem.markClosed()
-            BlockingWork.detached { dem.close() }
-            throw CancellationError()
-        }
-        self.demuxer = dem
-        self.duration = dem.duration
-
-        let resolvedAudioIdx: Int32 = audioSourceStreamIndex ?? dem.audioStreamIndex
-        guard resolvedAudioIdx >= 0, let aStream = dem.stream(at: resolvedAudioIdx) else {
-            throw HostError.noAudioStream
-        }
-
-        let aCodecID = aStream.pointee.codecpar?.pointee.codec_id.rawValue ?? 0
-        EngineLog.emit(
-            "[AudioHost] session start: audioCodecID=\(aCodecID) "
-            + "duration=\(String(format: "%.1f", dem.duration))s",
-            category: .swPlayback
-        )
-
+    func load(demuxer dem: Demuxer, startPosition: Double?, audioSourceStreamIndex: Int32?) async throws {
+        if stopRequested { dem.markClosed(); BlockingWork.detached { dem.close() }; throw CancellationError() }
+        self.demuxer = dem; self.duration = dem.duration
+        let idx = audioSourceStreamIndex ?? dem.audioStreamIndex
+        guard idx >= 0, let aStream = dem.stream(at: idx) else { throw HostError.noAudioStream }
         let aDec = AudioDecoder()
-        aDec.shaping = audioShaping
-        aDec.bridgeMode = audioBridgeMode
-        aDec.normalizationGainDB = normalizationGainDB
+        aDec.shaping = audioShaping; aDec.bridgeMode = audioBridgeMode; aDec.normalizationGainDB = normalizationGainDB
         try aDec.open(stream: aStream)
-        self.audioDecoder = aDec
-        self.audioStreamIndex = resolvedAudioIdx
-        self.audioOutput = AudioOutput()
-        self.audioOutput?.volume = volume
+        audioDecoder = aDec; audioStreamIndex = idx
+        audioOutput = AudioOutput(); audioOutput?.volume = volume
 
         if let start = startPosition, start.isFinite, start > 0 {
-            // #254: same off-main, deadline-bounded reposition the transport seek uses. Also load()'s
-            // only suspension point, so the only place a stop() can land mid-load.
             _ = await dem.seekBounded(to: start, timeout: Self.seekBudgetSeconds, on: seekQueue)
             guard !stopRequested else { return }
-            initialClockTime = CMTime(seconds: start, preferredTimescale: 90000)
-            currentTime = start
-        } else {
-            initialClockTime = .zero
-        }
-
-        startTimeUpdates()
+            initialClockTime = CMTime(seconds: start, preferredTimescale: 90_000); currentTime = start
+        } else { initialClockTime = .zero }
         isReady = true
-        // Demux loop only spins up once play() fires.
     }
-
-    // MARK: - Transport
 
     func play() {
         audioOutput?.setPlaybackEnabled(true)
-        // Resume the synchronizer a pause() froze (rate 0). Guarded on demuxLoopStarted so a pause() before
-        // first play() doesn't eager-start the un-anchored synchronizer (would tick the clock through spin-up
-        // and drop the first samples; clock is armed off the first decoded sample).
-        switch RendererClockResume.onPlay(
-            hostPaused: pausedByHost,
-            clockArmed: clockArmed && demuxLoopStarted,
-            synchronizerRate: audioOutput?.rate ?? 0,
-            // This host has no rebuffer that stops the clock.
-            rebuffering: false,
-            parkedAtEndOfMedia: didParkClockAtEnd
-        ) {
-        case .resumeHostPause:
-            pausedByHost = false
-            // Armed, not just started: a pause and play before the first sample would otherwise start
-            // the un-anchored synchronizer (#107). The arm starts it at lastRate itself.
-            if clockArmed {
-                audioOutput?.setRate(lastRate)
-            }
-        case .restartStalledClock:
-            // AE#549, same wedge as the software host: a system interruption stops this clock without
-            // going through pause(), and until now no door here could start it again.
-            if let aOut = audioOutput {
-                EngineLog.emit(
-                    "[AudioHost] AE#549: the clock stopped without a pause of ours; restarting at "
-                    + "\(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) "
-                    + "(was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))",
-                    category: .swPlayback
-                )
-                aOut.seekClock(to: aOut.currentTime, rate: lastRate)
-            }
-        case .none:
-            break
+        let f = flags.withLock { $0 }
+        switch RendererClockResume.onPlay(hostPaused: pausedByHost, clockArmed: f.clockArmed && demuxLoopStarted,
+                                          synchronizerRate: audioOutput?.rate ?? 0, rebuffering: false, parkedAtEndOfMedia: didParkClockAtEnd) {
+        case .resumeHostPause: pausedByHost = false; if f.clockArmed { audioOutput?.setRate(f.lastRate) }
+        case .restartStalledClock: if let aOut = audioOutput { aOut.seekClock(to: aOut.currentTime, rate: f.lastRate) }
+        case .none: break
         }
-        if !demuxLoopStarted {
-            demuxLoopStarted = true
-            startDemuxLoop()
-        }
-        // Demux loop calls seekClock(to:rate:) on the first decoded packet so master-clock time-zero aligns
-        // with that sample's PTS. Eager-starting against an empty queue would drop the first samples (silent gap).
-        rate = lastRate
-        isPlaying = true
-        inFlightSeekResumeIntent = true
+        if !demuxLoopStarted { demuxLoopStarted = true; startDemuxLoop() }
+        rate = f.lastRate; isPlaying = true; inFlightSeekResumeIntent = true; startTimeUpdates()
     }
 
     #if DEBUG
-    /// AE#549 drill, same shape as the software host: stop the master clock behind the host's back.
     func stallClockForTesting() -> Bool {
-        guard let aOut = audioOutput, clockArmed, demuxLoopStarted else { return false }
-        aOut.pause()
-        return true
+        guard let aOut = audioOutput, flags.withLock({ $0.clockArmed }), demuxLoopStarted else { return false }
+        aOut.pause(); return true
     }
-
     var clockRateForTesting: Float? { audioOutput?.rate }
-    var resumeRateForTesting: Float { lastRate }
+    var resumeRateForTesting: Float { flags.withLock { $0.lastRate } }
     var clockSecondsForTesting: Double? { audioOutput?.currentTimeSeconds }
-    var isClockArmedForTesting: Bool { clockArmed }
-    var sessionZeroForTesting: Double { sessionZeroSeconds }
+    var isClockArmedForTesting: Bool { flags.withLock { $0.clockArmed } }
+    var sessionZeroForTesting: Double { flags.withLock { $0.sessionZeroSeconds } }
     var outputVolumeForTesting: Float? { audioOutput?.volume }
     #endif
 
     func pause() {
-        // Stops the clock, and also covers the moment before it arms. The demux loop can be between
-        // reading the rate and arming, and a disabled output arms at 0 instead of starting a clock
-        // this pause meant to stop.
         audioOutput?.setPlaybackEnabled(false)
-        pausedByHost = true
-        rate = 0
-        isPlaying = false
-        inFlightSeekResumeIntent = false
+        pausedByHost = true; rate = 0; isPlaying = false; inFlightSeekResumeIntent = false
+        stopTimeUpdates(); publishCurrentTimeNow()
     }
 
     func setRate(_ newRate: Float) {
-        // #436: zero is a pause, not a speed; see SoftwarePlaybackHost.setRate.
-        if newRate == 0 {
-            pause()
-            return
-        }
-        lastRate = newRate
-        rate = newRate
-        // Never rate-change the un-anchored synchronizer (#107 on the software host). The arming
-        // seekClock reads lastRate, and the correction after it covers a rate that lands in between.
-        // A paused or ended session keeps the rate for the next play() and does not start (#730).
-        if clockArmed, isPlaying {
-            audioOutput?.setRate(newRate)
-        }
+        if newRate == 0 { pause(); return }
+        let armed = flags.withLock { s -> Bool in s.lastRate = newRate; return s.clockArmed && s.isPlaying }
+        wakeDemux(); rate = newRate; if armed { audioOutput?.setRate(newRate) }
     }
 
-    func setResumeRate(_ rate: Float) {
-        guard rate != 0 else { return }
-        lastRate = rate
-    }
+    func setResumeRate(_ rate: Float) { guard rate != 0 else { return }; flags.withLock { $0.lastRate = rate }; wakeDemux() }
 
-    /// #254: the demuxer reposition is awaited off the main actor, for the reason
-    /// `Demuxer.seekBounded(to:anchorStreamIndex:timeout:on:isSuperseded:)` documents. Same defect as
-    /// `SoftwarePlaybackHost.seek`, same shape, only without the video half.
     @discardableResult
     func seek(to seconds: Double) async -> Demuxer.RepositionOutcome {
         guard let dem = demuxer else { return .stalled }
-        // Drop the demux loop's enqueue high-water mark; after a backward seek the stale mark would park the
-        // back-pressure gate until the clock walked back up to the pre-seek position (minutes of silence).
-        // Hoisted above the reposition (#254): it is also the fence the reposition tests for supersession,
-        // and it invalidates in-flight packets from the moment the seek starts rather than after it.
-        bumpSeekGeneration()
-        let generation = seekGeneration
-        didParkClockAtEnd = false
-        // #292: inside another seek's window `isPlaying` is that seek's parked flag, not the transport's
-        // intent. Inherit what it captured, and hand the same value on to whoever supersedes this one.
-        let wasPlaying = SeekResumeIntent.resolve(isPlaying: isPlaying,
-                                                  seekInFlight: seekInFlight,
-                                                  inFlightIntent: inFlightSeekResumeIntent)
-        inFlightSeekResumeIntent = wasPlaying
-        isPlaying = false
+        let generation: UInt64 = flags.withLock { $0.seekGeneration &+= 1; return $0.seekGeneration }
+        wakeDemux(); didParkClockAtEnd = false
+        inFlightSeekResumeIntent = SeekResumeIntent.resolve(isPlaying: isPlaying, seekInFlight: seekInFlight, inFlightIntent: inFlightSeekResumeIntent)
+        isPlaying = false; audioDecoder?.flush(); audioOutput?.flush()
 
-        audioDecoder?.flush()
-        audioOutput?.flush()
+        let sourceSeconds = SWClockAnchorPolicy.sourceSeconds(forSession: seconds, sessionZeroSeconds: flags.withLock { $0.sessionZeroSeconds })
+        currentTime = seconds; seekInFlight = true
+        let outcome = await dem.seekBounded(to: sourceSeconds, timeout: Self.seekBudgetSeconds, on: seekQueue,
+                                            isSuperseded: { [weak self] in self?.flags.withLock { $0.seekGeneration } != generation })
+        guard flags.withLock({ $0.seekGeneration == generation && !$0.stopRequested }) else { return .superseded }
+        seekInFlight = false; currentTime = seconds
 
-        // `seconds` is the published axis; the demuxer and the synchronizer clock speak the source's own
-        // timestamps, so the target is carried over before it reaches either (audit DEC-102).
-        let sourceSeconds = SWClockAnchorPolicy.sourceSeconds(
-            forSession: seconds, sessionZeroSeconds: sessionZeroSeconds)
-        currentTime = seconds
-        seekInFlight = true
-        let outcome = await dem.seekBounded(
-            to: sourceSeconds, timeout: Self.seekBudgetSeconds, on: seekQueue,
-            isSuperseded: { [weak self] in self?.seekGeneration != generation })
-        guard seekGeneration == generation, !stopRequested else { return .superseded }
-        seekInFlight = false
-        if outcome == .stalled {
-            EngineLog.emit(
-                "[AudioHost] reposition to \(String(format: "%.2f", seconds))s did not complete within "
-                + "\(String(format: "%.0f", Self.seekBudgetSeconds))s; read position is undefined",
-                category: .swPlayback
-            )
-        }
-        currentTime = seconds
-
-        let targetTime = CMTime(seconds: sourceSeconds, preferredTimescale: 90000)
-        guard demuxLoopStarted else {
-            // Cold seek (no play() yet): stash target so the loop's first decoded packet anchors there, not at .zero.
-            initialClockTime = targetTime
-            return outcome
-        }
-        // #292: read the intent at the landing, not what this seek captured on entry, so a `pause()` or
-        // `play()` issued during the reposition still decides (mirrors SoftwarePlaybackHost).
+        let targetTime = CMTime(seconds: sourceSeconds, preferredTimescale: 90_000)
+        guard demuxLoopStarted else { initialClockTime = targetTime; return outcome }
         if inFlightSeekResumeIntent {
-            audioOutput?.seekClock(to: targetTime, rate: lastRate)
-            isPlaying = true
+            audioOutput?.seekClock(to: targetTime, rate: flags.withLock { $0.lastRate }); isPlaying = true; startTimeUpdates()
         } else {
-            // Paused seek: anchor at target rate 0 so play() resumes from the SEEK position not the stale
-            // pre-seek clock (mirrors SoftwarePlaybackHost's VOD path).
-            audioOutput?.seekClock(to: targetTime, rate: 0)
-            pausedByHost = true
+            audioOutput?.seekClock(to: targetTime, rate: 0); pausedByHost = true; stopTimeUpdates()
         }
-        // Clock is now positioned; demux loop must not re-arm it at the stale initial anchor.
-        clockArmed = true
+        flags.withLock { $0.clockArmed = true }
         return outcome
     }
 
-    func stop() {
-        let held = stopDetachingDemuxer()
-        held?.close()
-    }
+    func stop() { stopDetachingDemuxer()?.close() }
 
     func stopDetachingDemuxer() -> Demuxer? {
         demuxer?.markClosed()
-        stopRequested = true
-        isPlaying = false
-        seekInFlight = false
-        timeTimer?.cancel()
-        timeTimer = nil
-
-        audioOutput?.stop()
-        audioOutput = nil
-        audioDecoder?.close()
-        audioDecoder = nil
-        let heldDemuxer = demuxer
-        demuxer = nil
-
-        isReady = false
-        return heldDemuxer
+        flags.withLock { $0.stopRequested = true; $0.isPlaying = false }; wakeDemux()
+        seekInFlight = false; stopTimeUpdates()
+        audioOutput?.stop(); audioOutput = nil; audioDecoder?.close(); audioDecoder = nil
+        let held = demuxer; demuxer = nil; isReady = false; return held
     }
-
-    /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.
-    /// AE#923: the host's audio shaping, handed to the decoder when the session opens.
-    var audioShaping = AudioShaping()
-
-    /// From `LoadOptions.audioBridgeMode`: a 7.1.4 or 9.1.6 PCM bed plays at full width only under
-    /// `.lossless` (`WidePCMLayout`).
-    var audioBridgeMode: AudioBridgeMode = .surroundCompat
-
-    /// Sodalite#242: the track's loudness correction in dB, nil for none. Live: reaches the running
-    /// decoder, which ramps to it over one buffer.
-    var normalizationGainDB: Double? {
-        didSet { audioDecoder?.normalizationGainDB = normalizationGainDB }
-    }
-
-    /// What the normalization stage did over this session.
-    var normalizationStatistics: NormalizationGainProcessor.Statistics? { audioDecoder?.normalizationStatistics }
-
-    var normalizationReport: NormalizationGainReport? {
-        let stats = normalizationStatistics
-        guard let requested = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else {
-            // Cleared mid-session: the stage ran and stays at 0 dB.
-            guard stats != nil else { return nil }
-            return NormalizationGainReport(requestedDB: 0, appliedDB: 0, host: .ffmpeg, stage: .decoder,
-                                           statistics: stats, note: nil)
-        }
-        return NormalizationGainReport(requestedDB: requested, appliedDB: requested, host: .ffmpeg,
-                                       stage: .decoder, statistics: stats, note: nil)
-    }
-
-    var volume: Float = 1.0 {
-        didSet { audioOutput?.volume = volume }
-    }
-
-    // MARK: - Demux loop
 
     private func startDemuxLoop() {
         guard let dem = demuxer else { return }
-        let aDec = audioDecoder
-        let aOut = audioOutput
-        let aIdx = audioStreamIndex
-        let condition = demuxCondition
-        let initialClock = initialClockTime
-        // Read when the clock arms, not when the loop starts: a host setRate between play() and the
-        // first decoded sample is the speed the clock has to start at (same rule as the software host).
-        let armingRate: @Sendable () -> Float = { [weak self] in self?.lastRate ?? 1.0 }
-        let getIsPlaying: @Sendable () -> Bool = { [weak self] in self?.isPlaying ?? false }
-        let getStopRequested: @Sendable () -> Bool = { [weak self] in self?.stopRequested ?? true }
-        let getClockArmed: @Sendable () -> Bool = { [weak self] in self?.clockArmed ?? true }
-        let setClockArmed = makeClockArmCallback(audioOutput: aOut)
-        let getSeekGeneration: @Sendable () -> UInt64 = { [weak self] in self?.seekGeneration ?? 0 }
-        let onClockAnchored: @Sendable (Double) -> Void = { [weak self] zero in self?.sessionZeroSeconds = zero }
-        let onError: @Sendable (String, PlaybackErrorKind?) -> Void = { [weak self] msg, kind in
-            Task { @MainActor [weak self] in
-                self?.failure = PlaybackErrorInfo(kind: kind ?? .audioSessionFailed, message: msg)
-            }
-        }
-        let onEnd: @Sendable (UInt64, Double) -> Void = { [weak self] generation, lastEnqueuedEnd in
-            Task { @MainActor [weak self] in
-                guard let self, self.seekGeneration == generation else { return }
-                self.parkClockAtEndOfMedia(lastEnqueuedEnd: lastEnqueuedEnd)
-                self.didReachEnd = true
-                self.isPlaying = false
-            }
-        }
-
+        let box = WeakHost(self), aDec = audioDecoder, aOut = audioOutput, aIdx = audioStreamIndex
+        let wake = demuxWake, flagsLock = flags, initClock = initialClockTime
         demuxQueue.async {
-            Self.runDemuxLoop(
-                demuxer: dem,
-                audioDecoder: aDec,
-                audioOutput: aOut,
-                audioStreamIndex: aIdx,
-                condition: condition,
-                initialClockTime: initialClock,
-                armingRate: armingRate,
-                isPlaying: getIsPlaying,
-                stopRequested: getStopRequested,
-                clockArmed: getClockArmed,
-                armClock: setClockArmed,
-                onClockAnchored: onClockAnchored,
-                seekGeneration: getSeekGeneration,
-                onError: onError,
-                onEnd: onEnd
-            )
+            Self.runDemuxLoop(hostBox: box, demuxer: dem, audioDecoder: aDec, audioOutput: aOut,
+                              audioStreamIndex: aIdx, wake: wake, flags: flagsLock, initialClockTime: initClock)
         }
     }
 
-    /// Latches the clock armed for the demux loop and reconciles the transport on the main actor.
-    ///
-    /// The loop reads the rate, arms the clock and latches a statement later, while `setRate` and
-    /// `pause()` only touch a clock they find armed. A call landing between the two would be lost
-    /// (AE#1186), so the main actor applies what the transport says now. The revision makes any clock
-    /// command issued after the arm win over this correction. Same shape as the software host's.
-    private func makeClockArmCallback(audioOutput aOut: AudioOutput?) -> @Sendable () -> Void {
-        { [weak self] in
-            guard let self, let aOut else { return }
-            let generation = self.seekGeneration
-            let revision = aOut.clockCommandRevision
-            self.clockArmed = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.audioOutput === aOut, self.seekGeneration == generation else { return }
-                // A short file can reach its end before this runs. It may still play its queued
-                // tail, but an explicit pause before the arm wins.
-                guard self.pausedByHost || (!self.didParkClockAtEnd && !self.didReachEnd) else { return }
-                // `setRate` skips a rate the output already commanded, so an arm that read the
-                // right rate costs nothing here.
-                aOut.setRate(self.isPlaying ? self.lastRate : 0, ifRevision: revision)
-            }
-        }
-    }
-
-    /// Audio-only demux loop: reads packets, decodes audio, enqueues CMSampleBuffers, anchors the clock once on
-    /// the first decoded packet. Non-audio discarded; EOF flushes decoder and signals end.
     nonisolated private static func runDemuxLoop(
-        demuxer: Demuxer,
-        audioDecoder: AudioDecoder?,
-        audioOutput: AudioOutput?,
-        audioStreamIndex: Int32,
-        condition: NSCondition,
-        initialClockTime: CMTime,
-        armingRate: @Sendable () -> Float,
-        isPlaying: @Sendable () -> Bool,
-        stopRequested: @Sendable () -> Bool,
-        clockArmed: @Sendable () -> Bool,
-        armClock: @Sendable () -> Void,
-        onClockAnchored: @Sendable (Double) -> Void,
-        seekGeneration: @Sendable () -> UInt64,
-        onError: @Sendable (String, PlaybackErrorKind?) -> Void,
-        onEnd: @Sendable (UInt64, Double) -> Void
+        hostBox: WeakHost, demuxer: Demuxer, audioDecoder: AudioDecoder?, audioOutput: AudioOutput?,
+        audioStreamIndex: Int32, wake: DemuxWake, flags: OSAllocatedUnfairLock<Flags>, initialClockTime: CMTime
     ) {
-        // Clock-armed latch is SHARED with the host: anchor the clock exactly once on the first decoded packet.
-        // seekClock is NOT idempotent (re-sets rate+time), so per-packet calls would snap the clock back ~47x/sec
-        // and freeze playback. seek() arms it itself so the loop doesn't override the seek anchor.
+        let maxBufferAhead = 8.0, lowWaterAhead = 6.0
+        var lastEnqueuedEnd = 0.0, seenGen = flags.withLock { $0.seekGeneration }
 
-        // Bound how far the demuxer runs ahead of the clock. Without this the loop bursts the ENTIRE file's
-        // packets, hits readPacket()==nil (demuxer EOF) in ~1-2s, fires onEnd() while audio is still playing out
-        // of the renderer, and the host advances early. Pacing to maxBufferAhead lands demuxer-EOF near actual
-        // playback end and bounds decoded-PCM memory in the renderer.
-        let maxBufferAhead: Double = 8.0
-        // Source-time seconds of the last sample handed to the renderer. lastEnqueuedEnd and currentTimeSeconds
-        // share the source-PTS timeline (the clock is anchored on the source axis, see `clockAnchor`), so their
-        // difference is seconds queued ahead.
-        var lastEnqueuedEnd: Double = 0
-        var seenSeekGeneration = seekGeneration()
+        func trackEnd(_ buffers: [CMSampleBuffer]) {
+            guard let last = buffers.last else { return }
+            let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last)) + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
+            if end.isFinite, end > lastEnqueuedEnd { lastEnqueuedEnd = end }
+        }
 
-        func demuxIteration() -> Bool {
-            if !isPlaying() {
-                condition.lock()
-                while !isPlaying() && !stopRequested() {
-                    autoreleasepool {
-                        _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
-                    }
+        func iteration() -> Bool {
+            if !flags.withLock({ $0.isPlaying }) {
+                wake.wait(for: nil) { flags.withLock { !$0.isPlaying && !$0.stopRequested } }; return true
+            }
+            let snap = flags.withLock { $0 }
+            if snap.seekGeneration != seenGen { seenGen = snap.seekGeneration; lastEnqueuedEnd = 0 }
+
+            if snap.clockArmed, let aOut = audioOutput {
+                while true {
+                    let s = flags.withLock { $0 }
+                    if s.stopRequested { return false }
+                    if !s.isPlaying || s.seekGeneration != seenGen { return true }
+                    let lead = lastEnqueuedEnd - aOut.currentTimeSeconds
+                    guard lead > maxBufferAhead else { break }
+                    let wait = max(0.05, min(2.0, (lead - lowWaterAhead) / Double(max(aOut.rate, s.lastRate, 0.25))))
+                    wake.wait(for: wait) { flags.withLock { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
                 }
-                condition.unlock()
-                return true
             }
 
-            // A seek invalidates the enqueue high-water mark: a stale pre-seek value after a backward seek
-            // would park the gate below until the clock walked back up.
-            let gen = seekGeneration()
-            if gen != seenSeekGeneration {
-                seenSeekGeneration = gen
-                lastEnqueuedEnd = 0
-            }
-
-            // Back-pressure: once the clock runs, don't outrun it by more than maxBufferAhead. Skipped until
-            // the clock is armed so the initial buffer can prime.
-            if clockArmed(), let aOut = audioOutput {
-                while !stopRequested() && isPlaying()
-                    && (lastEnqueuedEnd - aOut.currentTimeSeconds) > maxBufferAhead {
-                    autoreleasepool {
-                        Thread.sleep(forTimeInterval: 0.05)
-                    }
-                }
-                if stopRequested() { return false }
-            }
-
-            // Audit DEC-106: read before the packet, so a flush landing anywhere after this retires every
-            // buffer decided on below, inside `enqueue`, where the comparison is atomic with the enqueue.
             let epochBeforeRead = audioOutput?.epoch ?? 0
             let packet: UnsafeMutablePointer<AVPacket>?
-            do {
-                packet = try demuxer.readPacket()
-            } catch {
-                // Audit SEG-104: a stop closes the demuxer, which aborts a parked read. That is the
-                // stop arriving, not a playback failure.
-                if stopRequested() { return false }
-                EngineLog.emit("[AudioHost] demux read failed: \(error)", category: .swPlayback)
-                onError("Playback error: \(error.localizedDescription)", PlaybackErrorKind.decryptionKind(of: error))
+            do { packet = try demuxer.readPacket() } catch {
+                if flags.withLock({ $0.stopRequested }) { return false }
+                let msg = "Playback error: \(error.localizedDescription)", kind = PlaybackErrorKind.decryptionKind(of: error) ?? .audioSessionFailed
+                Task { @MainActor in hostBox.value?.failure = PlaybackErrorInfo(kind: kind, message: msg) }
                 return false
             }
 
             guard let packet else {
-                // Drain decoder-delay frames + the sub-threshold tail and enqueue them before flush()
-                // discards pending; extend the high-water mark so the playthrough wait below covers the
-                // tail. flush() alone dropped the final ~21ms+ of every audio-only title.
-                if let aDec = audioDecoder, let aOut = audioOutput,
-                   seekGeneration() == seenSeekGeneration {
-                    // Audit DEC-2: a seek's flush can land inside the drain, as in `decode` below.
+                if let aDec = audioDecoder, let aOut = audioOutput, flags.withLock({ $0.seekGeneration == seenGen }) {
                     let drained = aDec.drain()
-                    let tail = seekGeneration() == seenSeekGeneration ? drained : []
-                    var tailAccepted = true
-                    for buf in tail {
-                        guard aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) else {
-                            tailAccepted = false
-                            break
-                        }
-                    }
-                    if tailAccepted, let last = tail.last {
-                        let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
-                            + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
-                        if end.isFinite, end > lastEnqueuedEnd { lastEnqueuedEnd = end }
-                    }
+                    if flags.withLock({ $0.seekGeneration == seenGen }),
+                       drained.allSatisfy({ aOut.enqueue(sampleBuffer: $0, ifEpoch: epochBeforeRead) }) { trackEnd(drained) }
                 }
                 audioDecoder?.flush()
-                // Demuxer EOF is NOT end-of-track: renderer still has up to maxBufferAhead seconds queued.
-                // Wait for the clock to play through before signaling end, else host advances seconds early.
-                var seekedAway = false
-                while !stopRequested()
-                    && (audioOutput?.currentTimeSeconds ?? lastEnqueuedEnd) < lastEnqueuedEnd - 0.25 {
-                    autoreleasepool {
-                        // A seek during the drain re-positions the demuxer so EOF no longer holds. Without this check
-                        // the drain played silence up to the stale high-water mark then fired onEnd(), skipping the seek.
-                        if seekGeneration() != seenSeekGeneration {
-                            seekedAway = true
-                        } else {
-                            Thread.sleep(forTimeInterval: 0.1)
-                        }
+                while flags.withLock({ !$0.stopRequested && $0.seekGeneration == seenGen }) {
+                    if !flags.withLock({ $0.isPlaying }) {
+                        wake.wait(for: nil) { flags.withLock { !$0.isPlaying && !$0.stopRequested && $0.seekGeneration == seenGen } }; continue
                     }
-                    if seekedAway { break }
+                    let remaining = (lastEnqueuedEnd - 0.25) - (audioOutput?.currentTimeSeconds ?? lastEnqueuedEnd)
+                    guard remaining > 0 else { break }
+                    let wait = max(0.05, min(1.0, remaining / Double(max(audioOutput?.rate ?? 0, 0.25))))
+                    wake.wait(for: wait) { flags.withLock { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
                 }
-                if seekedAway { return true }
-                if seekGeneration() != seenSeekGeneration { return true }
-                onEnd(seenSeekGeneration, lastEnqueuedEnd)
+                if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
+                if flags.withLock({ $0.stopRequested }) { return false }
+                let gen = seenGen, endPos = lastEnqueuedEnd
+                Task { @MainActor in
+                    guard let host = hostBox.value, host.flags.withLock({ $0.seekGeneration == gen }) else { return }
+                    host.parkClockAtEndOfMedia(lastEnqueuedEnd: endPos); host.didReachEnd = true; host.isPlaying = false
+                }
                 return false
             }
 
-            // A seek landed while this packet was in flight: it predates the seek's renderer flush, so enqueueing
-            // would park a stale-position buffer in the fresh queue. Discard and re-read at the new position.
-            if seekGeneration() != seenSeekGeneration {
-                av_packet_unref(packet)
-                av_packet_free_safe(packet)
-                return true
-            }
+            defer { av_packet_unref(packet); av_packet_free_safe(packet) }
+            if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
 
-            if packet.pointee.stream_index == audioStreamIndex,
-               let aDec = audioDecoder, let aOut = audioOutput {
+            if packet.pointee.stream_index == audioStreamIndex, let aDec = audioDecoder, let aOut = audioOutput {
                 let buffers = aDec.decode(packet: packet)
-                // Audit DEC-2 (the AE#491 rule on the audio-only host): the seek's flush can land
-                // inside `decode`, so the buffers are checked out again.
-                if seekGeneration() != seenSeekGeneration {
-                    av_packet_unref(packet)
-                    av_packet_free_safe(packet)
-                    return true
-                }
-                for buf in buffers {
-                    guard aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) else {
-                        av_packet_unref(packet)
-                        av_packet_free_safe(packet)
-                        return true
+                if flags.withLock({ $0.seekGeneration != seenGen }) { return true }
+                for buf in buffers { if !aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) { return true } }
+                trackEnd(buffers)
+                if !flags.withLock({ $0.clockArmed }), !buffers.isEmpty {
+                    let resolved = clockAnchor(initialClockTime: initialClockTime, firstPTS: CMSampleBufferGetPresentationTimeStamp(buffers[0]))
+                    if resolved.sessionZeroSeconds > 0 { flags.withLock { $0.sessionZeroSeconds = resolved.sessionZeroSeconds } }
+                    aOut.seekClock(to: resolved.anchor, rate: flags.withLock { $0.lastRate })
+                    let revision = aOut.clockCommandRevision
+                    let armGen = flags.withLock { s -> UInt64 in s.clockArmed = true; return s.seekGeneration }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let host = hostBox.value, host.audioOutput === aOut, host.flags.withLock({ $0.seekGeneration == armGen }) else { return }
+                            guard host.pausedByHost || (!host.didParkClockAtEnd && !host.didReachEnd) else { return }
+                            let s = host.flags.withLock { $0 }; aOut.setRate(s.isPlaying ? s.lastRate : 0, ifRevision: revision)
+                        }
                     }
-                }
-                if let last = buffers.last {
-                    let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
-                        + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
-                    if end.isFinite, end > lastEnqueuedEnd { lastEnqueuedEnd = end }
-                }
-                if !clockArmed(), !buffers.isEmpty {
-                    let resolved = clockAnchor(
-                        initialClockTime: initialClockTime,
-                        firstPTS: CMSampleBufferGetPresentationTimeStamp(buffers[0]))
-                    if resolved.sessionZeroSeconds > 0 {
-                        EngineLog.emit(
-                            "[AudioHost] clock anchored at the first sample: "
-                            + "anchor=\(String(format: "%.3f", resolved.anchor.seconds))s "
-                            + "(load anchor \(String(format: "%.3f", initialClockTime.seconds))s, "
-                            + "sessionZero=\(String(format: "%.3f", resolved.sessionZeroSeconds))s)",
-                            category: .swPlayback
-                        )
-                        // Before the clock moves, so no tick can publish the raw position in between.
-                        onClockAnchored(resolved.sessionZeroSeconds)
-                    }
-                    aOut.seekClock(to: resolved.anchor, rate: armingRate())
-                    armClock()
                 }
             }
-
-            av_packet_unref(packet)
-            av_packet_free_safe(packet)
             return true
         }
 
-        while !stopRequested() {
-            let keepGoing: Bool = autoreleasepool {
-                demuxIteration()
-            }
-            if !keepGoing { break }
-        }
+        while !flags.withLock({ $0.stopRequested }) { if !autoreleasepool(invoking: iteration) { break } }
     }
 
-    /// #694: stop the master clock on the last sample instead of letting it free-run past the end
-    /// (AE#374 on the software host). The playthrough wait in the demux loop releases up to 0.25 s
-    /// before the last enqueued sample, so the park is deferred by what is still queued: parking stops
-    /// the renderer too and an immediate park would cut that tail. Either way the clock stops on the
-    /// last sample, not where it stands when the park runs.
     private func parkClockAtEndOfMedia(lastEnqueuedEnd: Double) {
         guard !didParkClockAtEnd else { return }
         didParkClockAtEnd = true
-        guard clockArmed, let aOut = audioOutput else { return }
-        let clock = aOut.currentTimeSeconds
-        let tail = SoftwareEndOfMediaClock.tailPlayoutSeconds(
-            clockSeconds: clock,
-            lastAudioPts: lastEnqueuedEnd
-        )
+        guard flags.withLock({ $0.clockArmed }), let aOut = audioOutput else { return }
+        let clock = aOut.currentTimeSeconds, tail = SoftwareEndOfMediaClock.tailPlayoutSeconds(clockSeconds: clock, lastAudioPts: lastEnqueuedEnd)
         guard tail > 0 else { return parkClockNow(notAfter: lastEnqueuedEnd) }
-        // The tail is source time: below 1x, or across a pause, it outlasts as many wall seconds, so
-        // the park waits for the clock to get there. `target` keeps the clamp on a broken PTS.
-        let target = clock + tail
-        let generation = seekGeneration
+        let target = clock + tail, generation = flags.withLock { $0.seekGeneration }
         Task { @MainActor [weak self] in
             var wait = tail
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                guard let self, self.seekGeneration == generation, self.didParkClockAtEnd,
-                      let aOut = self.audioOutput else { return }
-                guard let next = SoftwareEndOfMediaClock.parkWaitSeconds(
-                    clockSeconds: aOut.currentTimeSeconds, rate: aOut.rate, target: target
-                ) else { return self.parkClockNow(notAfter: lastEnqueuedEnd) }
+                guard let self, self.flags.withLock({ $0.seekGeneration == generation }), self.didParkClockAtEnd, let aOut = self.audioOutput else { return }
+                guard let next = SoftwareEndOfMediaClock.parkWaitSeconds(clockSeconds: aOut.currentTimeSeconds, rate: aOut.rate, target: target) else {
+                    return self.parkClockNow(notAfter: lastEnqueuedEnd)
+                }
                 wait = next
             }
         }
@@ -736,41 +294,24 @@ final class AudioPlaybackHost {
 
     private func parkClockNow(notAfter latest: Double) {
         guard !stopRequested, let aOut = audioOutput else { return }
-        aOut.pause(notAfter: latest)
-        rate = 0
-        EngineLog.emit(
-            "[AudioHost] end of media: clock parked at "
-            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s",
-            category: .swPlayback
-        )
+        aOut.pause(notAfter: latest); rate = 0; stopTimeUpdates(); publishCurrentTimeNow()
     }
-
-    // MARK: - Time updates
 
     private func startTimeUpdates() {
-        timeTimer = Timer.publish(every: 0.25, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in
-                guard let self, let aOut = self.audioOutput else { return }
-                // #254: a reposition in flight holds `currentTime` at its target; the synchronizer is
-                // still on the pre-seek anchor and would drag the published position backwards.
-                guard !self.seekInFlight else { return }
-                let t = aOut.currentTimeSeconds
-                if t.isFinite, t >= 0 {
-                    self.currentTime = Self.publishedTime(raw: t, sessionZeroSeconds: self.sessionZeroSeconds)
-                }
-            }
+        guard timeTimer == nil else { return }
+        timeTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.publishCurrentTimeNow() }
     }
 
-    // MARK: - Errors
+    private func stopTimeUpdates() { timeTimer?.cancel(); timeTimer = nil }
+
+    private func publishCurrentTimeNow() {
+        guard let aOut = audioOutput, !seekInFlight else { return }
+        let t = aOut.currentTimeSeconds
+        if t.isFinite, t >= 0 { currentTime = Self.publishedTime(raw: t, sessionZeroSeconds: flags.withLock { $0.sessionZeroSeconds }) }
+    }
 
     enum HostError: Error, LocalizedError {
         case noAudioStream
-
-        var errorDescription: String? {
-            switch self {
-            case .noAudioStream: return "Source has no audio stream"
-            }
-        }
+        var errorDescription: String? { "Source has no audio stream" }
     }
 }
