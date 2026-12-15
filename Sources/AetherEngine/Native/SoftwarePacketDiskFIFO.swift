@@ -279,13 +279,17 @@ final class SoftwarePacketDiskFIFO: @unchecked Sendable {
 
     func close() throws {
         try withExclusiveLocks {
-            stateLock.withLockUnchecked { $0.book.isClosed = true }
             Self.closeFD(&writerFD); Self.closeFD(&readerFD); deallocateReadScratch()
             var firstError: (any Error)?
             do { try FileManager.default.removeItem(at: storageDirectory) }
             catch let error as CocoaError where error.code == .fileNoSuchFile {} catch { firstError = error }
-            stateLock.withLockUnchecked { $0.resetAll() }; Self.closeFD(&leaseFD)
-            if let firstError { stateLock.withLockUnchecked { $0.book.failure = firstError }; throw firstError }
+            Self.closeFD(&leaseFD)
+            stateLock.withLockUnchecked {
+                $0.book.isClosed = true
+                $0.resetAll()
+                if let firstError { $0.book.failure = firstError }
+            }
+            if let firstError { throw firstError }
         }
     }
 
