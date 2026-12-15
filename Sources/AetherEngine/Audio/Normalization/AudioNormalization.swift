@@ -111,7 +111,7 @@ final class NormalizationGainProcessor: @unchecked Sendable {
         let ch = channels, delayLen = lookaheadFrames * ch, total = frames * ch, pos = delayIndex * ch, fb = MemoryLayout<Float>.stride
         if total >= delayLen {
             let tail = total - delayLen
-            delayScratch.withUnsafeMutableBufferPointer { memcpy($0.baseAddress!, samples.advanced(by: tail), delayLen * fb) }
+            delayScratch.withUnsafeMutableBufferPointer { _ = memcpy($0.baseAddress!, samples.advanced(by: tail), delayLen * fb) }
             if tail > 0 { memmove(samples.advanced(by: delayLen), samples, tail * fb) }
             delay.withUnsafeBufferPointer { old in
                 let first = delayLen - pos

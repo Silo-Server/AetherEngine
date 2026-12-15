@@ -392,7 +392,7 @@ final class AudioBridge: @unchecked Sendable {
             floats.initialize(repeating: 0, count: chunk * ch)
             while left > 0 {
                 let n = min(chunk, left)
-                stage.process(floats, frames: n, channels: ch, pts: nil) { self.writeShaped($0, count: $1, fifo: fifo) }
+                stage.process(floats, frames: n, channels: ch, pts: nil) { planes, count, _ in self.writeShaped(planes, count: count, fifo: fifo) }
                 left -= n; try? drainFIFOIntoEncoder(enc: enc, fifo: fifo, requireFull: true, results: &results)
             }
             return
@@ -418,7 +418,7 @@ final class AudioBridge: @unchecked Sendable {
         let frameFmt = AVSampleFormat(rawValue: frameFmtRaw)
         if let stage = shapingStage, stage.hasGraph, let fifoPtr = fifo {
             _ = stage.configure(sampleRate: enc.pointee.sample_rate, outputLayout: &enc.pointee.ch_layout,
-                                sourceLayout: &sf.pointee.ch_layout) { self.writeShaped($0, count: $1, fifo: fifoPtr) }
+                                sourceLayout: &sf.pointee.ch_layout) { planes, count, _ in self.writeShaped(planes, count: count, fifo: fifoPtr) }
         }
         var outLayout = AVChannelLayout(); defer { av_channel_layout_uninit(&outLayout) }
         if let stage = shapingStage, stage.hasGraph, swrOutFmt == AV_SAMPLE_FMT_FLT {
@@ -464,7 +464,7 @@ final class AudioBridge: @unchecked Sendable {
             guard let (raw, produced) = resampler.convertInterleaved(frame: sf, bytesPerFrame: ch * 4) else { stats.framesDroppedBeforeFIFO += 1; return }
             swrUsedSinceReset = true
             raw.withMemoryRebound(to: Float.self, capacity: produced * ch) {
-                shapingStage?.process($0, frames: produced, channels: ch, pts: nil) { self.writeShaped($0, count: $1, fifo: fifo) }
+                shapingStage?.process($0, frames: produced, channels: ch, pts: nil) { planes, count, _ in self.writeShaped(planes, count: count, fifo: fifo) }
             }
             return
         }
