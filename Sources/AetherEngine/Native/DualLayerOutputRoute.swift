@@ -134,10 +134,11 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
     @MainActor
     func start(player: AVPlayer) {
         lock.withLock { shared.player = player; shared.lastActivity = ProcessInfo.processInfo.systemUptime }
-        concreteDecoder?.setRenderClock({ [weak self] () -> RenderClockSample? in
+        concreteDecoder?.setRenderClock({ [weak self] () -> DualLayerVideoDecoder.RenderClockSample? in
             guard let self, let sample = self.readClock() else { return nil }
-            return RenderClockSample(seconds: sample.seconds, running: sample.rate > 0, prerolling: false,
-                                     rate: sample.rate > 0 ? sample.rate : 1)
+            return DualLayerVideoDecoder.RenderClockSample(
+                seconds: sample.seconds, running: sample.rate > 0, prerolling: false,
+                rate: sample.rate > 0 ? sample.rate : 1)
         }, frameRate: 1 / frameInterval)
         attachOnMain()
         // AE#998: never pass .new or .old in KVO options; always read properties on the observed object.
@@ -506,7 +507,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         var owned: UnsafeMutablePointer<AVPacket>? = packet
         defer { trackedPacketFree(&owned) }
         guard av_new_packet(packet, Int32(data.count)) >= 0, let target = packet.pointee.data else { return }
-        data.withUnsafeBytes { memcpy(target, $0.baseAddress!, data.count) }
+        _ = data.withUnsafeBytes { memcpy(target, $0.baseAddress!, data.count) }
         packet.pointee.pts = Int64((entry.item * 90000).rounded())
         packet.pointee.dts = Int64((entry.decode * 90000).rounded())
         packet.pointee.flags = entry.isKeyframe ? AV_PKT_FLAG_KEY : 0
