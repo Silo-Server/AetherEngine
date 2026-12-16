@@ -102,7 +102,8 @@ final class LiveFixture: @unchecked Sendable {
                 if !FixtureHTTPServer.writeAll(fd: fd, bytes: scratch) { return }
             }
             loopIndex &+= 1
-            faultState.withLock { s -> Void in if loopIndex > s.highWaterLoopIndex { s.highWaterLoopIndex = loopIndex } }
+            let nextLoop = loopIndex
+            faultState.withLock { s -> Void in if nextLoop > s.highWaterLoopIndex { s.highWaterLoopIndex = nextLoop } }
         }
     }
 
