@@ -70,7 +70,9 @@ enum FFmpegDecoderContext {
             drain()
         }
         let timedOut = Date() >= deadline
-        if !stopped, shouldContinue() { _ = avcodec_send_packet(ctx, nil); drain() }
+        // The read limit can leave frames buffered by frame threading. Only a decision
+        // from onFrame (including telecine's frame ceiling) ends decoding immediately.
+        if !stopped { _ = avcodec_send_packet(ctx, nil); drain() }
         return (packetsRead, timedOut)
     }
 
