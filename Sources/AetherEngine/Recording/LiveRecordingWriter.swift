@@ -234,7 +234,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             consecutiveRejections += 1
             droppedPacketCount += 1
             if droppedPacketCount == 1 {
-                EngineLog.emit("[Recording] muxer rejected a packet (EINVAL), dropped; the recording "
+                EngineLog.emitLazy("[Recording] muxer rejected a packet (EINVAL), dropped; the recording "
                                + "continues (logged once, url=\(url.lastPathComponent))",
                                category: .session)
             }
@@ -267,7 +267,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             }
             repairedDtsCount += 1
             if repairedDtsCount == 1 {
-                EngineLog.emit("[Recording] non-increasing dts on output stream \(outStream) "
+                EngineLog.emitLazy("[Recording] non-increasing dts on output stream \(outStream) "
                                + "(\(dts) after \(last)), repaired; later ones are not logged "
                                + "(url=\(url.lastPathComponent))",
                                category: .session)
@@ -329,7 +329,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         if shouldReport { reportedFailure = true }
         ctxLock.unlock()
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Recording] finished reason=\(reason) bytes=\(written) "
             + "dropped=\(queue.droppedBytes) url=\(url.lastPathComponent)",
             category: .session

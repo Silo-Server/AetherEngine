@@ -551,7 +551,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         ) { [weak self] _ in
             self?.queueNotificationQueue.async { [weak self] in
                 guard let self, self.queueNeedsFlushNow() else { return }
-                EngineLog.emit("[Renderer] video queue requires a flush to resume decoding (status=\(self.statusName))",
+                EngineLog.emitLazy("[Renderer] video queue requires a flush to resume decoding (status=\(self.statusName))",
                                category: .swPlayback)
                 self.reportQueueFlush(.requiresFlush)
             }
@@ -563,7 +563,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             let error = note.userInfo?[AVSampleBufferVideoRenderer.didFailToDecodeNotificationErrorKey] as? NSError
             self?.queueNotificationQueue.async { [weak self] in
                 guard let self else { return }
-                EngineLog.emit("[Renderer] video queue failed to decode: \(error.map { "\($0.domain)/\($0.code)" } ?? "nil") (status=\(self.statusName))",
+                EngineLog.emitLazy("[Renderer] video queue failed to decode: \(error.map { "\($0.domain)/\($0.code)" } ?? "nil") (status=\(self.statusName))",
                                category: .swPlayback)
                 // One undecodable frame leaves the queue running; only a queue that is no longer is reported.
                 guard self.queueNeedsFlushNow() else { return }
@@ -705,7 +705,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
     func recoverAfterSuspensionIfNeeded() {
         let status = resumeQueue?.status() ?? queueStatus
         guard status == .failed else { return }
-        EngineLog.emit("[Renderer] AE#870 queue target failed while paused (\(queueError?.localizedDescription ?? "nil")), flushing before the feeder resumes", category: .swPlayback)
+        EngineLog.emitLazy("[Renderer] AE#870 queue target failed while paused (\(queueError?.localizedDescription ?? "nil")), flushing before the feeder resumes", category: .swPlayback)
         if let resumeQueue {
             resumeQueue.flush()
         } else {
@@ -787,7 +787,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             let dropped = _untimedFramesDropped
             reorderLock.unlock()
             if dropped == 1 || dropped % 250 == 0 {
-                EngineLog.emit("[Renderer] dropped \(dropped) frame(s) with no usable timestamp (unschedulable)",
+                EngineLog.emitLazy("[Renderer] dropped \(dropped) frame(s) with no usable timestamp (unschedulable)",
                                category: .swPlayback)
             }
             return
@@ -805,7 +805,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
                 }
                 reorderLock.unlock()
                 if logFirst {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[Renderer] frame at \(String(format: "%.3f", CMTimeGetSeconds(pts)))s is below the seek threshold "
                         + "\(String(format: "%.3f", CMTimeGetSeconds(threshold)))s; skipping until the first frame at or past it",
                         category: .swPlayback)
@@ -828,7 +828,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             reorderDepth = Self.hardwareDecoderReorderDepth
             reorderLock.unlock()
             if dropped == 1 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Renderer] frame at \(String(format: "%.3f", ptsSeconds))s arrived after \(String(format: "%.3f", handed))s "
                     + "was handed over; dropped, reorder depth \(raised ? "raised to \(Self.hardwareDecoderReorderDepth)" : "already \(Self.hardwareDecoderReorderDepth)")",
                     category: .swPlayback)
@@ -872,7 +872,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             arrivalSkipLogged = true
             reorderLock.unlock()
             if logFirst {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Renderer] frame at \(String(format: "%.3f", ptsSeconds))s is below the seek threshold "
                     + "\(String(format: "%.3f", below))s; skipping until the first frame at or past it",
                     category: .swPlayback)
@@ -913,7 +913,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             reorderLock.unlock()
         }
         if step.belowFloor, belowCount == 1 || belowCount % 250 == 0 {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Renderer] frame at \(String(format: "%.3f", ptsSeconds))s arrived below the promised floor "
                 + "\(String(format: "%.3f", floor ?? .nan))s (\(belowCount) so far); handed over anyway",
                 category: .swPlayback)
@@ -1021,7 +1021,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             )
             hdr10PlusAttachedCount += 1
             if hdr10PlusAttachedCount == 1 || hdr10PlusAttachedCount == 30 || hdr10PlusAttachedCount % 600 == 0 {
-                EngineLog.emit("[Renderer] HDR10+ attachment count: \(hdr10PlusAttachedCount) (last payload \(hdr10PlusData.count) bytes)", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] HDR10+ attachment count: \(hdr10PlusAttachedCount) (last payload \(hdr10PlusData.count) bytes)", category: .swPlayback)
             }
         }
         // Recover from failed queue target (Synchronizer/controlTimebase handoff races can push it here; flush recovers it).
@@ -1033,10 +1033,10 @@ final class SampleBufferRenderer: @unchecked Sendable {
         if let reason = queueFlushReasonNow() {
             if reason == .failed, !loggedLayerFailed {
                 loggedLayerFailed = true
-                EngineLog.emit("[Renderer] queue target failed at enqueue #\(enqueueCount + 1): \(queueError?.localizedDescription ?? "nil"), attempting recovery via flush()", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] queue target failed at enqueue #\(enqueueCount + 1): \(queueError?.localizedDescription ?? "nil"), attempting recovery via flush()", category: .swPlayback)
             } else if reason == .requiresFlush, !loggedRequiresFlushAtEnqueue {
                 loggedRequiresFlushAtEnqueue = true
-                EngineLog.emit("[Renderer] queue target requires a flush at enqueue #\(enqueueCount + 1) (status=\(statusName)), flushing", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] queue target requires a flush at enqueue #\(enqueueCount + 1) (status=\(statusName)), flushing", category: .swPlayback)
             }
             target.flush()
             reorderLock.lock()
@@ -1048,7 +1048,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         }
         if !target.isReadyForMoreMediaData, !loggedNotReady {
             loggedNotReady = true
-            EngineLog.emit("[Renderer] isReadyForMoreMediaData=false at enqueue #\(enqueueCount + 1) status=\(statusName)", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] isReadyForMoreMediaData=false at enqueue #\(enqueueCount + 1) status=\(statusName)", category: .swPlayback)
         }
         target.enqueue(sampleBuffer)
         let accepted = queueFlushReasonNow() == nil
@@ -1095,7 +1095,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         reorderLock.unlock()
         // Sparse milestones so a stall is distinguishable from "logging stopped at #30"; bounded to 4 lines/hour at 60 fps.
         if handed == 1 || handed == 30 || handed == 100 || handed == 1000 || handed == 5000 {
-            EngineLog.emit("[Renderer] enqueue #\(handed): status=\(statusName) ready=\(queueTarget.isReadyForMoreMediaData) error=\(queueError?.localizedDescription ?? "nil")", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] enqueue #\(handed): status=\(statusName) ready=\(queueTarget.isReadyForMoreMediaData) error=\(queueError?.localizedDescription ?? "nil")", category: .swPlayback)
         }
     }
 

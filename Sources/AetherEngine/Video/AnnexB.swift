@@ -231,7 +231,11 @@ struct BitReader {
     }
 
     mutating func ue() -> Int? { ue64(maxLeadingZeros: 31).map { Int($0) } }
-    mutating func se() -> Int? { ue().map { ($0 & 1) == 1 ? ($0 + 1) >> 1 : -($0 >> 1) } }
+    mutating func se() -> Int? {
+        guard let code = ue64(maxLeadingZeros: 32) else { return nil }
+        let magnitude = Int((code + 1) >> 1)
+        return code & 1 == 1 ? magnitude : -magnitude
+    }
 
     var lastSetBit: Int? {
         guard let base else { return nil }

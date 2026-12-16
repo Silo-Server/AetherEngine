@@ -60,7 +60,7 @@ extension AetherEngine {
         if SubtitleResolutionStatement.statesCoverage(statement, playhead: playhead) {
             subtitleResolutionCoverageStated.insert(channel)
         }
-        EngineLog.emit(SubtitleResolutionStatement.format(statement), category: .engine)
+        EngineLog.emitLazy(SubtitleResolutionStatement.format(statement), category: .engine)
     }
 
     func emitSubtitleResolutionStatement(

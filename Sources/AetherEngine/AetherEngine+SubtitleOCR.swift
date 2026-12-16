@@ -16,7 +16,7 @@ extension AetherEngine {
         store.fillStarted()
         let language = ordinal < nativeSubtitleTrackTable.count
             ? nativeSubtitleTrackTable[ordinal].language : nil
-        EngineLog.emit("[SubtitleOCR] worker armed: ordinal=\(ordinal) stream=\(streamIndex)", category: .engine)
+        EngineLog.emitLazy("[SubtitleOCR] worker armed: ordinal=\(ordinal) stream=\(streamIndex)", category: .engine)
         subtitleOCRWorkerTask = BlockingWork.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -146,7 +146,7 @@ extension AetherEngine {
             else { return "superseded" }
             if !reported, Date() >= reportAt {
                 reported = true
-                EngineLog.emit("[AetherEngine] native subtitle OCR pre-fill still waiting after "
+                EngineLog.emitLazy("[AetherEngine] native subtitle OCR pre-fill still waiting after "
                                + "\(Int(Self.subtitleOCRPrefillReportSeconds))s: "
                                + subtitleOCRCoverageState(ordinal: ordinal), category: .engine)
             }
@@ -253,7 +253,7 @@ extension AetherEngine {
               !store.isFinished else { return }
         let language = nativeSubtitleTrackTable[ordinal].language
         subtitleOCRSidecarFillTask?.cancel()
-        EngineLog.emit("[SubtitleOCR] sidecar fill starting: track=\(id) packets=\(source.packets.count)", category: .engine)
+        EngineLog.emitLazy("[SubtitleOCR] sidecar fill starting: track=\(id) packets=\(source.packets.count)", category: .engine)
         store.fillStarted()
         subtitleOCRSidecarFillTask = BlockingWork.detached(priority: .utility) {
             defer { store.fillEnded() }

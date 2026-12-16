@@ -55,7 +55,7 @@ extension AetherEngine {
     }
 
     private nonisolated static func scanBoundedAudioPackets(
-        demuxer: Demuxer, targetIndex: Int32, options: AtmosDetectionOptions, checkTimeAfterRead: Bool,
+        demuxer: Demuxer, targetIndex: Int32, options: AtmosDetectionOptions, checkTimeAfterRead: Bool, requiresPayload: Bool = false,
         handle: (UnsafeMutablePointer<AVPacket>) -> Bool
     ) -> (stopReason: AtmosDetectionOutcome.StopReason, packetsRead: Int, bytesRead: Int64) {
         let start = DispatchTime.now(), fuse = Self.atmosForeignPacketFuse(maxPackets: options.maxPackets)
@@ -76,7 +76,8 @@ extension AetherEngine {
             defer { av_packet_unref(pkt); av_packet_free_safe(pkt) }
             if checkTimeAfterRead, elapsed() >= options.timeBudget { return (.timeCap, packetsRead, bytesRead) }
             packetsSeen += 1
-            if pkt.pointee.stream_index == targetIndex {
+            if pkt.pointee.stream_index == targetIndex,
+               !requiresPayload || (pkt.pointee.data != nil && pkt.pointee.size > 0) {
                 guard Int64(pkt.pointee.size) <= options.maxBytes - bytesRead else { return (.byteCap, packetsRead, bytesRead) }
                 packetsRead += 1; bytesRead += Int64(pkt.pointee.size)
                 if handle(pkt) { return (.frameDecoded, packetsRead, bytesRead) }
@@ -120,7 +121,7 @@ extension AetherEngine {
             return TrueHDAtmosDetectionOutcome(verdict: .unsettled, stopReason: .notEAC3, packetsRead: 0, bytesRead: 0)
         }
         var verdict: TrueHDAtmosVerdict = .unsettled
-        let scan = scanBoundedAudioPackets(demuxer: demuxer, targetIndex: targetIndex, options: options, checkTimeAfterRead: false) { pkt in
+        let scan = scanBoundedAudioPackets(demuxer: demuxer, targetIndex: targetIndex, options: options, checkTimeAfterRead: false, requiresPayload: true) { pkt in
             guard let data = pkt.pointee.data, pkt.pointee.size > 0,
                   let isAtmos = TrueHDMajorSync.isAtmos(UnsafeRawBufferPointer(start: data, count: Int(pkt.pointee.size))) else { return false }
             verdict = isAtmos ? .atmos : .noAtmos; return true
@@ -165,7 +166,7 @@ extension AetherEngine {
         if let reason = Self.atmosConfirmationDeclineReason(
             originSerial: !isCustomSource && OriginRequestBudget.shared.requiresSerialRequests(url),
             sequentialOrigin: loadedOptions.sequentialOrigin, heldSourceConnection: loadedOptions.heldSourceConnection
-        ) { EngineLog.emit("[AtmosConfirmation] skipped: \(reason); isAtmos stays the pre-decode guess", category: .engine); return }
+        ) { EngineLog.emitLazy("[AtmosConfirmation] skipped: \(reason); isAtmos stays the pre-decode guess", category: .engine); return }
         atmosLedger.adopt(source: source); applyConfirmedTrackFlags()
         let candidates = Self.atmosConfirmationCandidates(in: audioTracks)
         guard !candidates.isEmpty, (!isCustomSource || Self.canForkCustomReader(customReader)) else { return }
@@ -219,7 +220,7 @@ extension AetherEngine {
             scanned += 1
         }
         if stopReason == nil, Task.isCancelled { stopReason = "cancelled" }
-        EngineLog.emit(Self.atmosConfirmationSummary(scanned: scanned, of: candidates.count, confirmed: confirmed, stopReason: stopReason), category: .engine)
+        EngineLog.emitLazy(Self.atmosConfirmationSummary(scanned: scanned, of: candidates.count, confirmed: confirmed, stopReason: stopReason), category: .engine)
     }
 
     nonisolated private func confirmAtmosForOneTrack(

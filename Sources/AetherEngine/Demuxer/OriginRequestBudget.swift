@@ -133,7 +133,7 @@ final class OriginRequestBudget: @unchecked Sendable {
         }
         guard let outcome else { return }
         for sem in outcome.woken { sem.signal() }
-        EngineLog.emit("[OriginBudget] \(targetKey) is served through \(outcome.head); one request budget for both\(outcome.limit.map { " (limit \($0))" } ?? ""). First fold of this target this process, later hops through it are silent, so an absent line is not an absent hop.", category: .demux)
+        EngineLog.emitLazy("[OriginBudget] \(targetKey) is served through \(outcome.head); one request budget for both\(outcome.limit.map { " (limit \($0))" } ?? ""). First fold of this target this process, later hops through it are silent, so an absent line is not an absent hop.", category: .demux)
     }
     private static func tighter(_ a: Int?, _ b: Int?) -> Int? { a.flatMap { av in b.map { min(av, $0) } ?? av } ?? b }
     private static func elapsedSeconds(from earlier: DispatchTime, to later: DispatchTime) -> Double {
@@ -270,7 +270,7 @@ final class OriginRequestBudget: @unchecked Sendable {
     private func pacedMilliseconds(since pacingStarted: DispatchTime?, label: String, spent: Bool) -> Double {
         guard let pacingStarted else { return 0 }
         let ms = Self.elapsedSeconds(from: pacingStarted, to: DispatchTime.now()) * 1_000
-        EngineLog.emit("[OriginBudget] \(label) paced \(Int(ms))ms\(spent ? ", budget spent" : "")", category: .demux, level: .verbose)
+        EngineLog.emitLazy("[OriginBudget] \(label) paced \(Int(ms))ms\(spent ? ", budget spent" : "")", category: .demux, level: .verbose)
         return ms
     }
     private func awaitSemaphore(
@@ -325,7 +325,7 @@ final class OriginRequestBudget: @unchecked Sendable {
                 return (grantAllLocked(pairs, label: label, waitedMs: ms, granted: false), ms)
             }
             guard let overcommit else { return nil }
-            EngineLog.emit("[OriginBudget] \(label) proceeded without waiting the pacer out after \(Int(overcommit.waitedMs))ms", category: .demux)
+            EngineLog.emitLazy("[OriginBudget] \(label) proceeded without waiting the pacer out after \(Int(overcommit.waitedMs))ms", category: .demux)
             return overcommit.tickets
         }
         enum EnqueueResult { case fast([Ticket]), queued(Waiter) }
@@ -365,7 +365,7 @@ final class OriginRequestBudget: @unchecked Sendable {
         switch outcome {
         case .ok(let tickets): return tickets
         case .overcommitted(let tickets, let limitDesc):
-            EngineLog.emit("[OriginBudget] \(label) proceeded without a slot after \(Int(waitedMs))ms (limit \(limitDesc))", category: .demux, level: .verbose)
+            EngineLog.emitLazy("[OriginBudget] \(label) proceeded without a slot after \(Int(waitedMs))ms (limit \(limitDesc))", category: .demux, level: .verbose)
             return tickets
         case .cancelled(let woken, let toRelease):
             for sem in woken { sem.signal() }; for t in toRelease { release(t) }; return nil
@@ -411,8 +411,8 @@ final class OriginRequestBudget: @unchecked Sendable {
     }
     func tryAcquire(for url: URL, label: String) -> Ticket? {
         guard let raw = Self.originKey(for: url) else { return nil }
-        let instant = now()
         return lock.withLock {
+            let instant = now()
             let key = headLocked(raw)
             var s = origins[key] ?? OriginState()
             disarmPacerIfQuietLocked(&s, at: instant); origins[key] = s
@@ -460,7 +460,7 @@ final class OriginRequestBudget: @unchecked Sendable {
             return (key, prev, s.limit, s.peakInflight)
         }
         if r.prev != r.now, let limitNow = r.now {
-            EngineLog.emit("[OriginBudget] \(r.key) answered \(status); concurrency budget \(r.prev.map(String.init) ?? "uncapped") -> \(limitNow) (peak was \(r.peak))", category: .demux)
+            EngineLog.emitLazy("[OriginBudget] \(r.key) answered \(status); concurrency budget \(r.prev.map(String.init) ?? "uncapped") -> \(limitNow) (peak was \(r.peak))", category: .demux)
         }
         return r.now
     }
@@ -586,10 +586,10 @@ enum ReaderTransportLog {
         }
         if showT {
             let mux = proto.hasPrefix("h2") || proto.hasPrefix("h3")
-            EngineLog.emit("[AVIOReader] origin transport: \(proto) at \(key) \(mux ? "(multiplexed, so a per-session connection cap bounds nothing)" : "(one request per connection, so a per-session connection cap bounds requests)")", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] origin transport: \(proto) at \(key) \(mux ? "(multiplexed, so a per-session connection cap bounds nothing)" : "(one request per connection, so a per-session connection cap bounds requests)")", category: .demux)
         }
         if showR {
-            EngineLog.emit("[AVIOReader] origin connections: \(reusedCount) of \(count) reader connections reused at \(key)\(reusedCount == 0 ? ", every one paid a fresh handshake" : "")", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] origin connections: \(reusedCount) of \(count) reader connections reused at \(key)\(reusedCount == 0 ? ", every one paid a fresh handshake" : "")", category: .demux)
         }
     }
     static func resetForTesting() { lock.withLock { tallies.removeAll() } }

@@ -47,7 +47,7 @@ extension AetherEngine {
                 isForced: rendition.isForced
             ))
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] surfaced \(renditions.count) live subtitle rendition(s) from id "
             + "\(Self.liveSubtitleRenditionTrackIDBase)",
             category: .engine
@@ -70,7 +70,7 @@ extension AetherEngine {
         isLoadingSubtitles = false
         subtitleCues = []
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[LiveSubs] selected rendition \(rendition.language ?? "und") -> \(rendition.playlistURL.lastPathComponent)",
             category: .engine
         )
@@ -91,7 +91,7 @@ extension AetherEngine {
         // the picture at all, and guessing would put subtitles minutes away from the dialogue, so the
         // loop states that and stops rather than publishing something plausible and wrong.
         guard let anchorWall = (customReader as? LiveIngestSourceInfo)?.joinWallClock else {
-            EngineLog.emit("[LiveSubs] upstream carries no EXT-X-PROGRAM-DATE-TIME, cues cannot be placed",
+            EngineLog.emitLazy("[LiveSubs] upstream carries no EXT-X-PROGRAM-DATE-TIME, cues cannot be placed",
                            category: .engine)
             return
         }
@@ -113,7 +113,7 @@ extension AetherEngine {
             // the cues go with it rather than staying behind by the delta, which is the shape a viewer
             // reads as subtitles drifting further out the longer a channel runs.
             if abs(playlistShiftSeconds - anchorEngineTime) > 0.5 {
-                EngineLog.emit(String(format: "[LiveSubs] source axis moved %.3f -> %.3f, re-anchoring",
+                EngineLog.emitLazy(String(format: "[LiveSubs] source axis moved %.3f -> %.3f, re-anchoring",
                                       anchorEngineTime, playlistShiftSeconds), category: .engine)
                 anchorEngineTime = playlistShiftSeconds
                 subtitleCues = []
@@ -163,7 +163,7 @@ extension AetherEngine {
                 // from a stalled fetch, and these two values separate them.
                 if !loggedFirstBatch, let first = subtitleCues.last {
                     loggedFirstBatch = true
-                    EngineLog.emit(String(format: "[LiveSubs] anchored at wall %@ = source %.2f, first cue %.2f",
+                    EngineLog.emitLazy(String(format: "[LiveSubs] anchored at wall %@ = source %.2f, first cue %.2f",
                                           "\(anchorWall)", anchorEngineTime, first.startTime),
                                    category: .engine)
                 }
@@ -171,7 +171,7 @@ extension AetherEngine {
                 if let newest = subtitleCues.last,
                    pollsSinceStateLine >= max(1, Int((30 / pollInterval).rounded())) {
                     pollsSinceStateLine = 0
-                    EngineLog.emit(String(format: "[LiveSubs] lead=%.1fs cues=%d newest=%.2f source=%.2f shift=%.2f",
+                    EngineLog.emitLazy(String(format: "[LiveSubs] lead=%.1fs cues=%d newest=%.2f source=%.2f shift=%.2f",
                                           newest.startTime - sourceTime, subtitleCues.count,
                                           newest.startTime, sourceTime, playlistShiftSeconds),
                                    category: .engine)
@@ -179,7 +179,7 @@ extension AetherEngine {
                 // A rolling window drops segment URIs eventually; the set must not grow with the session.
                 if seen.count > 512 { seen = Set(media.segments.map(\.uri)) }
             } catch {
-                EngineLog.emit("[LiveSubs] rendition poll failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[LiveSubs] rendition poll failed: \(error)", category: .engine)
             }
             try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
         }

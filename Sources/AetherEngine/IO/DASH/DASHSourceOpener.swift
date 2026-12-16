@@ -84,12 +84,12 @@ final class DASHSourceOpener: @unchecked Sendable {
         scope = CredentialScope(headers: headers, anchor: anchor)
         if anchor == nil, headers.keys.contains(where: RedirectHeaderPolicy.isCredentialHeader) {
             // Otherwise a CDN's 403 is all the host sees (AE#1181).
-            EngineLog.emit("[DASH] the MPD file has no absolute http(s) BaseURL on the MPD element; "
+            EngineLog.emitLazy("[DASH] the MPD file has no absolute http(s) BaseURL on the MPD element; "
                            + "no request carries the credential headers", category: .demux)
         }
         let audioSets = manifest.adaptationSets.filter { $0.kind == .audio }.count
         if audioSets > DASHManifest.maxAudioRepresentations {
-            EngineLog.emit("[DASH] the MPD declares \(audioSets) audio adaptation sets; carrying the first "
+            EngineLog.emitLazy("[DASH] the MPD declares \(audioSets) audio adaptation sets; carrying the first "
                            + "\(DASHManifest.maxAudioRepresentations) (audit NET-204)", category: .demux)
         }
         if isCancelled { throw DASHSourceError.cancelled }
@@ -130,7 +130,7 @@ final class DASHSourceOpener: @unchecked Sendable {
             "\(rep.kind == .video ? "video" : "audio") id=\(rep.id) codecs=\(rep.codecs ?? "?") "
                 + "bandwidth=\(rep.bandwidth)" + (rep.language.map { " lang=\($0)" } ?? "")
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[DASH] AE#859: \(selected.count) representation(s) of "
             + "\(manifest.adaptationSets.reduce(0) { $0 + $1.representations.count }) laid out as one "
             + "fragmented MP4: \(layout.pieces.count) subsegments, \(layout.totalSize) bytes, "

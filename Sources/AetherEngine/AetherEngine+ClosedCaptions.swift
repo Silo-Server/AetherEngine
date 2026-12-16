@@ -136,7 +136,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         let ready = reorder.insert(pts: ptsSeconds, pairs: pairs, dts: dtsSeconds)
         if reorder.overflowed, !reorderOverflowLogged {
             reorderOverflowLogged = true
-            EngineLog.emit("[AetherEngine] A53 reorder buffer overflow (non-monotonic video DTS?)",
+            EngineLog.emitLazy("[AetherEngine] A53 reorder buffer overflow (non-monotonic video DTS?)",
                            category: .engine)
         }
         var changed = false
@@ -259,7 +259,7 @@ extension AetherEngine {
         subtitleTracks.append(TrackInfo(
             id: Self.a53ClosedCaptionTrackID, name: "Closed Captions", codec: "eia_608",
             language: nil, isDefault: false))
-        EngineLog.emit("[AetherEngine] A53 captions detected, surfaced synthetic CC track id=\(Self.a53ClosedCaptionTrackID)",
+        EngineLog.emitLazy("[AetherEngine] A53 captions detected, surfaced synthetic CC track id=\(Self.a53ClosedCaptionTrackID)",
                        category: .engine)
     }
 
@@ -287,7 +287,7 @@ extension AetherEngine {
             session.closedCaptionObserverForSession = { [weak tap] packet, tb in
                 tap?.ingest(packet, timeBase: tb)
             }
-            EngineLog.emit("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
             return
         }
         let tap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID))
@@ -298,7 +298,7 @@ extension AetherEngine {
             tap?.ingestA53(triplets, ptsSeconds: Double(pts) * scale,
                            dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil)
         }
-        EngineLog.emit("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID))",
+        EngineLog.emitLazy("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID))",
                        category: .engine)
     }
 

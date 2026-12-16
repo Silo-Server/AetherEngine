@@ -52,7 +52,7 @@ extension AetherEngine {
         let requested = seconds
         let clamped = AudioDelayPolicy.clamp(requested)
         if AudioDelayPolicy.isOutOfRange(requested) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay \(Self.ms(requested)) is outside "
                 + "+/-\(Self.ms(AudioDelayPolicy.maxAbsSeconds)); using \(Self.ms(clamped))",
                 category: .engine
@@ -68,7 +68,7 @@ extension AetherEngine {
         // value. The value is in `loadedOptions`, which is exactly what that load reads, so the
         // honest answer is that it is on its way rather than that it cannot arrive.
         guard state != .loading else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) set while the session is "
                 + "being rebuilt; the load in flight reads it from the options and delivers it",
                 category: .engine
@@ -79,7 +79,7 @@ extension AetherEngine {
         let route = videoRoute
         switch AudioDelayPolicy.application(for: route) {
         case .unavailable:
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)), kept for the next load: "
                 + "this session's audio timestamps are not the engine's to move (route=\(route.rawValue))",
                 category: .engine
@@ -90,7 +90,7 @@ extension AetherEngine {
             // carries the old one, so re-anchor to bring the change to the playhead: on this path
             // that is a flush and a demuxer reposition, and it lands inside a seek.
             softwareHost?.setAudioDelay(clamped)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the software path",
                 category: .engine
             )
@@ -108,7 +108,7 @@ extension AetherEngine {
             // replays: if the reload below cannot happen (live without a DVR window), this is what
             // makes the next producer the session builds for its own reasons cut with the new value.
             nativeVideoSession?.audioDelaySeconds = clamped
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the loopback path",
                 category: .engine
             )
@@ -119,7 +119,7 @@ extension AetherEngine {
                 // one either, so both used to read as a re-cut that happened. The refusal is asked
                 // for BEFORE the rebuild, where it still costs nothing (#460 rule 2).
                 if let refusal = self.sessionReloadRefusal {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#464: audio delay = \(Self.ms(delay)) stands, but this "
                         + "session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at "
                         + "the next seam the session makes on its own",
@@ -129,7 +129,7 @@ extension AetherEngine {
                 }
                 do {
                     try await self.reloadAtCurrentPosition()
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#464: re-cut at the playhead with audio delay "
                         + "\(Self.ms(delay))",
                         category: .engine
@@ -139,14 +139,14 @@ extension AetherEngine {
                     // two lines telling it the nudge it was mid-delivery had not arrived. The load
                     // that took this one's place reads the offset from `loadedOptions`, so the value
                     // in force is the value it cuts with.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#464: the re-cut at the playhead was superseded by a newer "
                         + "load; the audio delay in force "
                         + "(\(Self.ms(self.loadedOptions.audioDelaySeconds))) is what that load cuts with",
                         category: .engine
                     )
                 } catch {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#464: the re-cut at the playhead failed (\(error)); the "
                         + "audio delay \(Self.ms(delay)) stands and arrives at the next seam",
                         category: .engine
@@ -188,7 +188,7 @@ extension AetherEngine {
     /// before the rebuilt host has published a position; `rebuildPosition` covers that window.
     private func reanchorForAudioDelay(_ reanchor: @escaping (_ position: Double, _ delay: Double) async -> Void) {
         guard Self.audioDelayRecutIsPossible(state: state, isLive: isLive, liveWindow: liveWindow) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(loadedOptions.audioDelaySeconds)) stands, "
                 + "but this session cannot re-anchor at the playhead (state=\(state), live=\(isLive)); "
                 + "it arrives at the next seam",
@@ -197,7 +197,7 @@ extension AetherEngine {
             return
         }
         guard !audioDelayReanchorInFlight else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(loadedOptions.audioDelaySeconds)) folded "
                 + "into the re-anchor already in flight; that rebuild delivers it",
                 category: .engine
@@ -212,7 +212,7 @@ extension AetherEngine {
             while AudioDelayPolicy.isChange(from: delivered, to: self.loadedOptions.audioDelaySeconds) {
                 guard Self.audioDelayRecutIsPossible(
                     state: self.state, isLive: self.isLive, liveWindow: self.liveWindow) else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#464: audio delay = "
                         + "\(Self.ms(self.loadedOptions.audioDelaySeconds)) was asked for while the last "
                         + "rebuild ran and this session can no longer re-anchor (state=\(self.state)); "

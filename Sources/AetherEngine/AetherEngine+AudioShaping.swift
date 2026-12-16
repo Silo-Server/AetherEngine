@@ -42,18 +42,18 @@ extension AetherEngine {
         // AE#1044: two inactive values build the same pipeline (an LFE level without a cap is one),
         // so there is nothing to rebuild for. The value is stored for the next cap that needs it.
         guard next.isActive || previous.isActive else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary) stored; nothing in it is "
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary) stored; nothing in it is "
                            + "active, so the session keeps its pipeline", category: .engine)
             return
         }
 
         guard state != .loading else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary) set while the session is "
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary) set while the session is "
                            + "being rebuilt; the load in flight reads it from the options", category: .engine)
             return
         }
         if videoRoute == .remoteBypass || audioAVPlayerActive || playbackBackend == .none {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary), kept for the next load: "
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary), kept for the next load: "
                            + "this session's audio is not decoded by the engine (route=\(videoRoute.rawValue))",
                            category: .engine)
             return
@@ -66,18 +66,18 @@ extension AetherEngine {
     /// pass covers a change that landed after it had.
     private func reanchorForAudioShaping() {
         guard Self.audioDelayRecutIsPossible(state: state, isLive: isLive, liveWindow: liveWindow) else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(loadedOptions.audioShaping.summary) stands, "
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(loadedOptions.audioShaping.summary) stands, "
                            + "but this session cannot rebuild at the playhead (state=\(state), live=\(isLive)); "
                            + "it arrives at the next rebuild", category: .engine)
             return
         }
         guard !audioShapingReanchorInFlight else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping folded into the rebuild already in flight",
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping folded into the rebuild already in flight",
                            category: .engine)
             return
         }
         if let refusal = sessionReloadRefusal {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(loadedOptions.audioShaping.summary) stands, "
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(loadedOptions.audioShaping.summary) stands, "
                            + "but this session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at "
                            + "the next load", category: .engine)
             return
@@ -90,14 +90,14 @@ extension AetherEngine {
                 delivered = self.loadedOptions.audioShaping
                 do {
                     try await self.reloadAtCurrentPosition()
-                    EngineLog.emit("[AetherEngine] AE#923: rebuilt at the playhead with audio shaping "
+                    EngineLog.emitLazy("[AetherEngine] AE#923: rebuilt at the playhead with audio shaping "
                                    + delivered.summary, category: .engine)
                 } catch is CancellationError {
-                    EngineLog.emit("[AetherEngine] AE#923: the rebuild was superseded by a newer load, which "
+                    EngineLog.emitLazy("[AetherEngine] AE#923: the rebuild was superseded by a newer load, which "
                                    + "reads the shaping in force", category: .engine)
                     return
                 } catch {
-                    EngineLog.emit("[AetherEngine] AE#923: the rebuild failed (\(error)); the audio shaping "
+                    EngineLog.emitLazy("[AetherEngine] AE#923: the rebuild failed (\(error)); the audio shaping "
                                    + "stands and arrives at the next load", category: .engine)
                     return
                 }

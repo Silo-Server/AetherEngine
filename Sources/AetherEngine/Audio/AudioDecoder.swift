@@ -54,7 +54,7 @@ final class AudioDecoder: @unchecked Sendable {
         timeBase = stream.pointee.time_base; sampleRate = codecpar.pointee.sample_rate
         codecID = codecpar.pointee.codec_id; channels = codecpar.pointee.ch_layout.nb_channels
         if case .refused(let reason) = WidePCMLayout.verdict(codecID: codecID, layout: &codecpar.pointee.ch_layout, mode: bridgeMode) {
-            EngineLog.emit("[AudioDecoder] \(channels)-channel source cannot keep its width: \(reason). It plays as stereo.", category: .swPlayback)
+            EngineLog.emitLazy("[AudioDecoder] \(channels)-channel source cannot keep its width: \(reason). It plays as stereo.", category: .swPlayback)
         }
         if channels <= 0 || (channels > 8 && !WidePCMLayout.carries(codecID: codecID, layout: &codecpar.pointee.ch_layout, mode: bridgeMode)) { channels = 2 }
         do { _ = try session.open(codecpar: codecpar) }
@@ -72,7 +72,10 @@ final class AudioDecoder: @unchecked Sendable {
         stateLock.withLock {
             guard session.context != nil else { return }
             session.flush()
-            if let swr = resampler.swr { _ = swr_init(swr) }
+            if let swr = resampler.swr, swr_init(swr) < 0 {
+                // Let the next decoded frame rebuild a failed resampler.
+                resampler.resetSwrOnly()
+            }
             swrUsedSinceReset = false; resetPending(); clock.reset(); shapingStage?.reset()
             normalization.withLock { s in if let old = s.processor { s.carried = s.carried.merged(with: old.statistics) }; s.processor = nil }
         }

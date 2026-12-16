@@ -78,7 +78,7 @@ public final class AetherEngine: ObservableObject {
             }
             // A renderer path has no player for the Atmos output activator to observe; it follows this.
             atmosOutputActivator?.refresh()
-            if let logTag { EngineLog.emit("[AetherEngine:\(logTag)] state=\(state)", category: .engine) }
+            if let logTag { EngineLog.emitLazy("[AetherEngine:\(logTag)] state=\(state)", category: .engine) }
         }
     }
 
@@ -120,7 +120,7 @@ public final class AetherEngine: ObservableObject {
     @Published public internal(set) var isSourceSeekable: Bool? = nil {
         didSet {
             guard oldValue != isSourceSeekable, let isSourceSeekable else { return }
-            EngineLog.emit("[SourceOpen] phase=capability seekability=\(isSourceSeekable ? "seekable" : "forward-only")", category: .demux)
+            EngineLog.emitLazy("[SourceOpen] phase=capability seekability=\(isSourceSeekable ? "seekable" : "forward-only")", category: .demux)
         }
     }
 
@@ -224,7 +224,7 @@ public final class AetherEngine: ObservableObject {
         store.onCredentialRefusal = { [weak self, weak store] status in
             Task { @MainActor [weak self, weak store] in
                 guard let self, let store, self.sessionRequestHeaders === store else { return }
-                EngineLog.emit("[AetherEngine] AE#792: source refused the request headers (HTTP \(status))",
+                EngineLog.emitLazy("[AetherEngine] AE#792: source refused the request headers (HTTP \(status))",
                                category: .engine)
                 self.sourceAuthorizationRefusedSubject.send(status)
             }
@@ -310,7 +310,7 @@ public final class AetherEngine: ObservableObject {
     /// reader's generation counters.
     func setReaderNetworkPhase(_ phase: ReaderNetworkPhase) {
         guard readerStall != phase else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] source network axis \(readerStall) -> \(phase)",
             category: .session
         )
@@ -380,7 +380,7 @@ public final class AetherEngine: ObservableObject {
     func emitSeekEvent(id: UInt64, origin: SeekEvent.Origin, outcome: SeekEvent.Outcome, target: Double,
                        departure: Double? = nil) {
         let event = SeekEvent(id: id, origin: origin, outcome: outcome, target: target, departure: departure)
-        EngineLog.emit("[AetherEngine] \(event)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] \(event)", category: .engine)
         seekEventSubject.send(event)
     }
 
@@ -607,7 +607,7 @@ public final class AetherEngine: ObservableObject {
         scrubLandingWatchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000))
             guard !Task.isCancelled, let self, self.pendingScrubLanding != nil else { return }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] scrub landing watch expired after \(String(format: "%.0f", budget))s; "
                 + "reporting stalled",
                 category: .engine
@@ -1069,7 +1069,7 @@ public final class AetherEngine: ObservableObject {
         let effect = shows
             ? "a FEL source or interlaced H.264 takes the native route"
             : "a FEL source keeps the dual-layer route, interlaced H.264 the software deinterlacer"
-        EngineLog.emit("[AirPlay] host reports the receiver \(shows ? "shows" : "does not show") video: \(effect)",
+        EngineLog.emitLazy("[AirPlay] host reports the receiver \(shows ? "shows" : "does not show") video: \(effect)",
             category: .engine)
         recheckInterlaceRouteForAirPlayReceiver()
         recomputeAirPlayRouteAwaitsLoad()
@@ -1103,7 +1103,7 @@ public final class AetherEngine: ObservableObject {
         guard airPlayRouteAwaitsLoad != awaits else { return }
         airPlayRouteAwaitsLoad = awaits
         if awaits {
-            EngineLog.emit("[AirPlay] a custom source: the receiver answer its route was "
+            EngineLog.emitLazy("[AirPlay] a custom source: the receiver answer its route was "
                            + "decided with changed; the route follows at the host's next load", category: .engine)
         }
     }
@@ -1125,7 +1125,7 @@ public final class AetherEngine: ObservableObject {
         if airPlayPictureFollowsReceiver != follows { airPlayPictureFollowsReceiver = follows }
         guard airPlayPictureStaysLocal != next else { return }
         airPlayPictureStaysLocal = next
-        EngineLog.emit(
+        EngineLog.emitLazy(
             next
                 ? "[AirPlay] wireless receiver holds the audio route, but the software path draws the "
                   + "picture on this device: the receiver plays sound only"
@@ -1148,7 +1148,7 @@ public final class AetherEngine: ObservableObject {
         videoRoute = next
         recomputeDynamicRangeState()
         if next != .none {
-            EngineLog.emit("[AetherEngine] #321: effective video route = \(next.rawValue)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #321: effective video route = \(next.rawValue)", category: .engine)
         }
     }
 
@@ -1185,7 +1185,7 @@ public final class AetherEngine: ObservableObject {
         guard audioDelivery != next else { return }
         audioDelivery = next
         if next != .none {
-            EngineLog.emit("[AetherEngine] AE#462: audio delivery = \(next.rawValue)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#462: audio delivery = \(next.rawValue)", category: .engine)
         }
     }
 
@@ -1221,7 +1221,7 @@ public final class AetherEngine: ObservableObject {
                                             pipelineApplies: livePipelineAppliesShaping)
         guard audioShapingState != next else { return }
         audioShapingState = next
-        EngineLog.emit("[AetherEngine] AE#923: audio shaping \(next.rawValue) (\(loadedOptions.audioShaping.summary))",
+        EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping \(next.rawValue) (\(loadedOptions.audioShaping.summary))",
                        category: .engine)
     }
 
@@ -1239,7 +1239,7 @@ public final class AetherEngine: ObservableObject {
         softwareHost?.updateSubtitleCompositor(
             cues: softwarePiPSubtitleCues(primary: subtitleCues, secondary: secondarySubtitleCues),
             enabled: pictureInPictureActive, delaySeconds: seconds)
-        EngineLog.emit("[AetherEngine] software subtitle delay=\(seconds)s", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] software subtitle delay=\(seconds)s", category: .engine)
         syncSubtitleForwardPrefetchWithAdvanceReach()   // AE#1015
     }
 
@@ -1674,7 +1674,7 @@ public final class AetherEngine: ObservableObject {
     func noteMediaServicesReset(lost: Bool) {
         mediaServicesResetPending = true
         dropAtmosOutputActivator()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #597 media services were \(lost ? "lost" : "reset"): every audio and "
             + "video object this process holds is invalid, so the next load builds fresh native and "
             + "audio-only players",
@@ -1696,7 +1696,7 @@ public final class AetherEngine: ObservableObject {
         host.stop()
         audioAVPlayerHost = nil
         audioAVPlayerActive = false
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #597 audio-only AVPlayer dropped after the media services reset; the next "
             + "audio load builds a fresh one",
             category: .engine)
@@ -1854,7 +1854,7 @@ public final class AetherEngine: ObservableObject {
             endDeferredSeek(.rejected(.noActiveSession))
         case .replay:
             pendingPreReadySeek = nil
-            EngineLog.emit("[AetherEngine] replaying seek stashed during load to \(String(format: "%.2f", pending.seconds))s (#178)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] replaying seek stashed during load to \(String(format: "%.2f", pending.seconds))s (#178)", category: .engine)
             Task { @MainActor in
                 await self.seek(to: pending.seconds, origin: pending.origin, exact: pending.exact,
                                 departure: pending.departure)
@@ -2419,7 +2419,7 @@ public final class AetherEngine: ObservableObject {
     nonisolated static func clearPanelRefusalOnForegroundReturn() {
         guard panelRefusedHDRMaster else { return }
         panelRefusedHDRMaster = false
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[DisplayCriteria] return from the background clears the panel's HDR-master refusal (#588); "
             + "the next HDR load asks the display again",
             category: .engine)
@@ -2433,7 +2433,7 @@ public final class AetherEngine: ObservableObject {
     nonisolated static func withdrawPanelRefusalOnHDRReading() {
         guard panelRefusedHDRMaster else { return }
         panelRefusedHDRMaster = false
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[DisplayCriteria] the panel reports HDR during playback, so the earlier HDR-master refusal was "
             + "not the panel's; withdrawn, the next HDR load offers the master again (#887)",
             category: .engine)
@@ -3034,7 +3034,7 @@ public final class AetherEngine: ObservableObject {
         }
         startupGeneration &+= 1
         startupProgress = StartupProgress(generation: startupGeneration, checkpoint: .dispatched)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #361 startup 0/\(StartupCheckpoint.total) dispatched "
             + "(gen \(startupGeneration))",
             category: .engine
@@ -3070,7 +3070,7 @@ public final class AetherEngine: ObservableObject {
         startupProgress = next
         // One line per real step (the guard above has already dropped repeats), so the ladder can be
         // read off a device trace or an aetherctl run without a host to render it.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #361 startup \(next.completed)/\(next.total) "
             + "\(next.checkpoint) (gen \(next.generation))",
             category: .engine
@@ -3081,7 +3081,7 @@ public final class AetherEngine: ObservableObject {
     /// before calling; shared state belongs to the successor.
     func checkLoadCurrent(_ gen: UInt64) throws {
         guard loadGeneration == gen else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] load superseded (gen \(gen) -> \(loadGeneration)); unwinding",
                 category: .engine
             )
@@ -3719,7 +3719,7 @@ public final class AetherEngine: ObservableObject {
         ) {
             if !held {
                 held = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #65 \(rung) held: AVPlayer is waiting on an open loopback request "
                     + "(up to \(Int(Self.stallHoldCapSeconds))s after the stall)",
                     category: .engine)
@@ -3727,7 +3727,7 @@ public final class AetherEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(Self.stallHoldPollSeconds * 1_000_000_000))
             guard !Task.isCancelled, stillCurrent() else { return .stop }
             if (nativeVideoSession?.mediaFetchCountSnapshot ?? 0) != fetchesBaseline {
-                EngineLog.emit("[AetherEngine] #65 \(rung) released: the held request was answered",
+                EngineLog.emitLazy("[AetherEngine] #65 \(rung) released: the held request was answered",
                                category: .engine)
                 return .consumerMoved
             }
@@ -3738,11 +3738,11 @@ public final class AetherEngine: ObservableObject {
             // The request left the loopback before the cap: answered through a whole-segment
             // serve (which moves no fetch count) or dropped by its client. Either way the rung's
             // caller looks again instead of escalating over a segment that may just have landed.
-            EngineLog.emit("[AetherEngine] #65 \(rung) released: the held request ended",
+            EngineLog.emitLazy("[AetherEngine] #65 \(rung) released: the held request ended",
                            category: .engine)
             return .consumerMoved
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #65 \(rung) hold ended after "
             + "\(String(format: "%.1f", Date().timeIntervalSince(stallStartedAt)))s; escalating",
             category: .engine)
@@ -3978,7 +3978,7 @@ public final class AetherEngine: ObservableObject {
             frozenPosition: position, pendingSeekTarget: pendingRecoverySeekClockTarget,
             currentRendered: renderedPositionMirror.get())
         stallRecoveryWindowUntil = Date().addingTimeInterval(Self.stallRecoveryWindowSeconds)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #65 re-engaging stalled AVPlayer (\(trigger)): nudge seek to "
             + "\(String(format: "%.2f", anchor))s"
             + Self.recoveryAnchorLogSuffix(
@@ -4010,7 +4010,7 @@ public final class AetherEngine: ObservableObject {
             let eligibleNow = eligibleAtRefusal ?? AVPlayer.eligibleForHDRPlayback
             let switching = switchingAtRefusal ?? displayCriteria.displayModeSwitchInProgress
             if !session.servedSourceIsHDR {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] SDR master refused (code=\(code)); this item falls back, "
                     + "an SDR refusal does not latch the HDR route (#535)",
                     category: .engine)
@@ -4023,22 +4023,22 @@ public final class AetherEngine: ObservableObject {
                 // A display that refused an HDR master no longer vouches for the HDR proof either. Both
                 // callers latch before their fallback reloads, so that session cannot read the proof.
                 DisplayCriteriaController.forgetPanelProof("a refused HDR master")
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] panel refused an HDR master (code=\(code)); this process "
                     + "routes HDR sources media-direct until it returns from the background (#588)",
                     category: .engine)
             } else if loadedOptions.panelIsInHDRMode {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] HDR master refused (code=\(code)) while the host asserts the "
                     + "panel presents HDR; this item falls back, the process does not latch the refusal (#887)",
                     category: .engine)
             } else if HLSVideoEngine.builtInPanelEngagesOnDemand {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] HDR master refused (code=\(code)) on a panel that engages HDR "
                     + "on demand; this item falls back, later titles still offer the master (#849)",
                     category: .engine)
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] HDR master refused (code=\(code)) while the display reads "
                     + "hdrEligible=\(eligibleNow ? "yes" : "no") switching=\(switching ? "yes" : "no") "
                     + "(#535, #667); this item falls back, the process does not latch the refusal; "
@@ -4095,7 +4095,7 @@ public final class AetherEngine: ObservableObject {
         // started: the #93/#65 stage-2 recovery swaps a fresh item in at the position it held, and a
         // rejection of THAT item has to come back there, not rewind to the first mount.
         let position = host.mountedStartPosition ?? 0
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] AVPlayer rejected the master (code=\(rejection.code)); falling back to "
             + "media playlist (no CC/subtitle renditions) at "
             + (isLive ? "the live edge" : "\(String(format: "%.2f", position))s"),
@@ -4288,7 +4288,7 @@ public final class AetherEngine: ObservableObject {
             // instead of riding 24 s of false hope. A restart in flight reads as still-producing.
             let productionFinished = session.currentProducerFinished && !session.restartInFlight
             if outcome == .awaitingData, productionFinished {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #169 readiness gate: production already finished with no data "
                     + "served; skipping the data-wait (not a slow link)",
                     category: .session)
@@ -4312,7 +4312,7 @@ public final class AetherEngine: ObservableObject {
                 // cold DV/HDCP decode failure; keep the DV master and re-await the SAME item rather than
                 // reloading and falling back to the media playlist (which would needlessly drop DV).
                 dataWaitRounds += 1
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #35/#169 readiness gate: master's first segment not served yet "
                     + "(still producing over a slow link); keeping the DV master and waiting "
                     + "(data-wait \(dataWaitRounds)/\(StartupReadinessGate.maxDataWaitRounds)) at "
@@ -4327,7 +4327,7 @@ public final class AetherEngine: ObservableObject {
                     attempt = StartupReadinessGate.masterAttempts
                     continue
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #35 readiness gate: master did not start (\(outcome)) after a "
                     + "panel switch; reloading the master (attempt \(attempt + 1)/"
                     + "\(StartupReadinessGate.masterAttempts), link may still be warming) at "
@@ -4348,7 +4348,7 @@ public final class AetherEngine: ObservableObject {
                 // the same HDR variant on the same panel.
                 if let reducedURL = session.reducedHDRMasterPlaylistURL,
                    refusal == nil || session.masterCarriesSupplementalCodecs {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #35 readiness gate: \(masterVerdict); trying the "
                         + "HDR-preserving reduced master (subtitles preserved, DV dropped) at "
                         + "\(String(format: "%.2f", position))s",
@@ -4362,7 +4362,7 @@ public final class AetherEngine: ObservableObject {
                     // refusal of it after a cold master failure may be the link still warming (#35).
                     if reducedOutcome == .ready {
                         noteSessionLeftPrimaryMaster(session)
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #35 readiness gate: reduced master started; HDR10 base and "
                             + "subtitles preserved (DV upgrade dropped this session)",
                             category: .session)
@@ -4386,7 +4386,7 @@ public final class AetherEngine: ObservableObject {
                 session.markServingMediaAfterFallback()
                 noteSessionLeftPrimaryMaster(session)
                 nativeSubtitleRenditionsServed = false
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #35 readiness gate: \(masterVerdict) after \(attempt) "
                     + "attempt\(attempt == 1 ? "" : "s"); falling back to the media "
                     + "playlist at \(String(format: "%.2f", position))s ("
@@ -4449,7 +4449,7 @@ public final class AetherEngine: ObservableObject {
         guard !liveOutageSourceGivenUp else {
             liveOutageResumeWatcher?.cancel()
             liveOutageResumeWatcher = nil
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #446 the window ran out and the source read is already given up; "
                 + "holding the last frame, and the session is the host's to retune",
                 category: .engine)
@@ -4462,7 +4462,7 @@ public final class AetherEngine: ObservableObject {
             // distance reads zero and the rejoin aims at the edge. Measured doing exactly that, and it
             // discards the rewind the viewer just spent the whole outage keeping.
             let heldPosition = currentTime
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #446 the window ran out and the source is delivering again; swapping "
                 + "the item so the session is live once more, at \(String(format: "%.2f", heldPosition))s, "
                 + "the place it held",
@@ -4475,7 +4475,7 @@ public final class AetherEngine: ObservableObject {
             return true
         }
         guard liveOutageResumeWatcher == nil else { return true }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #446 the window ran out with the source still down; holding the session "
             + "live and watching for the source to cut again, for as long as the source read lasts "
             + "(this is not an end)",
@@ -4510,7 +4510,7 @@ public final class AetherEngine: ObservableObject {
         guard liveOutageResumeWatcher != nil else { return }
         liveOutageResumeWatcher?.cancel()
         liveOutageResumeWatcher = nil
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #446 the outage wait ends here: the source read was given up, so nothing "
             + "can observe the source cutting again; the session is the host's to retune",
             category: .engine)
@@ -4567,7 +4567,7 @@ public final class AetherEngine: ObservableObject {
                   + "distance behind live reads zero)"
             return "\(String(format: "%.2f", position))s, the place it held \(provenance)"
         } ?? "the live edge (rejoin)"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             (replacementURL == nil
                 ? "[AetherEngine] #65 nudge did not revive the consumer; reloading item at "
                 : "[AetherEngine] live playlist timing changed; replacing item at ")
@@ -4592,7 +4592,7 @@ public final class AetherEngine: ObservableObject {
                 ?? (rejoinPosition - liveSessionShiftSeconds)
             if let armed = session.armLiveRejoinStart(atOutputSeconds: outputSeconds) {
                 didArmPlacement = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #454 placing the fresh item at "
                     + "\(String(format: "%.2f", rejoinPosition))s in its own playlist: segment "
                     + "\(armed.segmentIndex) + \(String(format: "%.2f", armed.secondsIntoSegment))s "
@@ -4601,10 +4601,10 @@ public final class AetherEngine: ObservableObject {
                     category: .engine)
             } else {
                 if preserveLivePosition != nil {
-                    EngineLog.emit("[AetherEngine] video presentation repair deferred: current position is not resident; preserving playback", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] video presentation repair deferred: current position is not resident; preserving playback", category: .engine)
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #454 the place it held is not in a segment the producer still "
                     + "holds, so the fresh item joins as before and the stashed seek decides",
                     category: .engine)
@@ -4634,7 +4634,7 @@ public final class AetherEngine: ObservableObject {
             pendingPreReadySeek = PendingPreReadySeek(seconds: rejoinPosition, origin: .liveRejoin)
         }
         if let ordinal = nativeSubtitleReapplyOrdinal {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #65 re-applying native subtitle ordinal=\(ordinal) after item reload",
                 category: .engine
             )
@@ -4912,7 +4912,7 @@ public final class AetherEngine: ObservableObject {
     /// of the container duration the final EXTINF was built from). Driven from the 1 Hz native tick.
     @MainActor
     func synthesizeEndOfMediaFromTailPark(playhead: Double, loadedEnd: Double) {
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #169 tail park: playhead=\(String(format: "%.3f", playhead))s "
             + "duration=\(String(format: "%.3f", duration))s loadedEnd=\(String(format: "%.3f", loadedEnd))s; "
             + "final-segment video exhausted within \(String(format: "%.2f", Self.endOfMediaEpsilonSeconds))s "
@@ -5392,10 +5392,10 @@ public final class AetherEngine: ObservableObject {
             if !session.supportsMultichannelContent {
                 try session.setSupportsMultichannelContent(true)
             }
-            EngineLog.emit("[AetherEngine] AVAudioSession: category set off-main, not activated (AVKit drives activation) category=\(session.category.rawValue) mode=\(session.mode.rawValue) policy=\(session.routeSharingPolicy.rawValue) maxChannels=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AVAudioSession: category set off-main, not activated (AVKit drives activation) category=\(session.category.rawValue) mode=\(session.mode.rawValue) policy=\(session.routeSharingPolicy.rawValue) maxChannels=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
             return true
         } catch {
-            EngineLog.emit("[AetherEngine] AVAudioSession setup error: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AVAudioSession setup error: \(error)", category: .engine)
             return false
         }
     }
@@ -5513,7 +5513,7 @@ public final class AetherEngine: ObservableObject {
             diagnosticContext: options.sourceDiagnosticsContext
         ) else { return .notTaken }
         try checkLoadCurrent(generation)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             acceptance == .hevcInMPEGTS
                 ? "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
                 : reader.sourceIsGrowing
@@ -5603,7 +5603,7 @@ public final class AetherEngine: ObservableObject {
                 if Task.isCancelled { abandonCancelledLoad(attempt) }
                 throw CancellationError()
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #629 load (gen \(generation)) follows the engine's own rebuild "
                 + "instead of unwinding", category: .engine)
             // Sodalite#173: a cancelled follower cancels the rebuild's Task, which ends a load() rebuild and
@@ -5663,7 +5663,7 @@ public final class AetherEngine: ObservableObject {
     /// handover item are kept for that load and the panel keeps its mode. `state` reads `.idle`; a host
     /// that is leaving playback calls `stop()` to release the rest.
     func endCancelledGeneration(_ gen: UInt64) {
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] Sodalite#173: load (gen \(gen)) cancelled by its caller; ending it",
             category: .engine)
         let keepNativeHost = Self.shouldPreserveNativeHostAcrossLoad(
@@ -5721,7 +5721,7 @@ public final class AetherEngine: ObservableObject {
         // AE#1221: a master whose ingest reroute could not play the stream keeps the native mount.
         if case .url(let candidate) = source, options.nativeRemoteHLS, options.isLive,
            options.nativeRemoteHLSIngestFallback, ingestRerouteFailures.remembers(candidate, now: Date()) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#1221: the ingest reroute of this master could not play it earlier; "
                 + "keeping the native mount without the #168 watchdog",
                 category: .engine
@@ -5738,7 +5738,7 @@ public final class AetherEngine: ObservableObject {
                isLive: options.isLive,
                fallbackEnabled: options.nativeRemoteHLSIngestFallback,
                verdictRemembered: rerouteVerdictMemory.remembers(candidate, now: Date())) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #199: master is a remembered no-video-track carriage case; "
                 + "routing directly onto the live-ingest loopback path",
                 category: .engine
@@ -5931,7 +5931,7 @@ public final class AetherEngine: ObservableObject {
             // remote playlist), so a decode-path preference has nothing to act on here. Say so rather
             // than let it look like it was applied.
             if options.preferredDecodePath == .software {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS "
                     + "bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only "
                     + "an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode "
@@ -5968,7 +5968,7 @@ public final class AetherEngine: ObservableObject {
 
         if options.isLive, !options.nativeRemoteHLS, case .url(let livePlaylistURL) = source,
            RemoteHLSMediaSelection.isKnownLivePlaylist(livePlaylistURL) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#678: known HLS playlist URL on the live path; straight onto the "
                 + "live-ingest reader, no raw probe",
                 category: .engine
@@ -6084,7 +6084,7 @@ public final class AetherEngine: ObservableObject {
         // so the format clamp below and the served DV route cannot disagree about the same display.
         let observedDisplayCaps = Self.displayCapabilities
         let sessionDisplayCaps = observedDisplayCaps.assertingDolbyVision(options.panelPresentsDolbyVision)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[DisplayCapabilities] observed: hdr=\(observedDisplayCaps.supportsHDR) "
             + "hdr10=\(observedDisplayCaps.supportsHDR10) hlg=\(observedDisplayCaps.supportsHLG) "
             + "dv=\(observedDisplayCaps.supportsDolbyVision)"
@@ -6131,7 +6131,7 @@ public final class AetherEngine: ObservableObject {
                     }.value
                     correctedDVProfile = DolbyVisionRecordAudit.correctedProfile(
                         record: detectedDVProfileNum, rpu: detectedDVRPUProfile)
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         correctedDVProfile.map {
                             "[AetherEngine] AE#532: DV Profile 5 record contradicted by its own RPU "
                             + "(RPU reads profile \($0)); this session routes it as Profile \($0)"
@@ -6153,7 +6153,7 @@ public final class AetherEngine: ObservableObject {
                        routedProfile: correctedDVProfile ?? detectedDVProfileNum,
                        blCompatID: detectedDVBLCompatIDNum,
                        presentsBaseLayer: presentsDolbyVisionBaseLayer) {
-                    EngineLog.emit(line, category: .engine)
+                    EngineLog.emitLazy(line, category: .engine)
                 }
                 detectedBaseTransfer = stream.pointee.codecpar.pointee.color_trc
                 // One rule with the rebuild's clamp, so the two cannot drift.
@@ -6176,7 +6176,7 @@ public final class AetherEngine: ObservableObject {
                         SourceFrameRateMeasurement.measure(
                             demuxer: probe, videoStreamIndex: videoIndex, declared: declaredRate, timeBase: timeBase)
                     }.value
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] Sodalite#236 declared frame rate \(declaredRate.num)/\(declaredRate.den) is "
                         + "not a standard rate; "
                         + (measuredFrameRate.map { "the packets run at \($0.num)/\($0.den), which this session uses" }
@@ -6215,7 +6215,7 @@ public final class AetherEngine: ObservableObject {
             // or open fresh if the probe failed.
         } catch {
             probeFailure = error
-            EngineLog.emit("[AetherEngine] probe failed (\(error)); proceeding without criteria", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] probe failed (\(error)); proceeding without criteria", category: .engine)
         }
 
         // Superseded during probe: close the local probe (detached, can block) and unwind.
@@ -6278,7 +6278,7 @@ public final class AetherEngine: ObservableObject {
         if RemoteHLSMediaSelection.shouldRouteLiveOntoIngest(
             failure: probeFailure, isCustomSource: isCustomSource),
            case .url(let livePlaylistURL) = source {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#363: HLS playlist on the raw live path; routing through the "
                 + "live-ingest reader (headers ride every fetch)",
                 category: .engine
@@ -6326,7 +6326,7 @@ public final class AetherEngine: ObservableObject {
             ) {
                 return probe
             }
-            EngineLog.emit("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
             loadedOptions.nativeRemoteHLS = true
             // The body is the evidence: the URL that carried it may say .mp4 or nothing at all, and the
             // origin may type it video/mp4, which AVFoundation refuses before reading a byte (-11829).
@@ -6463,7 +6463,7 @@ public final class AetherEngine: ObservableObject {
         let presentationRate = Self.presentationFrameRate(source: detectedRate, inverseTelecine: inverseTelecine)
         let snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
         lastRequestedDisplayRate = snappedRate
-        EngineLog.emit("[AetherEngine] load url=\(url.absoluteString) source-format=\(detectedFormat) effective-format=\(effectiveFormat) rate=\(snappedRate.map { String(format: "%.3f", $0) } ?? "n/a")", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] load url=\(url.absoluteString) source-format=\(detectedFormat) effective-format=\(effectiveFormat) rate=\(snappedRate.map { String(format: "%.3f", $0) } ?? "n/a")", category: .engine)
 
         // 1.5 Audio-only fast path: no display-criteria handshake, no video dispatch.
         //     Native sub-branch closes the probe and reopens via AVPlayer; FFmpeg sub-branch reuses the probe
@@ -6537,7 +6537,7 @@ public final class AetherEngine: ObservableObject {
             let mistimedNote = flacFramesMistimed
                 ? " (FLAC frames carry \(flacFrameBlockSize ?? 0) samples, STREAMINFO declares \(flacDeclaredMax ?? 0), AE#946)"
                 : ""
-            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
             if nativeHost != nil {
@@ -6608,7 +6608,7 @@ public final class AetherEngine: ObservableObject {
         // reopens and discovers the real stream. Format/codec stay at their .sdr/NONE defaults; AVKit fires the
         // criteria from the AVPlayerItem formatDescription once the reopened stream lands.
         if !probeOpened {
-            EngineLog.emit("[AetherEngine] probe failed; falling through to the native video path (HLSVideoEngine will reopen and discover the stream) rather than degrading to audio-only", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] probe failed; falling through to the native video path (HLSVideoEngine will reopen and discover the stream) rather than degrading to audio-only", category: .engine)
         }
 
         // 2. Display-criteria handshake. Use effective format so a non-DV panel isn't asked to switch to dvh1.
@@ -6728,7 +6728,7 @@ public final class AetherEngine: ObservableObject {
                 routesAsHDR: routingPanelHDR,
                 panelPresentsHDR: panelHDRAfterHandshake,
                 switchRunning: displayCriteria.observedSwitchIsRunning()) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] unproven HDR master waits for the running switch to end before it is "
                     + "served (#667)",
                     category: .session)
@@ -6753,7 +6753,7 @@ public final class AetherEngine: ObservableObject {
             sessionPanelHDRReadout = criteriaPanelReadout
             sessionObservedDisplayCaps = observedDisplayCaps
             if routingPanelHDR != panelHDRAfterHandshake {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] panel unproven but HDR-eligible: serving the master and letting "
                     + "AVPlayer answer (refusal costs one in-place media fallback)",
                     category: .session)
@@ -6762,7 +6762,7 @@ public final class AetherEngine: ObservableObject {
             // Only when an assertion actually claims something: a line that fires on every load stops being
             // read, and this one has to be legible next to the rejection a wrong claim can produce.
             if options.panelIsInHDRMode || options.panelPresentsDolbyVision {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DisplayCriteria] host assertion in force: panelIsInHDRMode="
                     + "\(options.panelIsInHDRMode) panelPresentsDolbyVision=\(options.panelPresentsDolbyVision)"
                     + " (observed: panelReadout="
@@ -6824,7 +6824,7 @@ public final class AetherEngine: ObservableObject {
            let codecpar = vStream.pointee.codecpar {
             spsIndicatesInterlaced = VideoRoutingPolicy.spsIndicatesInterlaced(codecParameters: codecpar)
             if spsIndicatesInterlaced {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] fieldOrder=UNKNOWN but SPS frame_mbs_only_flag=0; "
                     + "treating as interlaced for routing (#150)",
                     category: .engine
@@ -6843,7 +6843,7 @@ public final class AetherEngine: ObservableObject {
         let multiviewCarriage = VideoRoutingPolicy.routesSoftwareForMultiviewCarriage(
             codecID: detectedCodecID, stereo3DType: containerStereoType)
         if multiviewCarriage {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] H.264 carries both stereo views in one track "
                 + "(container stereo3d=frame sequence, MVC 3D remux); VideoToolbox has no base-view-only "
                 + "mode, routing to the software path so the left eye plays as 2D (#435)",
@@ -6950,7 +6950,7 @@ public final class AetherEngine: ObservableObject {
                 // restored is worth nothing: a seek that stalls leaves the type unknown, and the
                 // route is not taken.
                 guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] el_type probe could not rewind the source within "
                         + "\(Int(Self.probeRewindSeekTimeout)) s; enhancement layer type unknown",
                         category: .engine)
@@ -6977,7 +6977,7 @@ public final class AetherEngine: ObservableObject {
             enhancementLayerInPackets: !probe.foldsBluRayDolbyVisionLayers || probe.joinsDolbyVisionEnhancementLayer,
             airPlayVideoReceiver: airPlayVideoReceiver)
         if let line = dualLayerDecision.logLine {
-            EngineLog.emit(line, category: .engine)
+            EngineLog.emitLazy(line, category: .engine)
         }
         // A route that was not taken leaves no el_type behind, so neither the routing below nor a
         // software host the session reaches for another reason composes the dual layers.
@@ -6994,7 +6994,7 @@ public final class AetherEngine: ObservableObject {
             dualLayerDecision, route: options.dualLayerRoute, packetsAreHVCCFramed: dualLayerPacketsAreHVCCFramed,
             frameRate: dualLayerGeometry.frameRate)
         if options.dualLayerRoute == .avPlayerOutput, dualLayerDecision.isTaken, !runsOnAVPlayerOutput {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] DV P7 dual-layer: the AVPlayer-output route is not available here "
                 + "(it needs the DualLayerDolbyVision trait, hvcC-framed packets and a known frame rate); "
                 + "taking the software host",
@@ -7035,7 +7035,7 @@ public final class AetherEngine: ObservableObject {
             airPlayVideoReceiver: airPlayVideoReceiver) {
             useSoftwarePath = false
             requiresDeinterlaceWarmup = false
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AirPlay] AE#1070 interlaced H.264 with a video receiver on the wireless route: taking the "
                 + "native route so the receiver gets the picture, without this device's deinterlacer",
                 category: .engine)
@@ -7076,13 +7076,13 @@ public final class AetherEngine: ObservableObject {
                 requiresDeinterlaceWarmup = false
                 frameSampleRefutesInterlace = true
                 interlaceRouteReceiverAtLoad = nil
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] declared interlaced (fieldOrder=\(detectedFieldOrder.rawValue)) but "
                     + "\(verdict); the deinterlacer would never engage, routing native for HW decode (#232)",
                     category: .engine
                 )
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] declared interlaced and the frame sample agrees (\(verdict)); "
                     + "keeping the software deinterlace path (#232)",
                     category: .engine
@@ -7134,20 +7134,20 @@ public final class AetherEngine: ObservableObject {
             }
             if routesSoftware, h264AheadOfProbe {
                 useSoftwarePath = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] H.264 profile=\(codecpar.pointee.profile) is 4:2:2 or 4:4:4, which the native "
                     + "path on tvOS shows only after a long wait; routing to the software path",
                     category: .engine
                 )
             } else if routesSoftware {
                 useSoftwarePath = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] codec=\(detectedCodecID.rawValue) not hardware-decodable by "
                     + "VideoToolbox; routing to the software path so it plays instead of a black screen (#2)",
                     category: .engine
                 )
             } else if detectedCodecID == AV_CODEC_ID_HEVC, VideoRoutingPolicy.hevcDolbyVisionHasIPTBase(dvProfile) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] DV Profile \(dvProfile ?? 5): VT probe skipped, native dvh1 path is the only "
                     + "correct decode (#176)",
                     category: .engine
@@ -7183,7 +7183,7 @@ public final class AetherEngine: ObservableObject {
             loadedOptions.sequentialOrigin = true
             loadedOptions.declaredDurationSeconds = probe.duration
             isSequentialOrigin = true
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] forward-only source with a container duration of "
                 + "\(String(format: "%.1f", probe.duration))s: serving it as a sequential origin",
                 category: .engine
@@ -7192,7 +7192,7 @@ public final class AetherEngine: ObservableObject {
         if !probe.isSourceSeekable && !options.isLive {
             if options.sequentialOrigin {
                 if !useSoftwarePath {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] sequential origin keeps the native path (linear read, "
                         + "declared duration, seeks only inside the resident tail)",
                         category: .engine
@@ -7200,7 +7200,7 @@ public final class AetherEngine: ObservableObject {
                 }
             } else {
                 useSoftwarePath = true
-                EngineLog.emit("[AetherEngine] source is forward-only, forcing software path", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] source is forward-only, forcing software path", category: .engine)
             }
         }
         // AE#461: the host's own routing override, scoped to this session. Placed last among the
@@ -7217,7 +7217,7 @@ public final class AetherEngine: ObservableObject {
             // Stating the no-op matters here for the same reason it does for #364's teletext page:
             // a host that asked for software and saw software cannot otherwise tell "the engine had
             // already routed there" from "the request did not arrive".
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 useSoftwarePath
                     ? "[AetherEngine] #461: host asked for the software path; the routing had already chosen it"
                     : "[AetherEngine] #461: host asked for the software path, overriding the native route",
@@ -7240,7 +7240,7 @@ public final class AetherEngine: ObservableObject {
                     hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil),
                 outputFrameRate: inverseTelecine ? presentationRate : nil)
         if let line = upscaleDecision.logLine {
-            EngineLog.emit(line, category: .engine)
+            EngineLog.emitLazy(line, category: .engine)
         }
         sourceUpscalePlan = upscaleDecision.plan
         sourceSoftwareOnlyForUpscale = sourceUpscalePlan != nil && !useSoftwarePath
@@ -7266,7 +7266,7 @@ public final class AetherEngine: ObservableObject {
                     isLive: options.isLive,
                     hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil))
         if let line = processingDecision.logLine {
-            EngineLog.emit(line, category: .engine)
+            EngineLog.emitLazy(line, category: .engine)
         }
         sourceVideoProcessingPlan = processingDecision.plan
         sourceSoftwareOnlyForVideoProcessing = sourceVideoProcessingPlan != nil && !useSoftwarePath
@@ -7312,7 +7312,7 @@ public final class AetherEngine: ObservableObject {
                 })
             if decision.codec != nil { transcodeRouteReceiverAtLoad = receiverHoldsRoute }
             if receiverHoldsRoute {
-                if let line = decision.logLine { EngineLog.emit(line, category: .engine) }
+                if let line = decision.logLine { EngineLog.emitLazy(line, category: .engine) }
                 if let codec = decision.codec {
                     videoTranscodeCodec = codec
                     useSoftwarePath = false
@@ -7330,7 +7330,7 @@ public final class AetherEngine: ObservableObject {
                airPlayVideoReceiver: airPlayVideoReceiver) {
             useSoftwarePath = false
             requiresDeinterlaceWarmup = false
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AirPlay] AE#1070 interlaced H.264 with a video receiver on the wireless route: taking the "
                 + "native route so the receiver gets the picture, without this device's deinterlacer",
                 category: .engine)
@@ -7339,9 +7339,9 @@ public final class AetherEngine: ObservableObject {
         // TEST-ONLY: forces SW path for aetherctl live --sw; unset in shipping builds.
         if Self.forceSoftwarePathForTesting {
             useSoftwarePath = true
-            EngineLog.emit("[AetherEngine] TEST override: forcing software path", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] TEST override: forcing software path", category: .engine)
         }
-        EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")\(videoTranscodeCodec.map { " (transcoded to \($0.rawValue))" } ?? "")", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")\(videoTranscodeCodec.map { " (transcoded to \($0.rawValue))" } ?? "")", category: .engine)
         // #361: routing is settled here and not at the first `useSoftwarePath` assignment; the
         // interlace refute probe and the VideoToolbox capability probe above can both overturn it,
         // and the refute probe decodes a real sample, which is work worth showing.
@@ -7365,7 +7365,7 @@ public final class AetherEngine: ObservableObject {
             probe.markClosed()
             BlockingWork.detached { [probe] in probe.close() }
             let profileLabel = detectedCodecID == AV_CODEC_ID_AV1 ? "10.0" : "5"
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] DV Profile \(profileLabel) routed to the software path; IPT-PQ-c2 has "
                 + "no compatible base layer and would render green/purple, failing fast (#176)",
                 category: .engine
@@ -7383,7 +7383,7 @@ public final class AetherEngine: ObservableObject {
             closeFailedLoadLiveIngest()
             probe.markClosed()
             BlockingWork.detached { [probe] in probe.close() }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] demuxed-audio live source routed to the software path "
                 + "(codec=\(detectedCodecID.rawValue)); side-audio merge is native-only, failing fast",
                 category: .engine
@@ -7430,7 +7430,7 @@ public final class AetherEngine: ObservableObject {
                 // picture cannot leave the device, so a wireless route carries the sound alone, and
                 // the report that opened this was someone hearing a film they could not see.
                 if Self.isWirelessAirPlayRoute() {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#550: software path with a wireless receiver on the audio route; "
                         + "the sound goes to the receiver and the picture stays on this device "
                         + "(screen mirroring is what carries it)",
@@ -7522,7 +7522,7 @@ public final class AetherEngine: ObservableObject {
                         let found = ForcedDolbyVisionHDR10Plus.headCarriesHDR10Plus(
                             demuxer: probe, streamIndex: videoIdx)
                         guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[AetherEngine] Sodalite#245 HDR10+ head scan could not rewind the source "
                                 + "within \(Int(Self.probeRewindSeekTimeout)) s; keeping the forced route",
                                 category: .engine)
@@ -7535,7 +7535,7 @@ public final class AetherEngine: ObservableObject {
                         BlockingWork.detached { [probe] in probe.close() }
                         try checkLoadCurrent(gen)
                     }
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] Sodalite#245 HDR10+ head scan: "
                         + (found ? "found, the forced Dolby Vision route yields" : "none, forced route stands"),
                         category: .engine)
@@ -7700,7 +7700,7 @@ public final class AetherEngine: ObservableObject {
                 ) {
                     return probe
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] AE#246: the loopback session's own open classified the source as HLS; "
                     + "taking the AE#154 reroute onto the native remote-HLS bypass",
                     category: .engine
@@ -7745,7 +7745,7 @@ public final class AetherEngine: ObservableObject {
                                  sessionPreservingReload: sessionPreservingReloadInFlight) {
             if !playRequestedDuringLoad {
                 playRequestedDuringLoad = true
-                EngineLog.emit("[AetherEngine] play() during the load (state=\(state)): held until the load returns (AE#1117)",
+                EngineLog.emitLazy("[AetherEngine] play() during the load (state=\(state)): held until the load returns (AE#1117)",
                                category: .engine)
             }
             return
@@ -7861,7 +7861,7 @@ public final class AetherEngine: ObservableObject {
             guard customSourceIsSeekable, let placeholderURL = loadedURL else {
                 let refusal: SessionReloadRefusal =
                     loadedURL == nil ? .noActiveSession : .customSourceNotSeekable
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #526 reload at current position refused: \(refusal). A session "
                     + "on a forward-only custom source has no position to reopen at; a live host's "
                     + "answer to this is to tune again, not to wait for a rebuild that cannot come",
@@ -7970,7 +7970,7 @@ public final class AetherEngine: ObservableObject {
         // Audit DMX-113: the `.loading` branch below would otherwise publish a NaN or infinite
         // position into the clock, and the hosts' seeks hand it to the Demuxer as ticks.
         guard seconds.isFinite else {
-            EngineLog.emit("[AetherEngine] seek(to:\(seconds)) ignored: not a finite position", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) ignored: not a finite position", category: .engine)
             return
         }
         await seek(to: seconds, origin: .host, exact: exact)
@@ -8043,7 +8043,7 @@ public final class AetherEngine: ObservableObject {
         // .ended is terminal too: after end-of-media the host reloads to replay, it does not scrub a parked session.
         switch state {
         case .idle, .ended, .error:
-            EngineLog.emit("[AetherEngine] seek(to:\(seconds)) ignored: no active session (state=\(state))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) ignored: no active session (state=\(state))", category: .engine)
             emitSeekRejected(.noActiveSession, target: seconds, origin: eventOrigin, departure: departure)
             return
         case .loading:
@@ -8052,7 +8052,7 @@ public final class AetherEngine: ObservableObject {
             // settled session. Stashed, it moved the clock into the gap and answered `.began`, and only
             // the replay rejected it, after a host following `seekEvents` had already moved on.
             if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
-                EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed (during load)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed (during load)", category: .engine)
                 // It supersedes an earlier stashed seek, as the slot keeps only the latest target: the
                 // host is about to reopen at the gap target, so the replay must not jump anywhere after.
                 if let stashed = pendingPreReadySeek {
@@ -8072,14 +8072,14 @@ public final class AetherEngine: ObservableObject {
             pendingPreReadySeek = PendingPreReadySeek(seconds: seconds, origin: origin, exact: exact,
                                                       departure: departure)
             clock.currentTime = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
-            EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) stashed during load; will replay when the session settles (#178)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) stashed during load; will replay when the session settles (#178)", category: .engine)
             beginDeferredSeek(target: clock.currentTime, departure: departure)
             return
         default:
             break
         }
         if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
-            EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed", category: .engine)
             // A seek stashed during load gives back its optimistic clock, as the forward-only refusal does.
             let wasDeferred = deferredSeekInFlight
             endDeferredSeek(.superseded)
@@ -8099,12 +8099,12 @@ public final class AetherEngine: ObservableObject {
         // holding the segment that position names.
         if isLive {
             guard let w = liveWindow else {
-                EngineLog.emit("[AetherEngine] seek(to:\(seconds)) ignored: live, DVR disabled", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) ignored: live, DVR disabled", category: .engine)
                 emitSeekRejected(.liveWithoutDVR, target: seconds, origin: eventOrigin, departure: departure)
                 return
             }
             if Self.liveSeekRefusedWithoutDVR(origin: origin, windowSeconds: w.windowSeconds) {
-                EngineLog.emit("[AetherEngine] seek(to:\(seconds)) ignored: live, DVR disabled", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) ignored: live, DVR disabled", category: .engine)
                 emitSeekRejected(.liveWithoutDVR, target: seconds, origin: eventOrigin, departure: departure)
                 return
             }
@@ -8116,7 +8116,7 @@ public final class AetherEngine: ObservableObject {
                loopbackSession: nativeVideoSession != nil && softwareHost == nil,
                residentRanges: residentRanges
            ) {
-            EngineLog.emit("[AetherEngine] seek(to:\(seconds)) rejected: source is forward-only", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) rejected: source is forward-only", category: .engine)
             // A seek stashed during load must relinquish its optimistic clock as well.
             let wasDeferred = deferredSeekInFlight
             endDeferredSeek(.superseded)
@@ -8138,7 +8138,7 @@ public final class AetherEngine: ObservableObject {
             pendingPreReadySeek = PendingPreReadySeek(seconds: seconds, origin: origin, exact: exact,
                                                       departure: departure)
             clock.currentTime = max(0, min(seconds, duration))
-            EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) deferred until item ready (#127)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) deferred until item ready (#127)", category: .engine)
             beginDeferredSeek(target: clock.currentTime, departure: departure)
             return
         }
@@ -8172,7 +8172,7 @@ public final class AetherEngine: ObservableObject {
                 holdbackSeconds: softwareHost?.liveHoldback.landingHoldbackSeconds
                     ?? AudioLookaheadPolicy.rebufferResumeLeadSeconds)
             if landing < target {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #104 SW live landing held \(String(format: "%.2f", target - landing))s "
                     + "back: requested=\(String(format: "%.2f", target))s "
                     + "landing=\(String(format: "%.2f", landing))s "
@@ -8191,7 +8191,7 @@ public final class AetherEngine: ObservableObject {
             let itemRange = nativeHost.map {
                 "\(String(format: "%.2f", $0.seekableStart + liveSessionShiftSeconds + liveItemAxisOffsetSeconds))..\(String(format: "%.2f", $0.seekableEnd + liveSessionShiftSeconds + liveItemAxisOffsetSeconds))s"
             } ?? "no range"
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #446 rejoin to \(String(format: "%.2f", seconds))s"
                 + (liveWindow?.windowSeconds == nil ? " on a session that advertises no rewind" : "")
                 + "; the producer holds "
@@ -8228,7 +8228,7 @@ public final class AetherEngine: ObservableObject {
             // (robust if the edge advances between publish tick and seek; collapses to clockTarget = target - shift).
             // Live SW: drive the host's ring-backed DVR reseed directly; no AVPlayer-clock translation applies.
             if let host = softwareHost, nativeHost == nil {
-                EngineLog.emit("[AetherEngine] SW live seek target=\(target)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] SW live seek target=\(target)", category: .engine)
                 // #416, and #107 round 2 for the axis: the ledger's notes and the overlay drainer's
                 // playhead are both source-axis, so the anchor is stated there too.
                 let targetSource = host.sourceSeconds(forSession: target)
@@ -8257,7 +8257,7 @@ public final class AetherEngine: ObservableObject {
             // Convert the sampled session target to the item clock. Live loopback uses its stable
             // session axis so a source PTS rollback cannot name a future, nonexistent item time.
             let clockTarget = liveLanding?.clockTarget ?? max(0, target - liveSessionShiftSeconds)
-            EngineLog.emit("[AetherEngine] live seek target=\(target) clockTarget=\(clockTarget) "
+            EngineLog.emitLazy("[AetherEngine] live seek target=\(target) clockTarget=\(clockTarget) "
                            + "seekableEnd=\(nativeItemSeekableEnd) sessionShift=\(liveSessionShiftSeconds) "
                            + "sourceShift=\(playlistShiftSeconds) "
                            + "publishedEdge=\(liveWindow?.edgeTime ?? 0)", category: .engine)
@@ -8413,7 +8413,7 @@ public final class AetherEngine: ObservableObject {
                 // returns at the guard below and lets the newer seek own the final state.
                 guard loadGeneration == gen, seekGeneration == seekGen else { return }
                 guard let host = nativeHost else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek deadline expired after native host teardown",
                         category: .engine
                     )
@@ -8430,7 +8430,7 @@ public final class AetherEngine: ObservableObject {
                 // authoritative "this seek is still ours" latch: it is set before the first host seek and
                 // cleared only by a finalize (here, in the sink, or at the give-up) or `stopInternal`.
                 guard programmaticSeekInFlight else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek finalized elsewhere while the deadline loop waited "
                         + "(late landing settled through the rendered-time sink); leaving recovery to it",
                         category: .engine
@@ -8448,7 +8448,7 @@ public final class AetherEngine: ObservableObject {
                     setProgrammaticSeek(inFlight: false, target: nil)
                     reportSeekStalled()
                     reconcileNativeSeekTransport(host: host, isStarved: true)
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek deadline recovery cancelled; holding clock at target "
                         + "\(String(format: "%.2f", target))s without re-anchoring",
                         category: .engine
@@ -8476,7 +8476,7 @@ public final class AetherEngine: ObservableObject {
                                         sourcePTS: avpReal + playlistShiftSeconds,
                                         origin: sourcePresentationOrigin)))
                     reconcileNativeSeekTransport(host: host, isStarved: false)
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek landed while deadline ownership transferred; "
                         + "reconciled from rendered \(String(format: "%.2f", avpReal))s",
                         category: .engine
@@ -8495,7 +8495,7 @@ public final class AetherEngine: ObservableObject {
                 // playhead (forward: far below target; backward: far above) is never mistaken for a landing.
                 if Self.seekLandedAtTarget(
                     rendered: avpReal, target: clockTarget, forward: seekIsForward) {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek landed at deadline "
                         + "(rendered=\(String(format: "%.2f", avpReal))s "
                         + "target=\(String(format: "%.2f", clockTarget))s "
@@ -8557,7 +8557,7 @@ public final class AetherEngine: ObservableObject {
                     // in-flight target download that the old re-anchor discarded (the ~40s device stall).
                     nativeClockSeconds = clockTarget
                     clock.currentTime = target
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek slow but producer serving target "
                         + "(island=\(String(format: "%.2f", targetIsland))s at target, "
                         + "rendered=\(String(format: "%.2f", avpReal))s "
@@ -8611,7 +8611,7 @@ public final class AetherEngine: ObservableObject {
                         reanchorSubtitleOverlays()
                         pendingRecoverySeekSubtitlesReanchored = true
                     }
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] seek did not land within budget "
                         + "(\(deadlineExtensionsUsed) extension\(deadlineExtensionsUsed == 1 ? "" : "s"); "
                         + "\(reason), "
@@ -8636,7 +8636,7 @@ public final class AetherEngine: ObservableObject {
                 // target so it should land within a couple of GOP fetches on any workable source.
                 if postReanchorWaits < Self.nativeSeekMaxDeadlineExtensions {
                     postReanchorWaits += 1
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] holding clock at target \(String(format: "%.2f", target))s while "
                         + "re-anchored producer serves it (wait \(postReanchorWaits)/"
                         + "\(Self.nativeSeekMaxDeadlineExtensions))",
@@ -8669,7 +8669,7 @@ public final class AetherEngine: ObservableObject {
                 setProgrammaticSeek(inFlight: false, target: nil)
                 reportSeekStalled()
                 reconcileNativeSeekTransport(host: host, isStarved: true)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] seek still buffering after re-anchor + full budget "
                     + "(\(Self.nativeSeekMaxDeadlineExtensions) waits); holding clock at target "
                     + "\(String(format: "%.2f", target))s (no revert), reported as stalled",
@@ -9254,7 +9254,7 @@ public final class AetherEngine: ObservableObject {
             func fmt(_ value: Double?) -> String {
                 value.map { String(format: "%.3f", $0) } ?? "n/a"
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[DisplayCriteria] mode check (\(backend)): content=\(fmt(contentRate)) "
                 + "requested=\(fmt(requestedRate)) panel=\(fmt(sample?.measured))Hz "
                 + "(nominal \(fmt(sample?.nominal))) player=\(fmt(playerRate.map(Double.init)))fps",
@@ -9395,7 +9395,7 @@ public final class AetherEngine: ObservableObject {
             panelPresentsHDR: true,
             sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
         guard corrected != videoFormat else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] republishing videoFormat \(videoFormat) -> \(corrected): \(reason) (#459)",
             category: .engine)
         videoFormat = corrected
@@ -9444,7 +9444,7 @@ public final class AetherEngine: ObservableObject {
                 // pause. The rebuild armed this only for an autostart load for the same reason.
                 guard host.transportIntentIsPlaying else { return }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
-                    EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
+                    EngineLog.emitLazy("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
                                    category: .engine)
                     return
                 }
@@ -9511,7 +9511,7 @@ public final class AetherEngine: ObservableObject {
             airPlayReceiversRefusingHDRMaster.insert(receiverUID)
             airPlayReceiversAcceptingHDRMaster.remove(receiverUID)
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AirPlay] receiver did not start in "
             + "\(String(format: "%.1f", elapsed))s (clock advanced "
             + "\(String(format: "%.2f", advanced))s, no segment fetched); the playlist it was handed is "
@@ -9576,7 +9576,7 @@ public final class AetherEngine: ObservableObject {
         // edge for the duration of the reload and reconcile against the live route afterwards.
         if sessionPreservingReloadInFlight {
             externalPlaybackEdgeHeld = true
-            EngineLog.emit("[AirPlay] external playback \(active) during a session-preserving reload; "
+            EngineLog.emitLazy("[AirPlay] external playback \(active) during a session-preserving reload; "
                            + "holding the edge until the rebuilt item settles", category: .engine)
             return
         }
@@ -9584,7 +9584,7 @@ public final class AetherEngine: ObservableObject {
         // AE#1150: an item swap replaces the watched item the same way, for `airPlayItemSwapSettleSeconds`.
         if airPlayItemSwapSettling {
             externalPlaybackEdgeHeld = true
-            EngineLog.emit("[AirPlay] external playback \(active) during an item swap; "
+            EngineLog.emitLazy("[AirPlay] external playback \(active) during an item swap; "
                            + "holding the edge until the swapped item settles", category: .engine)
             return
         }
@@ -9598,17 +9598,17 @@ public final class AetherEngine: ObservableObject {
         // Only a wireless AirPlay receiver (#86) needs that reload (loopback unreachable, DV/HDR master rejected).
         let wired = active && Self.isWiredHDMIExternalDisplay()
         if wired {
-            EngineLog.emit("[AirPlay] external playback active on wired HDMI -> keep loopback + master (DV/HDR passthrough)", category: .engine)
+            EngineLog.emitLazy("[AirPlay] external playback active on wired HDMI -> keep loopback + master (DV/HDR passthrough)", category: .engine)
         }
         let wantAirPlay = active && !wired
         guard wantAirPlay != airPlayActive else { return }
         if Self.externalPlaybackEdgeIsTeardown(active: active, sessionMounted: playbackBackend != .none,
                                                wirelessRouteHolds: wirelessAirPlayRouteHolds) {
-            EngineLog.emit("[AirPlay] external playback false from a player being torn down while the "
+            EngineLog.emitLazy("[AirPlay] external playback false from a player being torn down while the "
                            + "wireless route holds; the next session is served to the receiver", category: .engine)
             return
         }
-        EngineLog.emit("[AirPlay] airPlayActive \(airPlayActive) -> \(wantAirPlay)", category: .engine)
+        EngineLog.emitLazy("[AirPlay] airPlayActive \(airPlayActive) -> \(wantAirPlay)", category: .engine)
         airPlayActive = wantAirPlay
         applyAirPlayImpliedNativeRendering(wirelessActive: wantAirPlay)
         // Reload so the load path rebuilds the playback URL on the LAN IP (active) or back on 127.0.0.1
@@ -9620,7 +9620,7 @@ public final class AetherEngine: ObservableObject {
                 isRemoteHLSBypass: loadedOptions.nativeRemoteHLS,
                 bypassServesLoopbackOrigin: remoteHLSSubtitleProxy != nil) else { return }
         if swapsItemForAirPlayEdge() { return }
-        EngineLog.emit("[AirPlay] external playback \(wantAirPlay ? "active (wireless) -> LAN reload" : "ended -> loopback reload")"
+        EngineLog.emitLazy("[AirPlay] external playback \(wantAirPlay ? "active (wireless) -> LAN reload" : "ended -> loopback reload")"
                        + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its #316 subtitle origin)" : ""),
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
@@ -9652,7 +9652,7 @@ public final class AetherEngine: ObservableObject {
             hostRequested: nativeSubtitleRenderingRequested,
             impliedByEngine: nativeRenderingImpliedByAirPlay) {
         case true?:
-            EngineLog.emit("[AirPlay] AE#955 wireless receiver is the display and the host has not asked for "
+            EngineLog.emitLazy("[AirPlay] AE#955 wireless receiver is the display and the host has not asked for "
                            + "the native rendition; requesting it on the host's behalf", category: .engine)
             setNativeSubtitleRendering(true)
             nativeRenderingImpliedByAirPlay = true
@@ -9663,7 +9663,7 @@ public final class AetherEngine: ObservableObject {
                 nativeRenderingImpliedByAirPlay = false
                 return
             }
-            EngineLog.emit("[AirPlay] AE#955 receiver let go; withdrawing the native rendition the engine "
+            EngineLog.emitLazy("[AirPlay] AE#955 receiver let go; withdrawing the native rendition the engine "
                            + "requested", category: .engine)
             setNativeSubtitleRendering(false)
         case nil:
@@ -9715,7 +9715,7 @@ public final class AetherEngine: ObservableObject {
         // AE#1217: the edge often lands right after a suspension that took the listener. A swap onto a
         // dead port fails with -1004; the reload below builds a new server instead.
         guard session.ensureServerListening() else {
-            EngineLog.emit("[AirPlay] the session's server lost its port; reloading instead of an item swap",
+            EngineLog.emitLazy("[AirPlay] the session's server lost its port; reloading instead of an item swap",
                            category: .engine)
             return false
         }
@@ -9749,7 +9749,7 @@ public final class AetherEngine: ObservableObject {
                 : airPlayActive
                     ? "only the address changes on the way to a receiver, AE#1150"
                     : "back to the item this device played before the receiver, AE#1213"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AirPlay] external playback \(airPlayActive ? "active (wireless)" : "ended") -> item swap to "
             + "\(served.url.absoluteString) "
             + (position.map { "at \(String(format: "%.2f", $0))s" } ?? "at the player's live join point")
@@ -9785,7 +9785,7 @@ public final class AetherEngine: ObservableObject {
     func reconcileExternalPlaybackAfterReload() {
         guard externalPlaybackEdgeHeld else { return }
         guard playbackBackend != .none else {
-            EngineLog.emit("[AirPlay] the reload has no backend (superseded or failed); keeping the held "
+            EngineLog.emitLazy("[AirPlay] the reload has no backend (superseded or failed); keeping the held "
                            + "edge for the next session to settle "
                            + "(route=\(wirelessAirPlayRouteSettled))", category: .engine)
             return
@@ -9794,7 +9794,7 @@ public final class AetherEngine: ObservableObject {
         let route = wirelessAirPlayRouteSettled
         let active = Self.externalPlaybackCanCarryThePicture(backend: playbackBackend)
             && (isExternalPlaybackActiveNow || route)
-        EngineLog.emit("[AirPlay] reconciling the held edge after the reload: active=\(active) "
+        EngineLog.emitLazy("[AirPlay] reconciling the held edge after the reload: active=\(active) "
                        + "(player=\(isExternalPlaybackActiveNow) "
                        + "route=\(route))", category: .engine)
         handleExternalPlaybackChange(active: active)
@@ -9815,7 +9815,7 @@ public final class AetherEngine: ObservableObject {
         guard !enteredAsRebuild, externalPlaybackEdgeHeld else { return }
         externalPlaybackEdgeHeld = false
         let route = wirelessAirPlayRouteSettled
-        EngineLog.emit("[AirPlay] a new load settles the held edge: "
+        EngineLog.emitLazy("[AirPlay] a new load settles the held edge: "
                        + "route=\(route), airPlayActive \(airPlayActive) -> \(route)", category: .engine)
         guard route != airPlayActive else { return }
         airPlayActive = route
@@ -9864,7 +9864,7 @@ public final class AetherEngine: ObservableObject {
         // receiver: serve the loopback, as for any session without AirPlay. On macOS also a host built anew,
         // whose player no picker has routed.
         guard wirelessAirPlayRouteHolds else {
-            EngineLog.emit("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
+            EngineLog.emitLazy("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
             airPlayActive = false
             applyAirPlayImpliedNativeRendering(wirelessActive: false)
             return (url, session.servingMasterPlaylist)
@@ -9879,11 +9879,11 @@ public final class AetherEngine: ObservableObject {
             receiverAcceptedHDRMaster: receiverUID.map { airPlayReceiversAcceptingHDRMaster.contains($0) } ?? false)
         let carriesRenditions = AirPlayPlaylistDecision.carriesSubtitleRenditions(playlist)
         guard let lanURL = airPlayPlaybackURL(base: url, playlist: playlist) else {
-            EngineLog.emit("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)
+            EngineLog.emitLazy("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)
             return (url, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
-        EngineLog.emit("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
+        EngineLog.emitLazy("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
                        + "sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) "
                        + "background=\(isBackgrounded) "
                        + "subtitle renditions \(carriesRenditions ? "carried" : "dropped"))", category: .engine)
@@ -10224,7 +10224,7 @@ public final class AetherEngine: ObservableObject {
         let cap = maxSupportedRate
         let clamped = min(rate, cap)
         if clamped != rate {
-            EngineLog.emit("[AetherEngine] setRate(\(rate)) clamped to \(clamped) (max supported on this path)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] setRate(\(rate)) clamped to \(clamped) (max supported on this path)", category: .engine)
         }
         // Zero is a pause, not a speed: it must not become what a later resume comes back at (#436).
         if clamped != 0 { desiredRate = clamped }
@@ -10245,7 +10245,7 @@ public final class AetherEngine: ObservableObject {
         if clamped != 0, Self.interruptionHoldsTransport(
             interrupted: audioInterruptionActive, rendererPath: softwareHost != nil || audioHost != nil
         ) {
-            EngineLog.emit("[AetherEngine] setRate(\(clamped)) held: an audio interruption is active; the speed applies when playback resumes", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] setRate(\(clamped)) held: an audio interruption is active; the speed applies when playback resumes", category: .engine)
             activeTransportHost?.setResumeRate(clamped)
             return
         }
@@ -10282,7 +10282,7 @@ public final class AetherEngine: ObservableObject {
     /// (see `liveReopenURL`).
     public func selectAudioTrack(index: Int) {
         if videoRoute == .remoteBypass {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectAudioTrack(\(index)) ignored: AVPlayer owns the audio selection on "
                 + "the remote-HLS bypass; audioTracks is informational there",
                 category: .engine
@@ -10295,7 +10295,7 @@ public final class AetherEngine: ObservableObject {
         // Forward-only custom sources (incl. live HLS-ingest) can't rewind; rebuilding would re-consume a
         // drained FIFO and stall silently. Logged so a picker that does nothing is explainable.
         if !switchesInPlace, isCustomSource && !customSourceIsSeekable {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectAudioTrack(\(index)) ignored: forward-only custom "
                 + "source cannot rebuild its pipeline (live ingest / demuxed-audio "
                 + "sessions switch tracks only via a fresh load)",
@@ -10304,7 +10304,7 @@ public final class AetherEngine: ObservableObject {
             return
         }
         if Self.audioSwitchNeedsFreshLoad(isLive: isLive, sequentialOrigin: loadedOptions.sequentialOrigin) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectAudioTrack(\(index)) ignored: a sequential origin can only "
                 + "reopen at byte 0; load the source again at the position with audioSourceStreamIndex",
                 category: .engine
@@ -10313,7 +10313,7 @@ public final class AetherEngine: ObservableObject {
         }
         guard let url = loadedURL else { return }
         guard audioTracks.contains(where: { $0.id == index }) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectAudioTrack: index=\(index) not in audioTracks (\(audioTracks.map { $0.id })), ignored",
                 category: .engine
             )
@@ -10321,7 +10321,7 @@ public final class AetherEngine: ObservableObject {
         }
         if activeAudioTrackIndex == index && audioSelectionTask == nil { return }
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] selectAudioTrack: scheduling switch to stream \(index)",
             category: .engine
         )
@@ -10360,7 +10360,7 @@ public final class AetherEngine: ObservableObject {
                     case .superseded:
                         return
                     case .unavailable(let reason):
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] AE#1100 selectAudioTrack(\(selected)): no in-place switch (\(reason)); "
                             + "rebuilding the session instead",
                             category: .engine)
@@ -10386,7 +10386,7 @@ public final class AetherEngine: ObservableObject {
     /// `id` is a `TitleInfo.id` from `discTitles`. (#67)
     public func selectTitle(id: Int) {
         if isCustomSource && !customSourceIsSeekable {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectTitle(\(id)) ignored: forward-only custom source cannot rebuild its pipeline",
                 category: .engine
             )
@@ -10394,7 +10394,7 @@ public final class AetherEngine: ObservableObject {
         }
         guard let url = loadedURL else { return }
         guard discTitles.contains(where: { $0.id == id }) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectTitle: id=\(id) not in discTitles (\(discTitles.map { $0.id })), ignored",
                 category: .engine
             )
@@ -10404,7 +10404,7 @@ public final class AetherEngine: ObservableObject {
         titleSelectionToken &+= 1
         if activeDiscTitleID == id { return }
 
-        EngineLog.emit("[AetherEngine] selectTitle: scheduling switch to title \(id)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] selectTitle: scheduling switch to title \(id)", category: .engine)
         let token = titleSelectionToken
         let gen = loadGeneration
         // Stream indices are per title, so an initial subtitle track id named for the old title could
@@ -10421,11 +10421,11 @@ public final class AetherEngine: ObservableObject {
             // Audit LIF-208: the first pick to run used to move the generation with its own teardown,
             // and every later one was dropped as superseded. The newest pick is the one the viewer wants.
             guard self.titleSelectionToken == token else {
-                EngineLog.emit("[AetherEngine] selectTitle(\(id)) replaced by a newer pick; dropped", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] selectTitle(\(id)) replaced by a newer pick; dropped", category: .engine)
                 return
             }
             if case .error = self.state { return }
-            EngineLog.emit("[AetherEngine] selectTitle: switching to title \(id)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] selectTitle: switching to title \(id)", category: .engine)
             if custom {
                 // Custom readers (e.g. SMB ISO) have no URL to reopen; rebuild on the retained reader with the
                 // title override, restarting at the new title's head.
@@ -10440,7 +10440,7 @@ public final class AetherEngine: ObservableObject {
                 // Liveness guard: a stop()/load() enqueued between selectTitle and this body would otherwise be
                 // resurrected by the load() below (selectAudioTrack gets this for free via reloadWithAudioOverride).
                 guard self.loadGeneration == gen else {
-                    EngineLog.emit("[AetherEngine] selectTitle reload superseded before start; ignored", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] selectTitle reload superseded before start; ignored", category: .engine)
                     return
                 }
                 // URL/local disc: a full reload re-probes the new title and republishes audio/subtitle/title/
@@ -10451,7 +10451,7 @@ public final class AetherEngine: ObservableObject {
                 } catch is CancellationError {
                     // Superseded by a newer load/stop; it owns engine state.
                 } catch {
-                    EngineLog.emit("[AetherEngine] selectTitle reload failed: \(error)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] selectTitle reload failed: \(error)", category: .engine)
                 }
             }
         }
@@ -10467,7 +10467,7 @@ public final class AetherEngine: ObservableObject {
     /// returns at once; a pick made while a `load` runs is decided once that load has returned.
     public func selectTitle(playlist: String) {
         if isCustomSource && !customSourceIsSeekable {
-            EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) ignored: forward-only custom source "
+            EngineLog.emitLazy("[AetherEngine] selectTitle(playlist: \(playlist)) ignored: forward-only custom source "
                            + "cannot rebuild its pipeline", category: .engine)
             return
         }
@@ -10481,14 +10481,14 @@ public final class AetherEngine: ObservableObject {
             // The title list is empty while a load runs, so the name is looked up once it has returned.
             await self.awaitLoadInFlightSettled(pick: "selectTitle(playlist: \(playlist))")
             guard self.titleSelectionToken == token else {
-                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) replaced by a newer pick; dropped",
+                EngineLog.emitLazy("[AetherEngine] selectTitle(playlist: \(playlist)) replaced by a newer pick; dropped",
                                category: .engine)
                 return
             }
             if case .error = self.state { return }
             // A stop() or another load() since the pick: the session it named is gone.
             guard self.loadGeneration == gen else {
-                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) superseded before start; ignored",
+                EngineLog.emitLazy("[AetherEngine] selectTitle(playlist: \(playlist)) superseded before start; ignored",
                                category: .engine)
                 return
             }
@@ -10506,14 +10506,14 @@ public final class AetherEngine: ObservableObject {
         guard let url = loadedURL,
               let folder = customReader as? DiscDirectoryReader, folder.preferredPlaylist != nil,
               let listed = DiscPlaylistName.listed(playlist, in: folder) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectTitle(playlist: \(playlist)) ignored: not a title of this disc "
                 + "(\(discTitles.compactMap(\.playlist)))",
                 category: .engine
             )
             return
         }
-        EngineLog.emit("[AetherEngine] selectTitle: switching the folder to playlist \(listed)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] selectTitle: switching the folder to playlist \(listed)", category: .engine)
         loadedOptions.initialSubtitleTrackID = nil
         // The reload and every side reader after it open `customReader`, so the folder moves before the
         // reload starts. The one title it lists is id 0 again, like the outgoing one, so the reload is told
@@ -10567,7 +10567,7 @@ public final class AetherEngine: ObservableObject {
     /// No-op when `id` is unknown. (#67)
     public func selectChapter(id: Int) {
         guard let chapter = discChapters.first(where: { $0.id == id }) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectChapter: id=\(id) not in discChapters (\(discChapters.map { $0.id })), ignored",
                 category: .engine
             )
@@ -10583,7 +10583,7 @@ public final class AetherEngine: ObservableObject {
             sourceStartSeconds: sourceStartSeconds, playlistShiftSeconds: playlistShiftSeconds,
             softwareClockZero: softwareClockSessionZero)
         let base = target - chapter.startSeconds
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] selectChapter: seeking to chapter \(id) @ title-relative "
             + "\(String(format: "%.2f", chapter.startSeconds))s -> seek target \(String(format: "%.2f", target))s "
             + "(base \(String(format: "%.2f", base))s, backend \(playbackBackend))",
@@ -10644,7 +10644,7 @@ public final class AetherEngine: ObservableObject {
         }
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AVAudioSession deactivated on final teardown in \(elapsedMs())ms "
                 + "(release passthrough render ring)",
                 category: .engine)
@@ -10657,12 +10657,12 @@ public final class AetherEngine: ObservableObject {
             // useless: a retry landing after a subsequent load() would deactivate the NEW session.
             let nsError = error as NSError
             if nsError.code == AVAudioSession.ErrorCode.isBusy.rawValue {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] AVAudioSession deactivated on final teardown in \(elapsedMs())ms "
                     + "(session released; I/O was still running)",
                     category: .engine)
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] AVAudioSession deactivate on teardown failed after \(elapsedMs())ms: "
                     + "\(error) (passthrough ring may keep looping)",
                     category: .engine)
@@ -10689,7 +10689,7 @@ public final class AetherEngine: ObservableObject {
             guard let self else { return }
             guard !Task.isCancelled, await self.loadGeneration == generation else { return }
             guard await Self.releaseStillWanted(coordinatorIsEmpty: SharedOutputCoordinator.shared.isEmpty) else {
-                EngineLog.emit("[SharedOutput] release dropped: another engine joined before it ran", category: .engine)
+                EngineLog.emitLazy("[SharedOutput] release dropped: another engine joined before it ran", category: .engine)
                 return
             }
             AetherEngine.deactivateSharedAudioSession()
@@ -10799,7 +10799,7 @@ public final class AetherEngine: ObservableObject {
         // too. The host sees its stream finish and has to re-install; without this the device log
         // shows a tap that was installed once and then simply stopped delivering.
         if audioTapController != nil {
-            EngineLog.emit("[AetherEngine] audio tap torn down with the session "
+            EngineLog.emitLazy("[AetherEngine] audio tap torn down with the session "
                 + "(a reload finishes the stream; re-install to follow the new one)",
                 category: .engine)
         }
@@ -10946,9 +10946,9 @@ public final class AetherEngine: ObservableObject {
             let outcome = coordinator.leave(ObjectIdentifier(self), releasesSession: deactivatesAudioSessionOnStop)
             switch outcome {
             case .othersRemain(let count):
-                EngineLog.emit("[SharedOutput] \(label) left, \(count) still active, session kept", category: .engine)
+                EngineLog.emitLazy("[SharedOutput] \(label) left, \(count) still active, session kept", category: .engine)
             case .lastOut(let release):
-                EngineLog.emit("[SharedOutput] \(label) left last, release=\(release)", category: .engine)
+                EngineLog.emitLazy("[SharedOutput] \(label) left last, release=\(release)", category: .engine)
             case .notMember:
                 break
             }

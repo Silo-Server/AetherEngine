@@ -80,14 +80,14 @@ enum RemoteHLSSubtitleProxy {
                     timelineOrigin: timelineOrigin,
                     startPosition: startPosition, budgetSeconds: budgetSeconds,
                     resumeWarmWaitSeconds: resumeWarmWaitSeconds)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
                     + "rewritten master at \(prepared.masterURL.absoluteString), media "
                     + (needsRelay ? "comes back through the AE#495 relay" : "stays at the origin"),
                     category: .engine)
                 return prepared
             } catch {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), "
                     + "the declared sidecars stay host-overlay only",
                     category: .engine)
@@ -111,7 +111,7 @@ enum RemoteHLSSubtitleProxy {
         do {
             try server.start()
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] remote HLS relay did not start (\(error))", category: .engine)
             relay.stop()
             return nil
@@ -121,7 +121,7 @@ enum RemoteHLSSubtitleProxy {
             relay.stop()
             return nil
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             proxied
                 ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
                     + "the requests carry the host's proxy configurations"
@@ -208,7 +208,7 @@ enum RemoteHLSSubtitleProxy {
                                                  programDuration: duration + (timelineOrigin ?? 0),
                                                  defaultHeaders: httpHeaders, mediaURL: originURL)
         if servedVariant != nil, !rewritten.servesVariant {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so "
                 + "AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
         }

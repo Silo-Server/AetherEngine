@@ -31,7 +31,7 @@ extension AetherEngine {
         } else if let host = audioHost {
             host.normalizationGainDB = next
         }
-        EngineLog.emit("[AetherEngine] Sodalite#242: normalization gain = "
+        EngineLog.emitLazy("[AetherEngine] Sodalite#242: normalization gain = "
                        + (next.map { String(format: "%+.1f dB", $0) } ?? "off"), category: .engine)
     }
 
@@ -53,7 +53,7 @@ extension AetherEngine {
     func captureNormalizationGainReport() {
         guard let report = liveNormalizationGainReport else { return }
         lastNormalizationGainReport = report
-        EngineLog.emit("[AetherEngine] Sodalite#242: normalization " + report.summary, category: .engine)
+        EngineLog.emitLazy("[AetherEngine] Sodalite#242: normalization " + report.summary, category: .engine)
     }
 }
 

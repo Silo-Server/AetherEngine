@@ -33,7 +33,7 @@ enum SubtitleEventEnd {
 
     /// Callers log once per decoder, so a track whose every block lost its duration does not go silent unseen.
     static func logFirstDrop(at seconds: Double, path: String) {
-        EngineLog.emit("[AetherEngine] AE#1254: \(path) ASS event at \(String(format: "%.3f", seconds)) s "
+        EngineLog.emitLazy("[AetherEngine] AE#1254: \(path) ASS event at \(String(format: "%.3f", seconds)) s "
                        + "has no duration, dropped as zero-length (logged once per decoder)",
                        category: .engine)
     }

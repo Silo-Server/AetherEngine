@@ -30,20 +30,20 @@ extension HLSVideoEngine {
         guard par.codec_id == AV_CODEC_ID_EAC3 else { return nil }
         guard let layout = Self.jocBedLayout(shaping: audioShaping, rendering: objectAudioRendering(for: par.codec_id),
                                              isLive: isLiveSession, routeFormat: SpatialBedFormat.forCurrentRoute()) else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): "
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): "
                            + "object rendering off, a live session, or an APAC route", category: .session)
             return nil
         }
         // tvOS opens `ec+3` without registering the Atmos decoder first (measured). iOS and macOS open it only
         // once it is registered, which `loadNative` waits for; a session built without that keeps the bridge.
         if !SoftwareAtmosRoute.decodesJOCOnThisPlatform, !AtmosDecoderPrimer.isRegistered {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered "
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered "
                            + "in this process yet, so the channel bridge plays the 5.1 core", category: .session)
             return nil
         }
         let probe = SoftwarePlaybackHost.firstEAC3Entry(demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)
         guard let entry = probe.entry, entry.carriesJOC else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge "
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge "
                            + "(\(probe.pcmReason(channels: par.ch_layout.nb_channels)))", category: .session)
             return nil
         }
@@ -51,7 +51,7 @@ extension HLSVideoEngine {
         do {
             bridge = try EAC3JOCBedBridge(stream: audioStream, entry: entry, layout: layout, shaping: audioShaping)
         } catch {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC system decode unavailable (\(error)); "
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC system decode unavailable (\(error)); "
                            + "the channel bridge plays the 5.1 core", category: .session)
             return nil
         }
@@ -82,14 +82,14 @@ extension HLSVideoEngine {
             audioDelivery = .bridged
             audioIsRenderedBed = true
             audioShapingApplied = bridge.shapesBed
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#923 E-AC-3 JOC decoded by the system into \(layout.rawValue), delivered as "
                 + "\(bridge.hlsCodecs) (lossless 24-bit PCM)"
                 + ", shaped on the bed (\(audioShaping.summary))",
                 category: .session)
             return producer
         } catch {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC PCM producer header write failed (\(error)); "
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC PCM producer header write failed (\(error)); "
                            + "keeping the channel bridge", category: .session)
             savedAudioConfig = nil
             audioBridge = nil

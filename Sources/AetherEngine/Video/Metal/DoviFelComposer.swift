@@ -112,7 +112,7 @@ final class DoviFelComposer: @unchecked Sendable {
         onceLock.lock()
         let fresh = onceLines.count < maxOnceLines && onceLines.insert(line).inserted
         onceLock.unlock()
-        if fresh { EngineLog.emit(line, category: category) }
+        if fresh { EngineLog.emitLazy(line, category: category) }
     }
 
     /// Test seam: counts how many times `parseRpuParameters` has been called
@@ -190,7 +190,7 @@ final class DoviFelComposer: @unchecked Sendable {
                     return try compile(device: device, source: DoviShaderSource.source(includingInPlace: inPlace),
                                        inPlace: inPlace)
                 } catch {
-                    EngineLog.emit("[DoviFelComposer] Metal shader compilation error: \(error)", category: .swPlayback)
+                    EngineLog.emitLazy("[DoviFelComposer] Metal shader compilation error: \(error)", category: .swPlayback)
                     throw error
                 }
             }
@@ -290,7 +290,7 @@ final class DoviFelComposer: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice() else { return false }
         let start = CFAbsoluteTimeGetCurrent()
         guard (try? SharedPipelines.getOrCreate(device: device)) != nil else { return false }
-        EngineLog.emit(String(format: "[DoviFelComposer] pipelines ready after %.1f ms (prewarm)",
+        EngineLog.emitLazy(String(format: "[DoviFelComposer] pipelines ready after %.1f ms (prewarm)",
                               (CFAbsoluteTimeGetCurrent() - start) * 1000), category: .swPlayback, level: .verbose)
         return true
     }
@@ -1066,7 +1066,7 @@ final class DoviFelComposer: @unchecked Sendable {
             if attempt < Self.outputPoolAttempts - 1 { Thread.sleep(forTimeInterval: Self.outputPoolRetryInterval) }
         }
         guard poolStatus == kCVReturnSuccess, let dst = outBuffer else {
-            EngineLog.emit("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer", category: .swPlayback, level: .verbose)
             return nil
         }
         recordPoolBuffer(dst, pool: pool)
@@ -1200,7 +1200,7 @@ final class DoviFelComposer: @unchecked Sendable {
         completion: @escaping @Sendable (InPlaceResult) -> Void
     ) {
         guard beginInPlace(baseBuffer) else {
-            EngineLog.emit("[DoviFelComposer] in-place compose refused: the buffer is already being composed; frame dropped", category: .swPlayback)
+            EngineLog.emitLazy("[DoviFelComposer] in-place compose refused: the buffer is already being composed; frame dropped", category: .swPlayback)
             releaseInFlightSlot()
             completion(.baseCorrupted)
             return
@@ -1455,7 +1455,7 @@ final class DoviFelComposer: @unchecked Sendable {
         }
         gpuTimeLock.unlock()
         if let closed {
-            EngineLog.emit(Self.gpuTimeLine(mean: closed, frames: Self.gpuTimeWindow,
+            EngineLog.emitLazy(Self.gpuTimeLine(mean: closed, frames: Self.gpuTimeWindow,
                                             chroma444ThreadLimit: chroma444ThreadLimitForLog.withLock { $0 }),
                            category: .swPlayback, level: .verbose)
         }
@@ -1928,7 +1928,7 @@ final class DoviFelComposer: @unchecked Sendable {
             loggedNonZeroDeadzone = true
             deadzoneLogLock.unlock()
             if first {
-                EngineLog.emit("[DoviFelComposer] \(label) linear_deadzone_threshold = \(threshold) (non-zero); "
+                EngineLog.emitLazy("[DoviFelComposer] \(label) linear_deadzone_threshold = \(threshold) (non-zero); "
                     + "the inverse NLQ adds it to the scaled magnitude, as the spec's pseudo-code "
                     + "does, but no surveyed stream carries a non-zero threshold. If highlights look "
                     + "crushed or lifted, this is the first thing to question.", category: .swPlayback)

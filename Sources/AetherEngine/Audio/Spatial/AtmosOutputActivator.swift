@@ -172,7 +172,7 @@ final class AtmosOutputActivator {
         let routeTakesIt = Self.routeTakesActivator(outputPortTypes: ports)
         if loggedRouteVerdict != routeTakesIt {
             loggedRouteVerdict = routeTakesIt
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AtmosOutputActivator] \(routeTakesIt ? "active" : "off") on route ports=[\(ports.joined(separator: ", "))]",
                 category: .session
             )

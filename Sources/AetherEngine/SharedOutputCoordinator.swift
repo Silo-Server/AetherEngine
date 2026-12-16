@@ -65,7 +65,7 @@ final class SharedOutputCoordinator {
             if channelPreferenceHolders.remove(id) != nil, channelPreferenceHolders.isEmpty {
                 channelPreferenceHandBackOwed = true
             }
-            EngineLog.emit("[SharedOutput] \(member.tag ?? "engine-\(UInt(bitPattern: id.hashValue) % 10_000)") was released without stop(), dropped", category: .engine)
+            EngineLog.emitLazy("[SharedOutput] \(member.tag ?? "engine-\(UInt(bitPattern: id.hashValue) % 10_000)") was released without stop(), dropped", category: .engine)
         }
     }
 

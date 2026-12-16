@@ -183,7 +183,7 @@ final class DoviDmPassthroughProbe: @unchecked Sendable {
         lock.unlock()
 
         if mode != .off {
-            EngineLog.emit(line, category: .swPlayback)
+            EngineLog.emitLazy(line, category: .swPlayback)
             if due { emitSummary() }
         }
         if filePath != nil { appendToFile(json) }
@@ -200,7 +200,7 @@ final class DoviDmPassthroughProbe: @unchecked Sendable {
         let un = s.unexpectedFields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         let nf = s.normalisedFields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         let cm = s.cmVersions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
-        EngineLog.emit("[dm-digest] summary frames=\(s.frames) attached=\(s.withAttachment) source=\(s.withSource) pass=\(s.passing) normalised=\(s.normalisedFrames) unreadable=\(s.unreadable) levels{\(lv)} cm{\(cm)} unexpected{\(un.isEmpty ? "none" : un)} normalised{\(nf.isEmpty ? "none" : nf)} changed{\(ch.isEmpty ? "none" : ch)}", category: .swPlayback)
+        EngineLog.emitLazy("[dm-digest] summary frames=\(s.frames) attached=\(s.withAttachment) source=\(s.withSource) pass=\(s.passing) normalised=\(s.normalisedFrames) unreadable=\(s.unreadable) levels{\(lv)} cm{\(cm)} unexpected{\(un.isEmpty ? "none" : un)} normalised{\(nf.isEmpty ? "none" : nf)} changed{\(ch.isEmpty ? "none" : ch)}", category: .swPlayback)
     }
 
     /// Emits the closing summary, closes the file and starts over: the summary, the frame counter and the source

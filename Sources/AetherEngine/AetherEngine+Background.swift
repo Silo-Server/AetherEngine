@@ -148,7 +148,7 @@ extension AetherEngine {
                     // An idle or failed session has no playback to protect, and a stale BEGAN must not
                     // leave a later session unplayable.
                     if stateEligible { self.noteAudioInterruptionBegan() }
-                    EngineLog.emit("[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(self.resumeAfterInterruption) otherAudio=\(session.isOtherAudioPlaying) silenceHint=\(session.secondaryAudioShouldBeSilencedHint)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(self.resumeAfterInterruption) otherAudio=\(session.isOtherAudioPlaying) silenceHint=\(session.secondaryAudioShouldBeSilencedHint)", category: .engine)
                 } else {
                     let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
                     #if os(iOS)
@@ -167,7 +167,7 @@ extension AetherEngine {
                         deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)
                     let pausesBefore = self.userPauseCount
                     let loadBefore = self.loadGeneration
-                    EngineLog.emit("[AetherEngine] AVAudioSession interruption ENDED shouldResume=\(shouldResume) otherAudio=\(session.isOtherAudioPlaying) resumeArmed=\(self.resumeAfterInterruption) autoResume=\(firing) deferredPlay=\(deferredPlay)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] AVAudioSession interruption ENDED shouldResume=\(shouldResume) otherAudio=\(session.isOtherAudioPlaying) resumeArmed=\(self.resumeAfterInterruption) autoResume=\(firing) deferredPlay=\(deferredPlay)", category: .engine)
                     if firing {
                         self.resumeAfterInterruption = false
                         // AE#549: the native path gets its session back from AVFoundation, the renderer
@@ -177,7 +177,7 @@ extension AetherEngine {
                         // master clock: the field log resumed on paper (`autoResume=true`) and stood
                         // still for two minutes. Awaited, so the session is active before play() runs.
                         if self.softwareHost != nil || self.audioHost != nil {
-                            EngineLog.emit("[AetherEngine] AE#549: reactivating the renderer audio session before the resume",
+                            EngineLog.emitLazy("[AetherEngine] AE#549: reactivating the renderer audio session before the resume",
                                            category: .engine)
                             await self.activateRendererAudioSession()
                         } else if self.nativeHost != nil {
@@ -226,7 +226,7 @@ extension AetherEngine {
     func awaitLoadInFlightSettled(pick: String) async {
         guard loadInFlight else { return }
         let generation = loadGeneration
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] \(pick) waits for the load in flight to settle its route before it rebuilds (#1061)",
             category: .engine)
         while loadInFlightGeneration == generation, loadGeneration == generation, !Task.isCancelled {
@@ -264,7 +264,7 @@ extension AetherEngine {
         playRequestedDuringLoad = false
         guard Self.heldPlayIsOwedAtLoadExit(autostarted: Self.loadPerformsAutostart(loadedOptions),
                                             state: state) else { return }
-        EngineLog.emit("[AetherEngine] play() held during the load is given at its exit (AE#1117)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] play() held during the load is given at its exit (AE#1117)", category: .engine)
         play()
     }
 
@@ -298,7 +298,7 @@ extension AetherEngine {
         guard backgroundActionOwed, !backgroundDecisionMustWait else { return }
         backgroundActionOwed = false
         guard isBackgrounded, state == .playing || state == .paused else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] background: an owed decision settled (a load or seek in flight, or a "
             + "retained paused session resuming, AE#870; state=\(state)); applying the background "
             + "policy now (audit CORE-2)",
@@ -479,7 +479,7 @@ extension AetherEngine {
         // AE#597: this path emitted nothing at all, so a field log could not say whether the
         // session was released before a suspension or carried through it whole. Which of the two
         // happened is the first question every wake-from-sleep report asks.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #597 background teardown: releasing the video pipeline "
             + "(backend=\(playbackBackend), state=\(state))",
             category: .engine)
@@ -491,7 +491,7 @@ extension AetherEngine {
         state = .paused
         let teardownMs = Double(
             DispatchTime.now().uptimeNanoseconds - teardownStart.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #597 background teardown done in "
             + "\(String(format: "%.0f", teardownMs))ms; the audio session and the native host "
             + "shell stay",
@@ -516,7 +516,7 @@ extension AetherEngine {
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
         detachTimelineGapObserver()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #597 background teardown: remote-HLS subtitle proxy released",
             category: .engine)
     }
@@ -528,15 +528,15 @@ extension AetherEngine {
         switch step {
         case .perform(.doNothing):
             if trigger == .graceWindowExpired {
-                EngineLog.emit("[AetherEngine] background grace window expired, session now kept alive (#127)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] background grace window expired, session now kept alive (#127)", category: .engine)
             }
         case .perform(.enterSoftwareAudioOnly):
             softwareHost?.enterBackgroundAudioOnly()
         case .perform(.teardownVideo):
             if trigger == .graceWindowExpired {
-                EngineLog.emit("[AetherEngine] background grace window expired, tearing down paused pipeline (#127)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] background grace window expired, tearing down paused pipeline (#127)", category: .engine)
             } else if inputs.hasSoftwareHost && Self.backgroundKeepsVideoAlive(inputs) {
-                EngineLog.emit("[AetherEngine] AE#739 the software host renders no audio, releasing it "
+                EngineLog.emitLazy("[AetherEngine] AE#739 the software host renders no audio, releasing it "
                                + "instead of entering background audio-only", category: .engine)
             }
             await teardownVideoForBackground()
@@ -587,7 +587,7 @@ extension AetherEngine {
         // Clamp: the system allowance is ~30 s; longer values would just move the work into the
         // expiration backstop (and an unbounded host value must not overflow the ns conversion).
         let window = min(max(0, seconds), 60)
-        EngineLog.emit("[AetherEngine] background grace window armed (\(String(format: "%.0f", window))s) before paused teardown (#127)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] background grace window armed (\(String(format: "%.0f", window))s) before paused teardown (#127)", category: .engine)
         backgroundGraceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
@@ -620,7 +620,7 @@ extension AetherEngine {
         backgroundGraceTask = nil
         if Self.backgroundDecision(backgroundDecisionInputs, trigger: .graceAssertionReclaimed)
             == .step(.perform(.teardownVideo)) {
-            EngineLog.emit("[AetherEngine] background grace assertion expired early, synchronous teardown (#127)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] background grace assertion expired early, synchronous teardown (#127)", category: .engine)
             captureBackgroundTeardownSelection()   // #357, as in teardownVideoForBackground
             stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
             closeLiveIngestForBackground()
@@ -635,7 +635,7 @@ extension AetherEngine {
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
         endBackgroundGraceAssertion(backgroundGraceAssertion)
-        EngineLog.emit("[AetherEngine] background grace window cancelled, session survives the app switch (#127)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] background grace window cancelled, session survives the app switch (#127)", category: .engine)
     }
 
     private func endBackgroundGraceAssertion(_ assertion: UIBackgroundTaskIdentifier) {
@@ -652,7 +652,7 @@ extension AetherEngine {
     func restoreServerAfterSuspension() {
         guard playbackBackend == .native, let session = nativeVideoSession, loadedURL != nil else { return }
         guard !session.ensureServerListening() else { return }
-        EngineLog.emit("[AetherEngine] the session's server lost its port in the suspension; reloading",
+        EngineLog.emitLazy("[AetherEngine] the session's server lost its port in the suspension; reloading",
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
     }

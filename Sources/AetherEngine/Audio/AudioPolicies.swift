@@ -111,13 +111,13 @@ enum AudioRouteDescription {
         let session = AVAudioSession.sharedInstance(), nc = NotificationCenter.default
         _ = nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map(String.init) ?? "?"
-            if let route = current() { EngineLog.emit("[AetherEngine] audioRoute changed reason=\(reason) \(route)", category: .engine) }
+            if let route = current() { EngineLog.emitLazy("[AetherEngine] audioRoute changed reason=\(reason) \(route)", category: .engine) }
         }
         for (name, what) in [(AVAudioSession.renderingModeChangeNotification, "rendering mode"),
                              (AVAudioSession.renderingCapabilitiesChangeNotification, "rendering capabilities"),
                              (AVAudioSession.spatialPlaybackCapabilitiesChangedNotification, "spatial playback")] {
             _ = nc.addObserver(forName: name, object: session, queue: nil) { _ in
-                if let route = current() { EngineLog.emit("[AetherEngine] audioRoute \(what) changed \(route)", category: .engine) }
+                if let route = current() { EngineLog.emitLazy("[AetherEngine] audioRoute \(what) changed \(route)", category: .engine) }
             }
         }
     }()
@@ -181,7 +181,7 @@ extension AetherEngine {
 
     func recordConfirmedDTSX(streamIndex: Int32) {
         guard let source = trackLedgerSource, dtsxLedger.insert(streamIndex, source: source, title: ledgerDiscTitleID) else { return }
-        EngineLog.emit("[AetherEngine] #744: stream \(streamIndex) confirmed DTS:X by its first decoded frame", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] #744: stream \(streamIndex) confirmed DTS:X by its first decoded frame", category: .engine)
         applyConfirmedTrackFlags()
     }
 
@@ -334,7 +334,7 @@ extension AetherEngine {
         for (i, rung) in ladder.enumerated() {
             do { try session.setPreferredOutputNumberOfChannels(rung) } catch {
                 let next = i + 1 < ladder.count ? ", trying \(ladder[i + 1])" : ""
-                EngineLog.emit("[AetherEngine] \(reason): channel preference \(rung) refused (\(error))\(next)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] \(reason): channel preference \(rung) refused (\(error))\(next)", category: .engine)
                 continue
             }
             ledger.noteLanded(LandedChannelPreference(wanted: wanted, maxOutput: maxOutput,
@@ -351,10 +351,10 @@ extension AetherEngine {
         guard before != baseline else { return }
         do {
             try session.setPreferredOutputNumberOfChannels(baseline)
-            EngineLog.emit("[AetherEngine] \(reason): channel preference handed back \(before) -> \(baseline) (output=\(session.outputNumberOfChannels))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(reason): channel preference handed back \(before) -> \(baseline) (output=\(session.outputNumberOfChannels))", category: .engine)
         } catch {
             ledger.noteBeforeWrite(preferredNow: baseline)
-            EngineLog.emit("[AetherEngine] \(reason): channel preference hand-back to \(baseline) failed: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(reason): channel preference hand-back to \(baseline) failed: \(error)", category: .engine)
         }
     }
     #endif
@@ -389,7 +389,7 @@ final class RendererTimeline: @unchecked Sendable {
             let computed = RendererTimelinePolicy.origin(firstSourceSeconds: seconds); stored = computed; return (computed, true)
         }
         if latchedNow, origin != 0 {
-            EngineLog.emit("[AudioOutput] AE#395 renderer timeline origin \(String(format: "%.3f", origin))s (first stamp \(String(format: "%.3f", seconds))s)", category: .swPlayback)
+            EngineLog.emitLazy("[AudioOutput] AE#395 renderer timeline origin \(String(format: "%.3f", origin))s (first stamp \(String(format: "%.3f", seconds))s)", category: .swPlayback)
         }
         return origin == 0 ? .zero : Self.cmTime(origin)
     }

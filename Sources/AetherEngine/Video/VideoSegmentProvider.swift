@@ -1017,7 +1017,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         let resolved = liveTargetDurationSeal.resolve(candidate: candidate.value)
         stateLock.unlock()
-        if resolved.didSeal { EngineLog.emit("[HLSVideoEngine] \(candidate.account)", category: .session) }
+        if resolved.didSeal { EngineLog.emitLazy("[HLSVideoEngine] \(candidate.account)", category: .session) }
         return resolved.value
     }
 
@@ -1280,7 +1280,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.lock()
         guard index == segments.count else {
             stateLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] live segment append out of order: got index=\(index), "
                 + "expected \(segments.count); ignoring",
                 category: .session
@@ -1322,7 +1322,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         firstSegmentCondition.unlock()
         applyNativeLiveDVRRetention()
         if renewPlaylist {
-            EngineLog.emit("[HLSVideoEngine] live playlist renewed: generation=\(livePlaylistGeneration) target=\(candidate.value)s segment=\(index) duration=\(durationSeconds)s; retaining source and cache", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live playlist renewed: generation=\(livePlaylistGeneration) target=\(candidate.value)s segment=\(index) duration=\(durationSeconds)s; retaining source and cache", category: .session)
             onLivePlaylistRenewal?()
         }
     }
@@ -1335,7 +1335,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.lock()
         guard index == _seqDurations.count else {
             stateLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] sequential segment append out of order: got index=\(index), "
                 + "expected \(_seqDurations.count); ignoring",
                 category: .session
@@ -1572,7 +1572,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         _liveConsumerOutsideWindowLatched = outside
         stateLock.unlock()
         guard shouldLog else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] live window slid past the consumer: firstVisible=\(cutoff) "
             + "consumerTarget=\(consumerTarget) (producer is running more than one window ahead; "
             + "expect a cache miss or a live-edge jump)",
@@ -1602,7 +1602,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
               + "\(affordable) segments of \((observedSegmentBytes ?? 0) / 1024) KiB"
             : "a live playlist is rebuilt and re-served on every poll, so it is capped at "
               + "\(LiveWindowSizing.maxWindowSegments) entries"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #443 live window served at \(window) segments "
             + "(~\(Int(Double(window) * cadence))s) of the \(asked) asked for "
             + "(~\(Int(Double(asked) * cadence))s): \(bound). The window slides here instead of the "
@@ -1908,7 +1908,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             case .wait:
                 break
             case .fail:
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[VideoSegmentProvider] #358 seg\(index) folded by \(folds) pumps and requested again; "
                     + "no re-anchor can open it, failing the source",
                     category: .session
@@ -1918,7 +1918,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             case .reanchor:
                 if Self.foldReanchorContinuesRun(index: index, previousTarget: previousTarget),
                    let skip = continuousFoldHandler {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter and AVPlayer "
                         + "played on into it; moving playback past the damage instead of rebuilding it",
                         category: .session
@@ -1928,7 +1928,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     return
                 }
                 guard let restart = restartHandler else { break }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter; "
                     + "re-anchoring the producer there so its boundary can open",
                     category: .session
@@ -1950,7 +1950,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 // (no URI, never listed) as a gap and hand the refusal a source failure to publish,
                 // which is what an AirPlay hop back to the loopback item did at 22 s in.
                 if sequentialAppendPlaylist {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] declareTarget backward jump \(previousTarget) -> \(index): "
                         + "resident on a sequential origin, served from the cache",
                         category: .session
@@ -1963,21 +1963,21 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     index: index, residentFrontier: frontier, activeMarchFront: front,
                     prefetchDepth: Self.forwardWaitWindow
                 ) {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] declareTarget backward jump \(previousTarget) -> \(index): "
                         + "resident through seg\(frontier) (march front \(front)), no restart",
                         category: .session
                     )
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] declareTarget backward jump \(previousTarget) -> \(index): resident "
                     + "only through seg\(frontier), which is below the march front \(front), so the band "
                     + "ends in a gap nothing is producing",
                     category: .session
                 )
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] declareTarget backward jump \(previousTarget) → \(index), proactively restarting producer",
                 category: .session
             )
@@ -2088,7 +2088,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // listed) will never be produced again; answering nil at once makes the server 404 it so
         // AVPlayer resyncs, instead of the 30 s cache.fetch park and a retriable 503 (audit HLS-204).
         if liveSegmentIsGone(index) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): gone from the live window, fast 404",
                 category: .session
             )
@@ -2209,7 +2209,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                         producerFinished: producerFinished?() ?? false,
                         lastMissIndex: missIndex, lastMissFront: missFront)
                     if marchProvenDead {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSVideoEngine] seg\(index): #169 forward-wait march dead "
                             + "(front=\(front) "
                             + (producerFinished?() ?? false
@@ -2299,7 +2299,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                         && !firedThisCall && !producerCovers && isLatestTarget
                     if isLatestTarget
                         && ((lastRestartIndex != index && !producerCovers) || orphanBackstop) {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSVideoEngine] seg\(index): out-of-range fetch (cache.range=\(range.map { "\($0.0)..\($0.1)" } ?? "empty") highWater=\(highWater) attempt=\(attempt + 1)/\(Self.repositionMaxWaits)), restarting producer",
                             category: .session
                         )
@@ -2476,7 +2476,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private func settleRestartPastWindow(index: Int, branch: String)
         -> (restart: Bool, served: SegmentSource?, revisit: Bool) {
         guard cache.targetIndex == index, isForwardJump(index) else { return (false, nil, false) }
-        EngineLog.emit("[HLSVideoEngine] seg\(index): march-rate restart (past the window) branch=\(branch)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] seg\(index): march-rate restart (past the window) branch=\(branch)", category: .session)
         return (false, settleRestart(index: index, branch: branch).served, false)
     }
 
@@ -2494,11 +2494,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         if let source = cache.fetchSource(index: index, timeout: settle,
                                           progressive: fetchesProgressively, whileTarget: true) {
-            EngineLog.emit("[HLSVideoEngine] seg\(index): march-rate arrived while settling branch=\(branch)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] seg\(index): march-rate arrived while settling branch=\(branch)", category: .session)
             return (false, source)
         }
         guard cache.targetIndex == index else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): march-rate superseded by seg\(cache.targetIndex) while settling branch=\(branch)",
                 category: .session)
             return (false, nil)
@@ -2527,7 +2527,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // sequential playback (anything past the next one: a remote burst steps 2 to 3 segments at a
         // time, which a wider guard read as playback). Anything else keeps the 7.50.0 wait.
         guard cache.targetIndex == index else {
-            EngineLog.emit("[HLSVideoEngine] seg\(index): march-rate stock reason=not-latest-target branch=\(branch)",
+            EngineLog.emitLazy("[HLSVideoEngine] seg\(index): march-rate stock reason=not-latest-target branch=\(branch)",
                            category: .session)
             return .stock
         }
@@ -2535,7 +2535,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             stateLock.lock()
             let previousTarget = _targetBeforeChange
             stateLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): march-rate stock reason=not-a-jump (prev=\(previousTarget) front=\(front)) "
                 + "branch=\(branch)",
                 category: .session)
@@ -2552,7 +2552,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.unlock()
         guard let estimate else {
             guard logsWait else { return .unmeasured }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): march-rate wait reason=no-measurement (front=\(front)) branch=\(branch)",
                 category: .session)
             return .unmeasured
@@ -2566,7 +2566,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             distance: index - writing, rate: estimate.rate,
             secondsSinceLastStore: sinceStore, budgetSeconds: budget)
         guard decision.restart || logsWait else { return .wait }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] seg\(index): march-rate \(decision.restart ? "restart" : "wait") "
             + "(front=\(front) writing=\(writing) d=\(index - front) "
             + "rate=\(String(format: "%.3f", estimate.rate))/s src=\(estimate.source.rawValue) "
@@ -2581,18 +2581,18 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                            restarted: Bool) -> SegmentSource? {
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - totalStart.uptimeNanoseconds) / 1_000_000
         if case .data(let bytes) = source {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): served \(bytes.count) B (wait=\(String(format: "%.1f", elapsedMs))ms cache=\(cache.count) restarted=\(restarted))",
                 category: .session
             )
         } else if source != nil {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): serving while it is written "
                 + "(wait=\(String(format: "%.1f", elapsedMs))ms cache=\(cache.count) restarted=\(restarted))",
                 category: .session
             )
         } else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] seg\(index): cache miss after \(String(format: "%.0f", elapsedMs))ms (cache=\(cache.count) restarted=\(restarted))",
                 category: .session
             )
@@ -2769,7 +2769,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         _liveDeliveryStalledLatched = true
         stateLock.unlock()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #446 source stopped delivering (no segment finalized for "
             + "\(String(format: "%.1f", since))s, TARGETDURATION \(targetDuration)s); withdrawing "
             + "CAN-BLOCK-RELOAD so a held poll cannot starve a client the cache could still feed",
@@ -2876,7 +2876,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // window never closed, then ran dry and rejoined forward, 4 segments skipped.
         let hasDepth = consumerTarget >= 0 && depth > 0
         if isLive, noteWentLate, let silence, let targetDuration, let ceiling {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VideoSegmentProvider] #446 the source has missed its cadence "
                 + "(quiet \(String(format: "%.2f", silence))s, "
                 + (cadence.map { "it delivers every \(String(format: "%.2f", $0))s" }
@@ -2896,7 +2896,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             )
         }
         if isLive, noteCameBack {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VideoSegmentProvider] #446 the source is cutting again and the window was never "
                 + "closed (it was quiet for \(String(format: "%.2f", episodeMaxSilence))s at the "
                 + "widest, and the consumer never fell below "
@@ -2922,7 +2922,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         _liveOutageEpisodeMaxSilence = 0
         _liveOutageEpisodeMinDepth = .greatestFiniteMagnitude
         stateLock.unlock()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[VideoSegmentProvider] #446 the source stopped delivering with the consumer at "
             + "\(consumerTarget) of \(total) (quiet \(String(format: "%.2f", silence ?? 0))s, "
             + "\(String(format: "%.1f", depth))s of playable depth left, "
@@ -3067,7 +3067,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         _liveOutageEndlistLatched = false
         stateLock.unlock()
         guard wasLatched else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[VideoSegmentProvider] #446 the source is cutting again; the window is live once more "
             + "for the next item",
             category: .session
@@ -3306,7 +3306,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let resolved = liveTargetDurationSeal.resolve(candidate: derivation.value)
         stateLock.unlock()
         if resolved.didSeal {
-            EngineLog.emit("[HLSVideoEngine] \(derivation.account)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] \(derivation.account)", category: .session)
         }
         return resolved.value
     }
@@ -3317,11 +3317,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let resolved = liveTargetDurationSeal.resolve(candidate: candidate.value)
         stateLock.unlock()
         if resolved.didSeal {
-            EngineLog.emit("[HLSVideoEngine] \(candidate.account)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] \(candidate.account)", category: .session)
         }
 
         if resolved.shouldLogDrift {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] live TARGETDURATION remains sealed at "
                 + "\(resolved.value)s, later candidate \(candidate.value)s "
                 + "(max segment \(String(format: "%.3f", maxSegmentDuration))s, "
@@ -3403,7 +3403,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 let grace = LiveEdgePolicy.seconds(startupGraceSeconds)
                 let single = singleSegmentStartupMinimumSeconds.map(LiveEdgePolicy.seconds) ?? "off"
                 let cushion = liveEdgeCushionSeconds.map(LiveEdgePolicy.seconds) ?? "off"
-                EngineLog.emit("[HLSVideoEngine] live startup policy: bounded=\(allowsBoundedDegradedStart) grace=\(grace) singleSegmentMinimum=\(single) holdbackFloor=\(boundedStartFloorsAtHoldback) edgeCushion=\(cushion)", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] live startup policy: bounded=\(allowsBoundedDegradedStart) grace=\(grace) singleSegmentMinimum=\(single) holdbackFloor=\(boundedStartFloorsAtHoldback) edgeCushion=\(cushion)", category: .session)
             }
             // AE#684 latched ingest sessions; AE#686 extends it to a source the engine cuts itself,
             // where the second grace bought nothing on device but a session 1 s further from the edge.
@@ -3564,7 +3564,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             targetDuration: targetDuration,
             edgeCushionSeconds: liveEdgeCushionSeconds
         )
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] \(warning ? "WARNING: " : "")\(account)"
             + (note.map { ", \($0)" } ?? ""),
             category: .session
@@ -3576,7 +3576,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private func accountForRepeatServe(since entered: DispatchTime, note: String?) {
         guard !didAccountForRepeatServe else { return }
         didAccountForRepeatServe = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] repeat live manifest request held "
             + "\(LiveEdgePolicy.seconds(Self.secondsSince(entered)))s"
             + (note.map { ", \($0)" } ?? ""),
@@ -3589,7 +3589,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private func accountForUnservedFirstManifest(since entered: DispatchTime) {
         guard !didAccountForFirstServe else { return }
         didAccountForFirstServe = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] WARNING: first live manifest not served after "
             + "\(LiveEdgePolicy.seconds(Self.secondsSince(entered)))s: no segment was cut",
             category: .session
@@ -3838,7 +3838,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             switch serve {
             case .retryLater:
                 store.noteRefusedWhilePending()
-                EngineLog.emit("[HLSVideoEngine] AE#984: whole-program subtitle .vtt ord=\(ordinal) requested before "
+                EngineLog.emitLazy("[HLSVideoEngine] AE#984: whole-program subtitle .vtt ord=\(ordinal) requested before "
                                + "its sidecar is decoded; answering 404 so AVPlayer asks again", category: .hlsServer)
                 return .missing
             case .waitForReader where !store.waitsForFill:
@@ -3857,7 +3857,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             let shift = currentShiftSeconds()
             store.setShiftSeconds(shift)
             let cues = stripMarkupIfNeeded(store.allCues())
-            EngineLog.emit("[HLSVideoEngine] whole-program subtitle .vtt ord=\(ordinal) cues=\(cues.count) finished=\(store.isFinished) shift=\(String(format: "%.2f", shift)) first=\(cues.first.map { String(format: "%.1f", $0.start) } ?? "-") last=\(cues.last.map { String(format: "%.1f", $0.end) } ?? "-")", category: .hlsServer)
+            EngineLog.emitLazy("[HLSVideoEngine] whole-program subtitle .vtt ord=\(ordinal) cues=\(cues.count) finished=\(store.isFinished) shift=\(String(format: "%.2f", shift)) first=\(cues.first.map { String(format: "%.1f", $0.start) } ?? "-") last=\(cues.last.map { String(format: "%.1f", $0.end) } ?? "-")", category: .hlsServer)
             // PLAIN WebVTT, NO X-TIMESTAMP-MAP (matches the proven-working whole-file sideload). With the map,
             // AVKit anchors cues to the fMP4 sample PTS (which diverges from currentTime over our loopback) and
             // the subtitles render offset by the playback position; without it AVKit uses the cue times as the
@@ -3900,7 +3900,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             usleep(100_000)
         }
         let cues = stripMarkupIfNeeded(store.cuesInWindow(start: start, end: end))
-        EngineLog.emit("[HLSVideoEngine] subtitle .vtt ord=\(ordinal) seg=\(segmentIndex) win=[\(String(format: "%.1f", start)),\(String(format: "%.1f", end))) inWin=\(cues.count) readMax=\(String(format: "%.1f", store.readMaxCueEnd()))", category: .hlsServer, level: .verbose)
+        EngineLog.emitLazy("[HLSVideoEngine] subtitle .vtt ord=\(ordinal) seg=\(segmentIndex) win=[\(String(format: "%.1f", start)),\(String(format: "%.1f", end))) inWin=\(cues.count) readMax=\(String(format: "%.1f", store.readMaxCueEnd()))", category: .hlsServer, level: .verbose)
         // Absolute media-timeline cue times + MPEGTS:0 identity map. Flip to segment-relative here (one line:
         // relativeToStart: true) if on-device PiP shows subtitles shifted by the segment start. See WebVTTBuilder.segment.
         return .ready(WebVTTBuilder.segment(cues: cues, segmentStart: start))
@@ -3909,7 +3909,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#1052: once per store, the reason its segments come back at once and empty.
     private func noteServedWithoutFill(store: NativeSubtitleCueStore, ordinal: Int) {
         guard store.noteServedWithoutFill() else { return }
-        EngineLog.emit("[HLSVideoEngine] AE#1052 subtitle rendition ord=\(ordinal) is a bitmap track no OCR "
+        EngineLog.emitLazy("[HLSVideoEngine] AE#1052 subtitle rendition ord=\(ordinal) is a bitmap track no OCR "
                        + "worker fills; its segments are served at once, without the readiness wait",
                        category: .hlsServer)
     }

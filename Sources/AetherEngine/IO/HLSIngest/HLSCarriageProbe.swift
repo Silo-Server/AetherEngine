@@ -78,7 +78,7 @@ enum HLSCarriageProbe {
                 session: session
             )
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))",
                 category: .engine)
             return .settled(.inconclusive)
@@ -120,7 +120,7 @@ enum HLSCarriageProbe {
                 decryption: decryption
             )
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))",
                 category: .engine)
             return .inconclusive

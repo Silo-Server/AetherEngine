@@ -634,7 +634,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             subtitleTapRoutes[sidx] = (decoder, nativeSubtitleCueStoresForSession[ordinal])
         }
         if !subtitleTapRoutes.isEmpty {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] subtitle pump tap armed for streams \(subtitleTapRoutes.keys.sorted())",
                 category: .session
             )
@@ -1261,7 +1261,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let shift = playlistShiftSeconds
         guard let resume = Self.resumeSourceSeconds(after: to + shift, segmentStarts: planBoundarySeconds())
         else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] damaged stretch at source " + String(format: "%.3f-%.3f", from + shift, to + shift)
             + "s; playback will skip to " + String(format: "%.3f", resume) + "s when it gets there",
             category: .session
@@ -1289,13 +1289,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard let skip = onSkipPastDamage, idx < boundaries.count,
               let target = Self.skipTargetIndex(folded: idx, segmentCount: boundaries.count,
                                                 isFolded: { (cache?.foldCount($0) ?? 0) > 0 }) else {
-            EngineLog.emit("[HLSVideoEngine] #358 seg\(idx): no skip past the damage; re-anchoring there",
+            EngineLog.emitLazy("[HLSVideoEngine] #358 seg\(idx): no skip past the damage; re-anchoring there",
                            category: .session)
             requestRestart(at: idx)
             cache?.resetHighWaterForRestart()
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #358 seg\(idx): skipping the damage to seg\(target) at "
             + String(format: "%.3f", boundaries[target]) + "s",
             category: .session
@@ -1748,7 +1748,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         sideAudioDemuxer = side
         restartLock.unlock()
         companionAudioTracks = side.audioTrackInfos()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] demuxed-audio companion opened: format=\(formatHint) "
             + "side demuxer audioStreamIndex=\(side.audioStreamIndex)"
             + (packedSideAudioStartPts.map { " packedStartPts=\($0) (side TB)" } ?? ""),
@@ -1791,7 +1791,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             return flag != presents
         }
         if changed, savedVideoConfig?.convertP7ToProfile81 == true {
-            EngineLog.emit("[FelCurves] panel presents HDR: \(presents)", category: .session)
+            EngineLog.emitLazy("[FelCurves] panel presents HDR: \(presents)", category: .session)
         }
     }
 
@@ -1968,7 +1968,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             restartLock.lock()
             videoTranscoder = transcoder
             restartLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] transcode route: source codec=\(sourceCodecpar.pointee.codec_id.rawValue) "
                 + "\(sourceCodecpar.pointee.width)x\(sourceCodecpar.pointee.height) "
                 + "fieldOrder=\(sourceCodecpar.pointee.field_order.rawValue) → \(videoTranscodeCodec.rawValue) "
@@ -1993,7 +1993,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let n = min(extraSize, 8)
             extraHead = (0..<n).map { String(format: "%02x", extra[$0]) }.joined()
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] video codecpar: codec=\(codecpar.pointee.codec_id.rawValue) "
             + "\(codecpar.pointee.width)x\(codecpar.pointee.height) "
             + "profile=\(codecpar.pointee.profile) level=\(codecpar.pointee.level) "
@@ -2042,7 +2042,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             self.firstKeyframePts = 0
             self.firstKeyframeSeconds = 0
             plan = []
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] LIVE session: skipping duration guard / prewarm / plan "
                 + "(dem.duration=\(String(format: "%.1f", durationSeconds))s, producer cuts segments forward)",
                 category: .session
@@ -2080,13 +2080,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 // The parked plan is still compared below, so a file that changed without changing
                 // its size and duration is caught there and costs only this reuse.
                 prewarmFoundNoIndex = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] cue prewarm: skipped, the parked session of this file found no usable index "
                     + "and fell back to the uniform stride (\(parked.byteSize) bytes, AE#1095)")
             } else if !Self.cuePrewarmMayRun(hasSegmentedReader: dem.timeSeekableReader != nil,
                                       isSourceSeekable: dem.isSourceSeekable,
                                       isDASHSource: dem.isDASHSource || lazyFragments) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     dem.timeSeekableReader != nil
                         ? "[HLSVideoEngine] cue prewarm: skipped for a segmented source (no index to load, every reposition refetches a segment)"
                         : lazyFragments
@@ -2098,7 +2098,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 )
             } else if !Self.cuePrewarmCanLoadIndex(containerFormatName: dem.containerFormatName,
                                                    isDiscSource: dem.isDiscSource) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] cue prewarm: skipped, a seek loads no index in "
                     + (dem.isDiscSource ? "a disc title" : "\(dem.containerFormatName ?? "this container")")
                     + " (it reads its index at open, or has none)")
@@ -2107,7 +2107,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 if Self.keyframeIndexIsCompleteAtOpen(
                     keyframes: openKeyframes,
                     videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] cue prewarm: skipped, the index read at open already covers the title")
                 } else {
                     let prewarmStart = DispatchTime.now()
@@ -2128,10 +2128,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                         videoTimeBase: videoTimeBase, sourceDurationSeconds: dem.duration)
                     prewarmFoundNoIndex = !loadedIndex
                     if prewarmOK {
-                        EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
+                        EngineLog.emitLazy("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
                                        + (loadedIndex ? "index loaded" : "no usable index (no Cues, or they point past EOF)"))
                     } else {
-                        EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
+                        EngineLog.emitLazy("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
                     }
                 }
             }
@@ -2140,7 +2140,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // Duration (the end timestamp) from a span. Read it again before the plan uses it.
             let indexedDuration = dem.duration
             if indexedDuration != durationSeconds {
-                EngineLog.emit("[HLSVideoEngine] duration after the index load: "
+                EngineLog.emitLazy("[HLSVideoEngine] duration after the index load: "
                     + "\(String(format: "%.3f", durationSeconds))s -> \(String(format: "%.3f", indexedDuration))s (AE#1236)")
                 durationSeconds = indexedDuration
             }
@@ -2153,7 +2153,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // one a full index builds (and claims random access, which the I-frame rendition needs).
             let lazyKeyframeEntries = lazyFragments ? dem.lazyFragmentKeyframeEntries(streamIndex: videoIndex) : nil
             if lazyFragments {
-                EngineLog.emit(lazyKeyframeEntries.map {
+                EngineLog.emitLazy(lazyKeyframeEntries.map {
                     "[HLSVideoEngine] lazy fragment index: the mfra's \($0.count) keyframes agree with the indexed fragments, "
                     + "keyframe-aligned plan from them"
                 } ?? "[HLSVideoEngine] lazy fragment index: the mfra and the indexed fragments disagree, "
@@ -2207,7 +2207,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 self.firstKeyframePts = segmentedAnchorPts
                 self.firstKeyframeSeconds = Double(segmentedAnchorPts)
                     * Double(videoTimeBase.num) / Double(videoTimeBase.den)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] segment plan: source-declared boundaries"
                     + (!dashStarts.isEmpty ? " (DASH sidx SAPs, AE#1075), "
                        : !fragmentStarts.isEmpty ? " (mfra random access points, lazy fragment index), " : ", ")
@@ -2235,7 +2235,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 self.firstKeyframeSeconds = firstKeyframeSeconds
                 let videoStreamStart = videoStream.pointee.start_time
                 let formatStart = dem.formatStartTime
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] segment plan: keyframe-aligned, \(keyframes.count) IRAPs → \(plan.count) segments " +
                     "[firstKeyframePts=\(firstKeyframePts) (\(String(format: "%.3f", firstKeyframeSeconds))s) " +
                     "videoStream.start_time=\(videoStreamStart) format.start_time=\(formatStart)us " +
@@ -2321,7 +2321,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     case .unknown: spacingText = "IRAP spacing unknown (no keyframe scanned)"
                     }
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] segment plan: uniform stride fallback (\(reason), anchorPts=\(anchorPts), "
                     + "\(spacingText) → stride=\(String(format: "%.3f", stride))s, \(plan.count) segments)",
                     category: .session
@@ -2403,7 +2403,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             rewindBeforeScan: !isLiveSession
         ) {
             videoExtradataOverride = rebuilt
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] rebuilt hvcC with in-band parameter sets: "
                 + "\(codecpar.pointee.extradata_size) B → \(rebuilt.count) B",
                 category: .session
@@ -2415,7 +2415,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             rewindBeforeScan: !isLiveSession
         ) {
             videoExtradataOverride = rebuilt
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] rebuilt avcC with in-band parameter sets: "
                 + "\(codecpar.pointee.extradata_size) B → \(rebuilt.count) B (#938)",
                 category: .session
@@ -2427,7 +2427,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                       source, keepingSEIPayloadTypes: stereo.signal == .multiview
                           ? [Self.stereoReferenceDisplaysSEIPayloadType] : []) {
             videoExtradataOverride = canonical
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] canonicalized hvcC (stripped non-parameter-set NAL arrays): "
                 + "\(source.count) B → \(canonical.count) B (AE#187)",
                 category: .session
@@ -2497,7 +2497,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         onSessionCacheStatusChanged?(sessionCacheStatus())
         let requestedBudgetDescription = budget.requestedBytes
             .map { "\($0 / (1 << 20)) MiB" } ?? "automatic"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] segment retention budget: requested=\(requestedBudgetDescription) "
             + "effective=\(retentionBudget / (1 << 20)) MiB "
             + "(volumeAvailable=\(availableBytes.map { "\($0 / (1 << 20)) MiB" } ?? "unknown"), "
@@ -2559,7 +2559,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         )
         ownedVideoParams.ptr.pointee.sample_aspect_ratio = declaredSAR ?? AVRational(num: 0, den: 1)
         if let declaredSAR {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] SAR \(declaredSAR.num):\(declaredSAR.den) on "
                 + "\(codecpar.pointee.width)x\(codecpar.pointee.height) into the fMP4 sample entry "
                 + "(bitstream=\(codecpar.pointee.sample_aspect_ratio.num):"
@@ -2579,7 +2579,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if stereo.signal != nil || stereoPresentation != .automatic
             || StereoVideoSignal.containerStereo(codecpar) != nil
             || (videoStream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0 {
-            EngineLog.emit("[HLSVideoEngine] stereo: \(stereo.reason)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] stereo: \(stereo.reason)", category: .session)
         }
         // AE#886: built from stream fields only, so every producer of the session (and every init it
         // writes) agrees on the time base. A Matroska track with DefaultDuration probes its rate exactly.
@@ -2596,7 +2596,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             startPts: videoStream.pointee.start_time
         )
         if let frameGrid {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#886 frame grid: source TB \(videoTimeBase.num)/\(videoTimeBase.den) "
                 + "is coarser than the frame, muxing on 1/\(frameGrid.outputTimeBase.den) "
                 + "(\(frameGrid.frameTicks) ticks a frame, origin \(frameGrid.originPts))",
@@ -2630,7 +2630,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.segmentPlan = plan
         if !keyframeBytePositions.isEmpty {
             sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] peak segment bitrate: "
                 + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
                    ?? "not measurable from the index byte positions"),
@@ -2650,7 +2650,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // would drop every one of them and serve an empty asset. Produce from 0 and say so;
             // seeking into an archive means re-requesting it with a shifted start timestamp.
             if sequentialOriginPinsProducerToZero {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] sequential origin ignores startPosition="
                     + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
                     + "producing from the beginning",
@@ -2658,7 +2658,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 )
             } else {
                 initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
                     + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
                     category: .session
@@ -2707,7 +2707,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 let fallbackStream = muxedFallback.audioStreamIndex >= 0
                     ? muxedFallback.audioStreamIndex
                     : muxedFallback.firstAudioStreamIndexByType
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] demuxed-audio companion unusable (\(error)); keeping the audio "
                     + "muxed into the variant (stream \(fallbackStream))",
                     category: .session)
@@ -2725,7 +2725,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if autoAudioStreamIndex < 0, isLiveSession {
             let byType = audioDem.firstAudioStreamIndexByType
             if byType >= 0 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: av_find_best_stream found no usable audio "
                     + "(live probe left empty codecpar?); falling back to first "
                     + "audio-type stream \(byType)",
@@ -2738,12 +2738,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if let override = audioSourceStreamIndexOverride {
             if Self.isAudioStream(demuxer: audioDem, index: override) {
                 audioStreamIndex = override
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: override accepted, sourceStreamIndex=\(override) (auto would have picked \(autoAudioStreamIndex))",
                     category: .session
                 )
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: override sourceStreamIndex=\(override) invalid (not an audio stream), falling back to auto=\(autoAudioStreamIndex)",
                     category: .session
                 )
@@ -2787,7 +2787,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             if flacBlocksTooSmall {
                 bridgePreferred = true
                 let sizes = FLACStreamInfo.blockSizes(UnsafePointer(audioStream.pointee.codecpar))
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: FLAC STREAMINFO min_blocksize=\(sizes?.min ?? 0) "
                     + "max_blocksize=\(sizes?.max ?? 0) is below CoreMedia's floor of "
                     + "\(FLACStreamInfo.coreMediaMinimumBlockSize), bridging instead of stream-copy",
@@ -2796,7 +2796,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             } else if Self.flacNeedsRelabel(audioStream.pointee.codecpar) {
                 // AE#1120: CoreMedia reads no layout from a FLAC sample entry and assumes the default.
                 bridgePreferred = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: FLAC layout "
                     + "\(Demuxer.channelLayoutDescription(&audioStream.pointee.codecpar.pointee.ch_layout) ?? "?") "
                     + "is not the default for \(acpForHE.ch_layout.nb_channels) channels and an fMP4 FLAC track "
@@ -2806,14 +2806,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             } else if AACAudioSpecificConfig.coreMediaRejects(UnsafePointer(audioStream.pointee.codecpar)) {
                 // AE#1047: CoreMedia refuses an esds whose layout lives in a PCE.
                 bridgePreferred = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: AAC config declares channelConfiguration=0 (layout in a PCE), "
                     + "which CoreMedia refuses; bridging \(acpForHE.ch_layout.nb_channels) ch instead of stream-copy",
                     category: .session
                 )
             } else if compat.requiresBridge || isHEAAC {
                 bridgePreferred = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     isHEAAC
                         ? "[HLSVideoEngine] audio: HE-AAC (profile=\(acpForHE.profile) frameSize=\(acpForHE.frame_size)), ADTS stream-copy would mis-signal SBR, bridging instead"
                         : "[HLSVideoEngine] audio: codec=\(compat) (bridge required), decoding + "
@@ -2839,7 +2839,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 // pump strips per-frame ADTS headers.
                 let stripAdts = Self.prepareAACForFMP4(audioStream.pointee.codecpar)
                 if stripAdts {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] audio: AAC/ADTS from TS, synthesised ASC + stripping ADTS for fMP4 stream-copy (no FLAC bridge)",
                         category: .session
                     )
@@ -2892,7 +2892,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 let isJOC = compat == .eac3 && acp.profile == 30
                 audioIsAtmosStreamCopy = isJOC
                 audioHLSCodecs = compat.hlsCodecsString
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: codec=\(compat) → stream-copy as `\(audioHLSCodecs ?? "?")` "
                     + "\(isJOC ? "[JOC=Atmos] " : "")"
                     + "(fallback duration=\(audioFallbackDurationPts) in audioTb \(audioTb.num)/\(audioTb.den))",
@@ -2907,7 +2907,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 // is the stream-copy decision, which is why the next thing that happens is a bridge.
                 // The genuinely silent case is one line further down: no decoder in the build at
                 // all, which the cascade reports as `falling back to SILENT video-only`.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] audio: codec id=\(codecID.rawValue) is not in the routing table, "
                     + "no stream-copy decision to make; the bridge cascade decides whether it plays",
                     category: .session
@@ -2940,7 +2940,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 nativeSubtitleCueStoresForSession = textTracks.map { _ in NativeSubtitleCueStore() }
                 nativeSubtitleLanguagesForSession = textTracks.map { $0.language }
                 nativeSubtitleSourceStreamIndicesForSession = textTracks.map { Int32($0.id) }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] #15 auto-attached \(nativeSubtitleCueStoresForSession.count) native "
                     + "subtitle store(s) for the WebVTT rendition "
                     + "(langs=\(nativeSubtitleLanguagesForSession.map { $0 ?? "und" }))",
@@ -3089,7 +3089,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prov.consumerBufferedSecondsProvider = consumerBufferedSecondsProvider
         wireProviderCallbacks(prod, to: prov)
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] prepared: codec=\(manifestCodecs)"
             + (supplementalCodecs.map { " supplemental=\($0)" } ?? "")
             + " resolution=\(resolution.0)x\(resolution.1) "
@@ -3179,7 +3179,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         yieldsStills = stillsAvailable
         previewNeedsCompositor = !stillsAvailable
         if !stillsAvailable {
-            EngineLog.emit("[HLSVideoEngine] Dolby Vision Profile 5 / 10.0 stills are not built in "
+            EngineLog.emitLazy("[HLSVideoEngine] Dolby Vision Profile 5 / 10.0 stills are not built in "
                            + "(DolbyVisionStillReshaping trait off): no scrub thumbnails or I-frame stills; "
                            + "scrub previews and the held picture go through the system compositor", category: .session)
         }
@@ -3264,13 +3264,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
             iFramePrefetchActive = generatesBackgroundScrubPreviews
             restartLock.unlock()
             prov.setIFrameSource(rendition)
-            EngineLog.emit("[HLSVideoEngine] i-frame rendition: served segments=\(plan.count) "
+            EngineLog.emitLazy("[HLSVideoEngine] i-frame rendition: served segments=\(plan.count) "
                            + "format=\(rendition.format.logName)", category: .session)
         } else if iFramePlaylistRequested {
             closeUnusedCustomIFrameReader()
             if iFrameRenditionVerdict == .served { iFrameRenditionVerdict = .absent(.noSecondReader) }
             if case .absent(let reason) = iFrameRenditionVerdict {
-                EngineLog.emit("[HLSVideoEngine] i-frame rendition: absent reason=\(reason.rawValue)",
+                EngineLog.emitLazy("[HLSVideoEngine] i-frame rendition: absent reason=\(reason.rawValue)",
                                category: .session)
             }
         }
@@ -3278,13 +3278,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.servedVideoRange = videoRange
         self.servedDolbyVisionNeedsMasterBrand = prov.masterSupplementalCodecs != nil
         self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
-        EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
+        EngineLog.emitLazy("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         // Everything the playlist says about the audio, and a media-direct session says nothing: AVPlayer
         // then reads only the init segment.
         let masterAudio = useMasterPlaylist
             ? HLSLocalServer.masterAudioSummary(HLSLocalServer.buildMasterPlaylistText(provider: prov))
             : "not served (media playlist only)"
-        EngineLog.emit("[HLSVideoEngine] master audio: \(masterAudio)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] master audio: \(masterAudio)", category: .session)
         return url
     }
 
@@ -3955,7 +3955,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             format: .keyframes, buildFragment: { _, _, _ in nil }, custom: nil)
         previewKeyframes = keyframes
         previewKeyframeBuilder = builder
-        EngineLog.emit("[HLSVideoEngine] compositor preview: source keyframe reader ready "
+        EngineLog.emitLazy("[HLSVideoEngine] compositor preview: source keyframe reader ready "
                        + "(segments=\(plan.count))", category: .session)
         return (keyframes, builder)
     }
@@ -4032,7 +4032,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let count = stillLadderCached.count
             stillLadderLock.unlock()
             if firstTime {
-                EngineLog.emit("[StillLadder] complete: \(count) rungs cached", category: .session)
+                EngineLog.emitLazy("[StillLadder] complete: \(count) rungs cached", category: .session)
             }
             return
         }
@@ -4080,7 +4080,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             let count = self.stillLadderCached.count
             self.stillLadderLock.unlock()
-            EngineLog.emit("[StillLadder] rung idx=\(index) at \(String(format: "%.0f", starts[index]))s "
+            EngineLog.emitLazy("[StillLadder] rung idx=\(index) at \(String(format: "%.0f", starts[index]))s "
                            + (payload.map { "read \($0.count) B" } ?? "not read")
                            + " in \(String(format: "%.0f", ms))ms (\(count) cached)",
                            category: .session,
@@ -4149,7 +4149,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if iFramePrefetchActive, let rendition = iFrameRendition {
             let made = (rendition, builder)
             stillLadderSource = made
-            EngineLog.emit("[StillLadder] reading through the I-frame rendition (segments=\(plan.count), "
+            EngineLog.emitLazy("[StillLadder] reading through the I-frame rendition (segments=\(plan.count), "
                            + "window=\(KeyframeStillLadder.iFrameWindowSegments), format=\(rendition.format.logName))",
                            category: .session)
             return made
@@ -4168,7 +4168,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             })
         let made = (keyframes, builder)
         stillLadderSource = made
-        EngineLog.emit("[StillLadder] side reader ready (segments=\(plan.count), serial origin="
+        EngineLog.emitLazy("[StillLadder] side reader ready (segments=\(plan.count), serial origin="
                        + "\(OriginRequestBudget.shared.requiresSerialRequests(url)))", category: .session)
         return made
     }
@@ -4367,7 +4367,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         do {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         } catch {
-            EngineLog.emit("[HLSVideoEngine] i-frame rendition: staging dir failed: \(error)",
+            EngineLog.emitLazy("[HLSVideoEngine] i-frame rendition: staging dir failed: \(error)",
                            category: .session)
             return nil
         }
@@ -4770,7 +4770,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // the entries at and above its index.
         guard installedProducerEpoch == producerEpoch else {
             anchorShiftLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] gate open at seg\(index) from a superseded producer, ignored",
                 category: .session)
             return
@@ -4874,13 +4874,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // its window closes never gets a verdict, and the reporter read that silence as a check
             // that had not run. It needs none: this placement measures the base AVPlayer composed onto,
             // which is the whole composition below it, including the one being dropped here.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #418 seg\(superseded.index) superseded before it was measured; "
                 + "seg\(index) measures the axis it left behind",
                 category: .session
             )
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #418 seg\(index) placed (advertised \(String(format: "%.3f", plannedStart))s, "
             + "worth \(String(format: "%.3f", epoch.openingSourceAxis))s, sitting "
             + "\(String(format: "%.3f", displacement))s below its axis): axis shift "
@@ -5023,14 +5023,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // "the axis was too large to discard" and "the landing was already held", leave the same
             // silence behind, and a report about a clock sitting off the picture cannot be read.
             if landingIsPlaced, current != 0, abs(current) < Self.axisSnapsBelowSeconds {
-                EngineLog.emit(String(
+                EngineLog.emitLazy(String(
                     format: "[HLSVideoEngine] #534 axis %.3fs kept at the seek landing %.3fs "
                     + "(AVPlayer already holds it, so nothing rebuilds)",
                     current, landingItemSeconds), category: .session)
             }
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #418 axis \(String(format: "%.3f", current))s discarded at the seek "
             + "landing \(String(format: "%.3f", landingItemSeconds))s (AVPlayer snaps a sub-second axis)",
             category: .session
@@ -5150,7 +5150,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             standingAxis: standing,
             openingAudioLeadIn: audioLeadIn(atSegment: opening))
         else { return false }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #481 the run holding the landing at item "
             + "\(String(format: "%.3f", landingItemSeconds))s opens at "
             + "\(String(format: "%.3f", reading.runStart))s, which is seg\(opening)'s own playlist "
@@ -5413,7 +5413,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard abs(reading.axis - composedAxis) > Self.axisRepublishEpsilonSeconds else {
             // Said out loud, because a check that only speaks when it disagrees cannot be told from one
             // that never ran. This is the line that says the axis is measured on this session.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #418 seg\(placement.index) placement confirmed: AVPlayer holds it "
                 + "from item \(String(format: "%.3f", observedItemStart))s\(leadInClause), base "
                 + "\(String(format: "%.3f", reading.base))s as published; \(teaching.clause)",
@@ -5421,7 +5421,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             )
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #418 seg\(placement.index) placed on base \(String(format: "%.3f", reading.base))s, "
             + "not \(String(format: "%.3f", placement.assumedBase))s (AVPlayer holds it from item "
             + "\(String(format: "%.3f", observedItemStart))s\(leadInClause), clock \(String(format: "%.3f", itemClock))s, "
@@ -5456,7 +5456,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard abs(sample - previous) > Self.axisRepublishEpsilonSeconds else {
             return .taught(sample: sample, moved: false)
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #418 seg\(placement.index) sat "
             + "\(String(format: "%.3f", sample))s below the axis it composed on, not "
             + "\(String(format: "%.3f", previous))s; the next composition starts there "
@@ -5518,7 +5518,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // for seconds, and rolling back there would drop a placement that is about to land. Only a
         // request that WAS answered turns an empty buffer into a verdict.
         guard answered else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #418 seg\(placement.index) is still being served; nothing to read "
                 + "yet, keeping the composed axis \(String(format: "%.3f", composed))s",
                 category: .session
@@ -5526,7 +5526,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             return
         }
         guard !heldInBuffer else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #418 seg\(placement.index) opened no run of its own to measure, but "
                 + "AVPlayer holds those bytes; keeping the composed axis "
                 + "\(String(format: "%.3f", composed))s",
@@ -5534,7 +5534,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             )
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #418 seg\(placement.index) never reached AVPlayer's timeline (nothing "
             + "held at item \(String(format: "%.3f", placement.advertisedStart - placement.assumedBase))s); "
             + "rolling the composed axis \(String(format: "%.3f", composed))s back to "
@@ -5648,7 +5648,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                               coveringSyncDistance: covering.map { itemSeconds - $0 }) else {
             return itemSeconds
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #412 seek to item \(String(format: "%.3f", itemSeconds))s lands in seg\(index) "
             + "(advertised \(String(format: "%.3f", advertised))s), which cannot start a decode run there "
             + "and no random-access point is within reach below it; re-cutting from the covering one",
@@ -5663,14 +5663,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         // Audit HLS-105: a timeout leaves the mark with the restart, whose gate may open later.
         guard let opened = awaitGateOpen(forIndex: index, timeout: Self.recutGateWaitSeconds) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #412 seg\(index) re-cut did not open a gate within "
                 + "\(String(format: "%.1f", Self.recutGateWaitSeconds))s; seeking on the uncorrected position",
                 category: .session
             )
             return itemSeconds
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             // PR #533: the BACKOFF, not the gate's shift. The shift also carries the source origin,
             // so on a source whose timestamps start at 600 s this line read "opened 591.000s below
             // its boundary" for a re-cut that opened 9 s below it.
@@ -5976,7 +5976,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // keep out, only silent instead of audible. Surface the loss; the host's re-request with
         // a shifted start timestamp is the recovery path.
         if sequentialOriginPinsProducerToZero {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] restart at idx=\(idx) refused: a sequential origin can only be "
                 + "read from byte 0, so the reposition would mislabel content; surfacing source failure",
                 category: .session
@@ -5991,7 +5991,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sessionUnchanged: sessionEpoch == revive.sessionEpoch,
             deadProducerInstalled: producer === revive.deadProducer && !restartCoalescer.isInFlight) {
             restartLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] revive at idx=\(idx) dropped at admission: a restart began or the "
                 + "dead producer was replaced after it was scheduled",
                 category: .session
@@ -6003,7 +6003,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let seekTime = segmentStartSecondsLocked(idx) // under lock; segmentPlan guarded by restartLock (#38)
         restartLock.unlock()
         guard shouldRun else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] restart at idx=\(idx) coalesced behind in-flight restart",
                 category: .session
             )
@@ -6015,7 +6015,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let isReadAhead = readAheadRestartTargets.remove(target) != nil
             restartLock.unlock()
             if isReadAhead, !published {
-                EngineLog.emit("[HLSVideoEngine] restart at idx=\(target) continues the player's read-ahead; "
+                EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(target) continues the player's read-ahead; "
                                + "not published as a seek", category: .session)
                 return
             }
@@ -6031,7 +6031,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let nextSeekTime = nextTarget.flatMap { segmentStartSecondsLocked($0) }
             restartLock.unlock()
             guard let nextTarget else { break }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] coalesced restart advancing to settled target idx=\(nextTarget)",
                 category: .session
             )
@@ -6209,7 +6209,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     dem.markClosed() // abort any wedged read now that the replacement is ready
                     freshDemuxer = fresh
                     activeDem = fresh
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] restart at idx=\(idx): "
                         + (oldPumpExited
                             ? "#169 demuxer suspect-dead after read error; "
@@ -6220,7 +6220,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 } catch {
                     unregisterRestartReopenDemuxer(fresh)
                     fresh.close()
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] restart at idx=\(idx): "
                         + (oldPumpExited ? "#169 suspect-dead demuxer" : "old producer wedged")
                         + "; reopen failed (\(error)), "
@@ -6230,7 +6230,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 }
                 reopenMs = msSince(reopenStart)
             } else if !oldPumpExited {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] restart at idx=\(idx): old producer didn't exit within 5s, abandoning it "
                     + "(its in-flight read shares the demuxer and may consume the first post-seek packet; "
                     + "if the new session starts a GOP late, this is why)",
@@ -6265,7 +6265,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             restartLock.unlock()
             // #79: a reopened demuxer (replacing a wedged one) must not leak when stop() superseded us.
             freshDemuxer?.close()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] restart at idx=\(idx): superseded by stop(), unwinding",
                 category: .session
             )
@@ -6295,7 +6295,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             newProd.start()
         } catch {
             restartLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] restart at idx=\(idx) failed: \(error)",
                 category: .session
             )
@@ -6325,7 +6325,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         restartLock.unlock()
         // build = everything after the seek (re-validation, muxer/producer construction, start).
         let buildMs = max(0, elapsedMs - stopWaitMs - (reopenMs ?? 0) - seekMs)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] producer restarted at idx=\(idx) (seek=\(String(format: "%.2f", absoluteTargetSeconds))s [absolute source-PTS], restart took \(String(format: "%.0f", elapsedMs))ms; "
             + Self.restartPhaseSummary(stopWaitMs: stopWaitMs, reopenMs: reopenMs, seekMs: seekMs, buildMs: buildMs)
             + (continuesRun ? "; continues run" : "") + ")",

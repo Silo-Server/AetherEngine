@@ -521,7 +521,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         liveReplayGuard = (predecessor.interruptedReplayHistory ?? predecessor.liveReplayGuard).sourceContinuation()
         lastVideoSourceDts = predecessor.lastVideoSourceDts
         lastAudioSourceDts = predecessor.lastAudioSourceDts
-        EngineLog.emit("[HLSSegmentProducer] live source replay history continued: entries=\(liveReplayGuard.historyEntryCount)",
+        EngineLog.emitLazy("[HLSSegmentProducer] live source replay history continued: entries=\(liveReplayGuard.historyEntryCount)",
                        category: .session)
     }
     var replayPending: [ReplayBufferedPacket] = []
@@ -1337,7 +1337,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             ? demuxer.seek(to: Double(aim) * sourceVideoTbSeconds)
             : demuxer.seek(to: aim, streamIndex: videoStreamIndex)
         guard seeked else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] boundary re-aim to \(aim) failed to seek; "
                 + "opening at the next random-access point instead",
                 category: .session
@@ -1352,7 +1352,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         felLookahead?.reset()
         #endif
         effectiveGateTargetPts = aim
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] boundary \(restartTargetVideoPts) is not a random-access point "
             + "(\(reason)); re-aimed the gate \(String(format: "%.0f", step))s below it at \(aim) "
             + "so the segment covers its own start "
@@ -1659,7 +1659,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             guard let reconnectAt = demuxer.lastUnplannedSourceReconnectAt,
                   Date().timeIntervalSince(reconnectAt) < Self.sourceReplayReconnectWindowSeconds
             else { return false }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] live source REPLAY detected on \(stream): "
                 + "srcDts=\(newDts) firstSeenDts=\(firstSeenDts) jumpTicks=\(jumpTicks) "
                 + "reconnect \(String(format: "%.1f", Date().timeIntervalSince(reconnectAt)))s ago; "
@@ -1667,7 +1667,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 category: .session
             )
         case .axisReset:
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
                 + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
                 + "firstSeenDts=\(firstSeenDts) jumpTicks=+\(jumpTicks); "
@@ -1853,7 +1853,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             return " audio=\(mode)\(origin) inTb=\(a.inputTimeBase.num)/\(a.inputTimeBase.den)"
         } ?? ""
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] init OK (baseIndex=\(baseIndex), "
             + "segments=\(max(0, segmentBoundaries.count - 1)), "
             + "targetDur=\(String(format: "%.3f", targetSegmentDurationSeconds))s, "
@@ -1931,7 +1931,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard !loggedFirstSynthesizedTimestamp else { return }
         loggedFirstSynthesizedTimestamp = true
         let tb = isVideo ? sourceVideoTbSeconds : audioSourceTbSeconds
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] source stopped carrying timestamps on the "
             + "\(isVideo ? "video" : "audio") stream; synthesizing at \(strideTicks) ticks/packet"
             + (tb > 0 ? " (\(String(format: "%.4f", Double(strideTicks) * tb))s)" : "")
@@ -2011,7 +2011,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let finishedIdx = currentMuxerSegmentIndex
         finalizeSessionMuxerAndAdopt()
         let video = currentMuxerVideoSource
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] muxer rotation (audio layout change): seg-\(finishedIdx) finalized on old init, "
             + "fresh versioned init for seg-\(newIdx)",
             category: .session
@@ -2034,7 +2034,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard !pendingAudioLayoutReinit else { return }
         guard audioLayoutGate.confirmsChange(layout, from: current) else { return }
         audioLayoutReinitCount += 1
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] audio layout change #\(audioLayoutReinitCount) on the same stream "
             + "(\(current.channelLayoutLabel) -> \(layout.channelLayoutLabel)); "
             + "forcing a discontinuity cut + versioned init so dac3/dec3 matches the frames",
@@ -2053,7 +2053,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let isAdCreative = pendingReinitIsAdCreative
         pendingReinitIsAdCreative = false
         guard let adConfig = pendingAdVideoConfig else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] program switch: no parsed ad video config; "
                 + "cannot re-init muxer",
                 category: .session
@@ -2066,7 +2066,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // #133 follow-up: same trigger and versioned-init path, two origins. SSAI = new video PID (ad creative,
         // its own signaling). Same-PID = in-band SPS/PPS change on the running program (encoder restart / splice),
         // whose DV/color overrides must be kept, so only versionedInit is set, not isAdCreative.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] muxer rotation (\(isAdCreative ? "SSAI program switch" : "same-PID parameter-set change")): "
             + "seg-\(finishedIdx) finalized on old init, fresh versioned init for seg-\(newIdx) "
             + "(\(adConfig.width)x\(adConfig.height))",
@@ -2133,7 +2133,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                        asc: UnsafeRawBufferPointer(start: asc, count: Int(audio.codecpar.pointee.extradata_size)))
         else {
             if audioFollowRefusalLogged.insert(candidate).inserted {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] audio on stream \(candidate) not followed: the bound track "
                     + "(stream \(audio.sourceStreamIndex)) is \(audio.bridge == nil ? "stream-copy" : "bridged")"
                     + "\(audio.stripAacAdts ? "" : " non-ADTS") or the new stream's format differs",
@@ -2152,7 +2152,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                        boundSilentSeconds: silentSeconds) else { return }
         let silent = String(format: "%.2f", silentSeconds)
         let previous = audio.sourceStreamIndex
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] audio follows the source to stream \(candidate) (was \(previous)): "
             + "bound stream silent for \(silent)s, seam=\(seam) packets=\(packets) returning=\(returning)",
             category: .session)
@@ -2241,7 +2241,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if cache.awaitFetchHighWater(reaching: target, timeout: 1.0) {
                 retunePumpQoS()
                 if parked >= Self.backpressureWedgeLogThresholdSeconds {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] #65 backpressure released (\(context)) head=\(head) "
                         + "target=\(target) after=\(parked)s cacheTarget=\(cache.targetIndex) "
                         + "highStored=\(cache.highestStoredIndex) cached=\(cache.count)",
@@ -2277,7 +2277,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     // and idle= (what the breaker counts) stays put while it does.
                     : wedgeDetector.lastPollRendered ? "(consumer quiet, still playing)"
                     : "(no playback progress)"
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] #65 backpressure PARK (\(context)) head=\(head) "
                     + "target=\(target) cacheTarget=\(cacheTarget) "
                     + "highStored=\(cache.highestStoredIndex) cached=\(cache.count) parked=\(parked)s "
@@ -2289,7 +2289,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             if tripped {
                 markBackpressureWedgeBroken()
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] #65 backpressure WEDGE BROKEN (\(context)) head=\(head) "
                     + "target=\(target) cacheTarget=\(cacheTarget) parked=\(parked)s "
                     // AE#421: the line has to say which repair the wedge calls for, and that is
@@ -2312,7 +2312,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                                  && wedgeDetector.lastPollRendered) {
                 if !loggedSequentialParkTrickle {
                     loggedSequentialParkTrickle = true
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] AE#958 sequential park trickling (\(context)) head=\(head) "
                         + "target=\(target) cacheTarget=\(cacheTarget): consumer is playing behind the "
                         + "release target, releasing one segment per \(String(format: "%.2f", cadence))s "
@@ -2369,7 +2369,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // that outlived its own reason would keep the origin undrained for nothing.
             let cap = liveResidentCap()
             if cache.reconcileExpiredNativeLiveDVRRetention(headroomCap: cap) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] live headroom released head=\(head) after=\(parked)s "
                     + "resident=\(cache.count)",
                     category: .session
@@ -2377,7 +2377,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 return true
             }
             if parked % 10 == 0 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] live headroom PARK head=\(head) resident=\(cache.count) "
                     + "cap=\(cap) parked=\(parked)s (playlist polls stopped?). AE#443: this pump is "
                     + "not reading while it is parked, so the origin is not being drained either; a "
@@ -2426,7 +2426,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                                budgetBytes: prefetchDiskBudgetBytes,
                                                timeout: 1.0) {
                 if parked >= Self.prefetchDiskParkLogThresholdSeconds {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] #207 prefetch disk park released (\(context)) head=\(head) "
                         + "after=\(parked)s cacheTarget=\(cache.targetIndex) "
                         + "forward=\(cache.forwardBytes / (1 << 20)) MiB",
@@ -2440,7 +2440,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             parked = parkedSeconds
             if parked >= nextLogAt {
                 nextLogAt += 30
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] #207 prefetch disk PARK (\(context)) head=\(head) "
                     + "cacheTarget=\(cache.targetIndex) forward=\(cache.forwardBytes / (1 << 20)) MiB "
                     + "budget=\(prefetchDiskBudgetBytes / (1 << 20)) MiB parked=\(parked)s "
@@ -2454,7 +2454,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                       renderedPosition: playbackPositionProvider?(),
                                       hasStartedRendering: hasStartedRenderingProvider?() ?? true) {
                 markBackpressureWedgeBroken()
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] #369 disk park WEDGE BROKEN (\(context)) head=\(head) "
                     + "cacheTarget=\(cache.targetIndex) parked=\(parked)s"
                     + (wedgeDetector!.lastTripFast ? " (fast path: fetch target + rendered clock both frozen)" : "")
@@ -2589,7 +2589,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     guard let self = self else { return }
                     if versionedInit {
                         self.cache.addInitVersion(initBytes, fromSegment: initialSegmentIndex)
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] versioned init captured for seg-\(initialSegmentIndex) "
                             + "(\(initBytes.count) B, \(reason))",
                             category: .session
@@ -2597,7 +2597,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     } else if !self.initCaptured {
                         self.initCaptured = true
                         self.cache.setInit(initBytes)
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] init.mp4 captured (\(initBytes.count) B)",
                             category: .session
                         )
@@ -2617,7 +2617,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             self.pendingAudioLayoutReinit = false
             return muxer
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] muxer alloc for seg-\(initialSegmentIndex) failed: \(error)",
                 category: .session
             )
@@ -2649,7 +2649,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
         switch muxer.cutFragmentForNextSegment(newIdx) {
         case .completed(let path, let bytesWritten):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] seg-\(currentMuxerSegmentIndex).m4s captured (\(bytesWritten) B)",
                 category: .session, level: .verbose
             )
@@ -2677,7 +2677,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             // Cut succeeded but muxer failed to open the next staging fd: silently discards every subsequent byte.
             if muxer.isWedged {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] muxer wedged after seg-\(currentMuxerSegmentIndex) cut "
                     + "(next staging fd open failed), ending pump",
                     category: .session
@@ -2697,14 +2697,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // there described an action that never happened, on the one path where the interesting
             // question ("why has the bridge emitted nothing?") had no line at all.
             if let bridge = audioConfig?.bridge {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] AE#396 seg-\(currentMuxerSegmentIndex).m4s cut deferred: the "
                     + "audio sample entry is built from a BRIDGED packet and the bridge has muxed none. "
                     + "Bridge: \(bridge.feedStats.summary)",
                     category: .session
                 )
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] AE#222 seg-\(currentMuxerSegmentIndex).m4s cut deferred: audio sample "
                     + "entry needs a parsed packet and none has been muxed; scanning forward for a prime frame",
                     category: .session
@@ -2714,7 +2714,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         case .failed:
             // Failed cut: muxer has no open staging fd, every byte is silently discarded. Fatal.
             abandonSegmentInProgress(currentMuxerSegmentIndex)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] seg-\(currentMuxerSegmentIndex).m4s cut FAILED; "
                 + "muxer is wedged, ending pump",
                 category: .session
@@ -2729,13 +2729,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
             cache.noteFolded(folded)
             if folded.count > SegmentCache.maxFoldRunLength {
                 // #369: a leap this wide is not a long GOP, a timeline jump escaped the rebase.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] #369 cut leap of \(folded.count) plan indices "
                     + "(discontinuity-scale; a timeline jump escaped the rebase)",
                     category: .session
                 )
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] #358 plan indices \(folded.lowerBound)...\(folded.upperBound - 1) "
                 + "folded into seg-\(newIdx) (no IRAP reached their boundary)",
                 category: .session
@@ -2765,7 +2765,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 // bound, and normal parking resumes as soon as the frontier catches back up.
                 if !loggedSequentialParkSkip {
                     loggedSequentialParkSkip = true
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] #369 backpressure park skipped: "
                         + "target=\(backpressureTarget) is beyond the advertisable "
                         + "frontier=\(seqHighestAdvertisedIndex); the frontier only advances "
@@ -2855,7 +2855,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         sideReaderLinkGate?.videoFetchEnded()
         defer { sideReaderLinkGate?.videoFetchBegan() }
         if pumpQoSCurrent == QOS_CLASS_UTILITY { pumpRelaxationRate.reset() }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] AE#1109 seg-\(head)...seg-\(run.frontier) are resident, written on "
             + "this producer's axis by an earlier one; parking instead of cutting them again "
             + "(last plan index \(lastIndex), cacheTarget=\(cache.targetIndex)"
@@ -2875,7 +2875,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             let consumerTarget = cache.targetIndex
             if Self.residentRunParkReleases(consumerTarget: consumerTarget, firstGap: firstGap) {
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - parkedSince) / 1e9
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] AE#1109 resident run at seg-\(head) has a gap at "
                     + "seg-\(firstGap ?? head) after \(String(format: "%.1f", seconds))s, ahead of the "
                     + "consumer (cacheTarget=\(consumerTarget)); cutting from the head",
@@ -2925,7 +2925,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func reportLiveSegmentFinalized(index: Int, nextIndex: Int?) {
         guard let startSeconds = liveSegmentStartByIndex[index] else {
             liveSegmentSoundByIndex.removeValue(forKey: index)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] live finalize: no recorded start for seg-\(index); skipping append",
                 category: .session
             )
@@ -2943,7 +2943,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         liveSegmentStartByIndex.removeValue(forKey: index)
         liveSegmentDiscontinuousByIndex.removeValue(forKey: index)
         stampLiveSegmentFinalize()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] live seg-\(index) finalized: start=\(String(format: "%.3f", startSeconds))s "
             + "dur=\(String(format: "%.3f", duration))s"
             + (sound.map { $0.map { String(format: " sound=%.3f..%.3fs", $0.first, $0.last) } ?? " sound=none" } ?? "")
@@ -2968,7 +2968,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let localI = index - baseIndex
         guard localI >= 0, localI < segmentBoundaries.count else { return nil }
         guard let syncPts, syncPts != Int64.min else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] #412 seg-\(index) carries no random-access point "
                 + "(advertised \(String(format: "%.3f", Double(segmentBoundaries[localI]) * sourceVideoTbSeconds))s); "
                 + "a cold arrival cannot start a decode run in it",
@@ -2980,7 +2980,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let syncSourcePts = syncPts &+ shiftTicks
         let offset = Double(syncSourcePts &- segmentBoundaries[localI]) * sourceVideoTbSeconds
         if offset > 0 {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] #412 seg-\(index) opens \(String(format: "%.3f", offset))s "
                 + "below its first random-access point; a cold arrival below that lands late",
                 category: .session, level: .verbose
@@ -3006,7 +3006,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard let muxer = currentMuxer else { return }
         let idx = currentMuxerSegmentIndex
         if let result = muxer.finalize() {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] seg-\(idx).m4s captured (\(result.bytesWritten) B)",
                 category: .session, level: .verbose
             )
@@ -3021,7 +3021,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
         } else {
             abandonSegmentInProgress(idx)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] seg-\(idx).m4s final finalize failed; not adopted",
                 category: .session
             )
@@ -3039,7 +3039,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         abandonSegmentInProgress(idx)
         if let result = muxer.finalize() {
             try? FileManager.default.removeItem(at: result.path)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] seg-\(idx).m4s partial at teardown (\(result.bytesWritten) B) discarded, not adopted",
                 category: .session
             )
@@ -3111,7 +3111,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pthread_set_qos_class_self_np(desired, 0)
         // Read the class back: a thread that was opted out of the QoS system silently keeps the old
         // one, and then the whole mechanism is a no-op that still looks configured.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] pump qos -> \(QoSClass.name(desired)) "
             + "(now=\(QoSClass.name(qos_class_self())) epochHead=\(pumpEpochHighestStored) "
             + "target=\(target) lead=\(lead))",
@@ -3130,7 +3130,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let content = Double(dts) * sourceVideoTbSeconds
         guard let rate = pumpRelaxationRate.observe(wallSeconds: wall, contentSeconds: content) else { return }
         pumpRelaxationRefused = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] pump qos: utility produced at \(String(format: "%.2f", rate))x real time, "
             + "below \(String(format: "%.2f", PumpRelaxationRateProbe.requiredRate))x, "
             + "staying userInitiated for this session (AE#850)",
@@ -3152,7 +3152,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pumpQoSCurrent = QOS_CLASS_USER_INITIATED
         pumpRelaxationRate.suspend()
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] pump qos -> userInitiated for unwind (now=\(QoSClass.name(qos_class_self())))",
             category: .session
         )
@@ -3217,7 +3217,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let t0 = DispatchTime.now()
         defer {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] first source read after start took \(Int(ms))ms",
                 category: .session, level: ms > 1000 ? .info : .verbose
             )
@@ -3298,7 +3298,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     // A complete overlap continues in place. An interrupted, confirmed prefix
                     // must not be remuxed as new media; ambiguous candidates still lose nothing.
                     noCutWatchdog?.setReplayChecking(true, at: Date())
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] live source overlap candidate: exact packet match "
                         + "after timestamp rollback; checking both tracks before output",
                         category: .session)
@@ -3316,14 +3316,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     replayPendingBytes += max(0, Int(read.packet.pointee.size))
                     switch decision.event {
                     case .some(.damagedBoundaryHeld):
-                        EngineLog.emit("[HLSSegmentProducer] live damaged boundary held: sourceSeconds=\(String(format: "%.3f", sample.seconds)); waiting for replay evidence before publishing video", category: .session)
+                        EngineLog.emitLazy("[HLSSegmentProducer] live damaged boundary held: sourceSeconds=\(String(format: "%.3f", sample.seconds)); waiting for replay evidence before publishing video", category: .session)
                     case .some(.damagedBoundaryForwarded):
                         forwardUnverifiedDamagedBoundary()
                     case .some(.quarantined):
-                        EngineLog.emit("[HLSSegmentProducer] live overlap quarantined a changed packet; checking the bounded interval before output", category: .session)
+                        EngineLog.emitLazy("[HLSSegmentProducer] live overlap quarantined a changed packet; checking the bounded interval before output", category: .session)
                     case .some(.finished(let videoPackets, let audioPackets, let videoSeconds)):
                         commitReplayCandidate()
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] live source overlap resolved: "
                             + "removed \(videoPackets) video + \(audioPackets) audio packets "
                             + "across \(String(format: "%.2f", videoSeconds))s; "
@@ -3396,7 +3396,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let dts = packet.pointee.dts == Int64.min ? "missing" : String(packet.pointee.dts)
         let pts = packet.pointee.pts == Int64.min ? "missing" : String(packet.pointee.pts)
         let keyframe = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
-        EngineLog.emit("[HLSSegmentProducer] live damaged packet: stream=\(stream.rawValue) action=\(action.rawValue) "
+        EngineLog.emitLazy("[HLSSegmentProducer] live damaged packet: stream=\(stream.rawValue) action=\(action.rawValue) "
             + "count=\(count) dts=\(dts) pts=\(pts) keyframe=\(keyframe)", category: .session)
     }
 
@@ -3415,7 +3415,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func logVideoPacketProgress(_ sample: LiveReplaySample?) {
         guard let sample, sample.signature.stream == .video,
               let gap = admittedVideoProgress.observe(sample.seconds) else { return }
-        EngineLog.emit("[VideoPacketProgress] event=gap route=native previous=\(String(format: "%.3f", gap.previous)) dts=\(String(format: "%.3f", sample.seconds)) gap=\(String(format: "%.3f", gap.seconds)) cadence=\(String(format: "%.3f", gap.cadence))", category: .session)
+        EngineLog.emitLazy("[VideoPacketProgress] event=gap route=native previous=\(String(format: "%.3f", gap.previous)) dts=\(String(format: "%.3f", sample.seconds)) gap=\(String(format: "%.3f", gap.seconds)) cadence=\(String(format: "%.3f", gap.cadence))", category: .session)
     }
 
     /// AE#514: the video stream and the audio stream this session plays, on the source axis the engine
@@ -3556,7 +3556,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     videoStreamIndex: videoStreamIndex, codecpar: codecpar, framing: a53NALFraming)
             }
             if fieldJoiner != nil {
-                EngineLog.emit("[HLSSegmentProducer] AE#1070 H.264 SPS allows field pictures: joining "
+                EngineLog.emitLazy("[HLSSegmentProducer] AE#1070 H.264 SPS allows field pictures: joining "
                                + "field pairs into one sample each", category: .session)
             }
         }
@@ -3579,13 +3579,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
             : sideAudioDemuxer != nil ? (.separateAudioSource, "the audio comes from a separate source")
             : nil
         if let skip {
-            EngineLog.emit("[FelCurves] fold not armed: \(skip.text); a FEL source keeps the mode 2 mapping",
+            EngineLog.emitLazy("[FelCurves] fold not armed: \(skip.text); a FEL source keeps the mode 2 mapping",
                            category: .session)
             onFelFoldState?(.off(skip.reason))
             return nil
         }
         guard let stream = demuxer.stream(at: videoStreamIndex) else {
-            EngineLog.emit("[FelCurves] fold not armed: no video stream to read; a FEL source keeps the mode 2 "
+            EngineLog.emitLazy("[FelCurves] fold not armed: no video stream to read; a FEL source keeps the mode 2 "
                            + "mapping", category: .session)
             onFelFoldState?(.failed)
             return nil
@@ -3617,7 +3617,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let pts = packet.pointee.pts, dts = packet.pointee.dts
         guard SourceTimestampBounds.sanitize(packet), !implausibleTimestampLogged else { return }
         implausibleTimestampLogged = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] source packet on stream \(packet.pointee.stream_index) carries an "
             + "out-of-range timestamp (pts=\(pts) dts=\(dts)), treated as unset",
             category: .session
@@ -3637,7 +3637,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         mergeEpochs.observe(source, micros: micros)
         let after = (mergeEpochs.mainEpoch, mergeEpochs.sideEpoch, mergeEpochs.sideOffsetMicros)
         guard before != after else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] merge clock run: \(source == .main ? "video" : "audio") at "
             + String(format: "%.3f", Double(micros) / 1_000_000) + "s, runs video=\(after.0) "
             + "audio=\(after.1), audio offset " + String(format: "%.3f", Double(after.2) / 1_000_000) + "s",
@@ -3742,7 +3742,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             now: Date(), servingOutageRunway: outageRunwayProvider?() ?? false) else { return }
         switch decision {
         case .holdForOutageRunway(let w):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] #446 outage hold "
                 + "\(w.consecutiveHolds)/\(Self.liveSlowDeliveryMaxHolds): nothing cut for "
                 + "\(Int(w.stalledFor))s (rate=\(String(format: "%.1f", w.readRate))pkt/s), and the "
@@ -3751,7 +3751,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 category: .session
             )
         case .holdForSlowDelivery(let w):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] slow live delivery hold "
                 + "\(w.consecutiveHolds)/\(Self.liveSlowDeliveryMaxHolds): video PTS "
                 + "+\(String(format: "%.1f", w.videoPtsAdvanceSeconds))s in \(Int(w.stalledFor))s "
@@ -3761,7 +3761,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             )
         case .exitForRetune(let w):
             watchdog.performExit {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     (w.everProduced
                      ? "[HLSSegmentProducer] no-cut stall: no segment finalized for "
                      : "[HLSSegmentProducer] #446 the join never cut anything: nothing produced in ")
@@ -3809,7 +3809,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pumpUnwinding = false
         pumpRelaxationRate.suspend()
         pthread_set_qos_class_self_np(pumpQoSCurrent, 0)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] pump thread qos=\(QoSClass.name(qos_class_self()))",
             category: .session
         )
@@ -3904,7 +3904,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // rotation trigger is the keyframe SPS/PPS compare below, not this path.
                         if !loggedFirstVideoNewExtradata {
                             loggedFirstVideoNewExtradata = true
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] diag: demuxer emitted AV_PKT_DATA_NEW_EXTRADATA (\(sdSize) B) "
                                 + "on video PID stream=\(videoStreamIndex)",
                                 category: .session
@@ -3919,7 +3919,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             // emitted at all). This side-data hit just brings the cut forward by up to one keyframe.
                             pendingDiscontinuityFlag = true
                             pendingForceCutFlag = true
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] in-band video extradata change #\(codecParamChangeCount) "
                                 + "(\(sdSize) B) signaled via side data; forcing a discontinuity cut "
                                 + "(rotation handled by the keyframe parameter-set compare)",
@@ -3936,7 +3936,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                    let data = packet.pointee.data, packet.pointee.size > 0,
                    let mismatch = vodH264Configuration?.observe(
                     UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)), lengthSize: size) {
-                    EngineLog.emit("[HLSSegmentProducer] \(mismatch.summary); stopping stale-init VOD epoch=\(epoch)",
+                    EngineLog.emitLazy("[HLSSegmentProducer] \(mismatch.summary); stopping stale-init VOD epoch=\(epoch)",
                                    category: .session)
                     exitReason = .videoConfigurationChanged(summary: mismatch.summary)
                     break readLoop
@@ -3955,7 +3955,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                    demuxer.isVideoStream(pktStreamIdx),
                    // Mid-stream demuxer codecpar is unparsed (width 0); only switch on a keyframe with in-band SPS/PPS.
                    let adConfig = extractAdVideoConfig(packet) {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] SSAI video program switch: "
                         + "videoStreamIndex \(videoStreamIndex) → \(pktStreamIdx) "
                         + "(ad/program \(adConfig.width)x\(adConfig.height) on a new video PID)",
@@ -4120,7 +4120,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                           restartTargetVideoPts == Int64.min || !isLive,
                           !pregateAudioOverflowLogged {
                     pregateAudioOverflowLogged = true
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSSegmentProducer] pre-gate audio buffer hit the "
                         + "\(Self.maxPregateAudioBufferBytes)-byte / \(Self.maxPregateAudioBufferEntries)-entry "
                         + "cap; dropping further leading audio "
@@ -4158,7 +4158,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             oldShift: videoShiftPts,
                             fallbackDurationPts: videoFallbackDurationPts
                         )
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] video timeline rebase (\(isLive ? "live" : "sequential")): "
                             + "jumpTicks=\(jumpTicks) srcDts=\(packet.pointee.dts) "
                             + "lastSrcDts=\(lastVideoSourceDts) oldShift=\(videoShiftPts) "
@@ -4167,7 +4167,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         )
                         if packedSideAudioClock != nil {
                             // Synth clock free-runs; audio-side inherit will not apply here (timestamps never leap).
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] WARNING: live video rebase with a "
                                 + "packed-audio synth clock active; synthesized side-audio "
                                 + "timestamps do NOT follow the jump, A/V sync is lost from "
@@ -4237,7 +4237,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         }
                         resetLiveReplayGuardAtSeam(isVideoSeam: false)
                         if pendingAudioShiftOverride != nil {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] audio rebase: discarding stale shift override (new boundary)",
                                 category: .session
                             )
@@ -4277,7 +4277,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 let maxOverlapTicks = rebased.maxOverlapTicks
                                 if rebased.reanchored {
                                     newShift = rebased.shift
-                                    EngineLog.emit(
+                                    EngineLog.emitLazy(
                                         "[HLSSegmentProducer] audio rebase inherit re-anchored: "
                                         + "candidate=\(candidate) overlap=\(overlapTicks) ticks "
                                         + "exceeds \(maxOverlapTicks) (implausible reset)",
@@ -4293,7 +4293,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             lastIndependentAudioRebase = (packet.pointee.dts, Date())
                         }
                         pendingAudioInheritSeamOut = nil
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] audio timeline rebase (\(isLive ? "live" : "sequential")): "
                             + "jumpTicks=\(jumpTicks) srcDts=\(packet.pointee.dts) "
                             + "lastSrcDts=\(lastAudioSourceDts) oldShift=\(audioShiftPts) "
@@ -4319,7 +4319,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 bridge.noteTimelineJump(
                                     deltaSeconds: Double(driftTicks) * tbSec
                                 )
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] audio rebase corrected via bridge jump (drift=\(driftTicks) ticks)",
                                     category: .session
                                 )
@@ -4332,7 +4332,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                     packetDts: packet.pointee.dts, candidateShift: derivedShift, timeBase: tb)
                                 let overlapTicks = rebased.overlapTicks
                                 let applied = rebased.shift
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] audio rebase corrected to video-derived shift: "
                                     + "old=\(audioShiftPts) new=\(applied)"
                                     + (applied != derivedShift ? " (re-anchored, overlap \(overlapTicks) ticks)" : ""),
@@ -4342,7 +4342,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 lastAudioSourceDts = packet.pointee.dts - 1
                             }
                         } else {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] audio rebase: shift override expired unapplied",
                                 category: .session
                             )
@@ -4366,7 +4366,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         packet.pointee.dts = bumped
                         if !loggedFirstDtsBump {
                             loggedFirstDtsBump = true
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] video dts non-monotonic at source: "
                                 + "orig=\(original) lastValid=\(lastVideoSourceDts) "
                                 + "pts=\(packet.pointee.pts) → bumped to \(bumped)",
@@ -4378,7 +4378,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // rather than feed the muxer a bad combo.
                         if !loggedFirstDtsDrop {
                             loggedFirstDtsDrop = true
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] video dts unrecoverable, dropping: "
                                 + "orig=\(original) lastValid=\(lastVideoSourceDts) "
                                 + "pts=\(packet.pointee.pts)",
@@ -4404,7 +4404,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     packet.pointee.dts = SourceTimestampBounds.sum(lastAudioSourceDts, 1)
                     if !loggedFirstAudioDtsBump {
                         loggedFirstAudioDtsBump = true
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] audio dts non-monotonic at source: "
                             + "orig=\(original) lastValid=\(lastAudioSourceDts) → bumped to \(packet.pointee.dts)",
                             category: .session
@@ -4489,7 +4489,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 lastPregateVideoLog = pregateVideoDropCount
                                 let awaiting = (isKey && targetSatisfied && liveH264AnnexBJoin)
                                     ? "SPS/PPS + entry-point access unit" : "video keyframe"
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] still waiting for \(awaiting): "
                                     + "dropped=\(pregateVideoDropCount) (keyframes=\(pregateKeyDropCount)) "
                                     + "lastDts=\(packet.pointee.dts) lastPts=\(packet.pointee.pts) "
@@ -4504,7 +4504,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             // Live bounded wait: mis-flagged TS would starve forever. VOD keeps unbounded wait.
                             if isLive, let started = pregateWaitStart,
                                Date().timeIntervalSince(started) > Self.liveKeyframeGateTimeoutSeconds {
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] live keyframe gate timed out after "
                                     + "\(Int(Self.liveKeyframeGateTimeoutSeconds))s "
                                     + "(dropped=\(pregateVideoDropCount), keyframes=\(pregateKeyDropCount)); "
@@ -4545,7 +4545,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         if let joinConfig,
                            videoConfig.codecpar.pointee.width == 0 || videoConfig.codecpar.pointee.height == 0 {
                             pendingJoinVideoConfig = joinConfig
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] live join: reconstructed video config "
                                 + "\(joinConfig.width)x\(joinConfig.height) from in-band SPS/PPS "
                                 + "(probe codecpar was 0x0)",
@@ -4581,7 +4581,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             )
                             audioWaitForVideo = false
                         }
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] video gate open: "
                             + "actual=\(firstActualVideoDts) "
                             + "anchorPts=\(firstActualVideoPts) "
@@ -4637,7 +4637,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                            packet.pointee.pts < firstActualVideoPts {
                             if !loggedFirstLeadingDrop {
                                 loggedFirstLeadingDrop = true
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] drop pre-keyframe "
                                     + "leading B-frame: pts=\(packet.pointee.pts) "
                                     + "dts=\(packet.pointee.dts) "
@@ -4659,7 +4659,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                            let incoming = extractAdVideoConfig(packet),
                            Self.parameterSetsDiverged(active: activeMuxerVideoExtradata, incoming: incoming.extradata) {
                             samePIDReinitCount += 1
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] same-PID in-band parameter-set change #\(samePIDReinitCount) "
                                 + "on video PID stream=\(videoStreamIndex) "
                                 + "(\(incoming.width)x\(incoming.height), "
@@ -4681,7 +4681,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         pregateAudioDropCount += 1
                         if pregateAudioDropCount - lastPregateAudioLog >= Self.pregateLogInterval {
                             lastPregateAudioLog = pregateAudioDropCount
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] audio waiting for video gate: "
                                 + "dropped=\(pregateAudioDropCount) "
                                 + "lastDts=\(packet.pointee.dts) baseIndex=\(baseIndex)",
@@ -4700,7 +4700,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             if audioGateWaitStart == nil { audioGateWaitStart = Date() }
                             if let started = audioGateWaitStart,
                                Date().timeIntervalSince(started) > Self.liveAudioGateTimeoutSeconds {
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] live audio gate timed out after "
                                     + "\(Int(Self.liveAudioGateTimeoutSeconds))s "
                                     + "(dropped=\(pregateAudioDropCount) dts=\(packet.pointee.dts) "
@@ -4714,7 +4714,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             pregateAudioDropCount += 1
                             if pregateAudioDropCount - lastPregateAudioLog >= Self.pregateLogInterval {
                                 lastPregateAudioLog = pregateAudioDropCount
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] audio waiting for target dts: "
                                     + "dropped=\(pregateAudioDropCount) "
                                     + "lastDts=\(packet.pointee.dts) "
@@ -4763,7 +4763,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             ? Double(gapInAudioTb) * Double(audioTb.num) * 1000.0 / Double(audioTb.den)
                             : 0
                         self.setLastAVGapMs(gapMs)
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] audio gate open: "
                             + "actual=\(firstActualAudioDts) "
                             + "target=\(restartTargetAudioDts) "
@@ -4773,7 +4773,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             category: .session
                         )
                         if abs(gapMs) > 50 {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] WARNING: audio gate "
                                 + "opened \(String(format: "%.1f", gapMs)) ms "
                                 + "after video gate (baseIndex=\(baseIndex)). "
@@ -4798,7 +4798,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             pendingForceCutFlag = true
                             if !loggedFirstDiscontinuity {
                                 loggedFirstDiscontinuity = true
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] live PTS discontinuity detected: "
                                     + "prevRawPts=\(lastRawVideoPts) rawPts=\(rawPts) "
                                     + "delta=\(String(format: "%.2f", deltaSeconds))s "
@@ -4831,7 +4831,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 if !isVideoPkt, packet.pointee.dts != Int64.min, packet.pointee.dts < 0 {
                     droppedLeadingAudioCount += 1
                     if droppedLeadingAudioCount == 1 {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] dropping leading audio before the video anchor "
                             + "(out dts=\(packet.pointee.dts)); the output timeline starts at 0",
                             category: .session
@@ -4851,7 +4851,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let sourceMetadata = captureSourceMetadata(packet)
                     if !loggedFirstVideoPktInfo {
                         loggedFirstVideoPktInfo = true
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] first video pkt: "
                             + "dts=\(packet.pointee.dts) pts=\(packet.pointee.pts) "
                             + "duration=\(packet.pointee.duration) size=\(packet.pointee.size) "
@@ -4881,7 +4881,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                packet, framing: a53NALFraming) {
                             loggedEnhancementLayerType = true
                             if elType == "FEL" {
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] DV P7 source carries a Full Enhancement Layer (FEL); "
                                     + "it is discarded in the P8.1 conversion, so some highlight/detail refinement "
                                     + "is lost versus a native P7 player",
@@ -4893,7 +4893,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             packet, framing: a53NALFraming) {
                             if !loggedP7ConversionFailure {
                                 loggedP7ConversionFailure = true
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[HLSSegmentProducer] DV P7->8.1 conversion failed for a packet; dropped the RPU. "
                                     + "Inside a Dolby Vision run the frame carries the previous RPU, "
                                     + "else it degrades to the HDR10 base",
@@ -4905,7 +4905,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     if rpuGapFiller?.process(packet, isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0) == .filled,
                        !loggedRPUGapFill {
                         loggedRPUGapFill = true
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSSegmentProducer] Dolby Vision frame without an RPU (pts=\(packet.pointee.pts)); "
                             + "carrying the previous RPU onto it and every later gap, or AVPlayer drops the frame "
                             + "and all that reference it",
@@ -5005,7 +5005,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             let planSrc: Int64? = (localI >= 0 && localI < segmentBoundaries.count)
                                 ? segmentBoundaries[localI] : nil
                             let tb = sourceVideoTbSeconds
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] #65 ledger seg-\(prevSeg) base=\(baseIndex) "
                                 + "itemAxis=\(String(format: "%.3f", Double(outDts) * tb))s "
                                 + "sourceStart=\(String(format: "%.3f", Double(srcDts) * tb))s "
@@ -5059,7 +5059,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         do {
                             flacPackets = try bridge.feed(packet: packet)
                         } catch {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[HLSSegmentProducer] audio bridge.feed failed at pkt#\(packetsRead): \(error)",
                                 category: .session
                             )
@@ -5112,7 +5112,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             let stopped = shouldStop
             stateLock.unlock()
             if stopped { exitReason = .stopRequested }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] demuxer.readPacket threw: \(error)",
                 category: .session
             )
@@ -5170,7 +5170,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         transcodeStage = nil
         if let joiner = fieldJoiner {
             if joiner.pairsJoined > 0 || joiner.unpairedFields > 0 {
-                EngineLog.emit("[HLSSegmentProducer] AE#1070 field pairs joined=\(joiner.pairsJoined) "
+                EngineLog.emitLazy("[HLSSegmentProducer] AE#1070 field pairs joined=\(joiner.pairsJoined) "
                                + "unpaired=\(joiner.unpairedFields)", category: .session)
             }
             joiner.reset()
@@ -5236,7 +5236,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             discardSessionMuxer()
         }
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - pumpStart.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] pump finished: reason=\(exitReason) "
             + "packetsRead=\(packetsRead) "
             + "packetsWritten=\(packetsWrittenCount) lastError=\(lastError) "
@@ -5304,7 +5304,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             + "video at \(String(format: "%.3f", videoEnd))s, segment from \(String(format: "%.3f", segmentStart))s"
         // A stand-in sample entry (the APAC bed behind ALAC) describes a codec the fill cannot match.
         if audio.bridge?.soundSampleEntryOverride != nil {
-            EngineLog.emit("[HLSSegmentProducer] AE#847 audio tail not padded (\(describe)): "
+            EngineLog.emitLazy("[HLSSegmentProducer] AE#847 audio tail not padded (\(describe)): "
                            + "the track is a stand-in for its real codec", category: .session)
             return
         }
@@ -5319,10 +5319,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             trackedPacketFree(&pkt)
         }) {
         case .unavailable(let reason):
-            EngineLog.emit("[HLSSegmentProducer] AE#847 audio tail not padded (\(describe)): \(reason)",
+            EngineLog.emitLazy("[HLSSegmentProducer] AE#847 audio tail not padded (\(describe)): \(reason)",
                            category: .session)
         case .streamed(let encoder, _):
-            EngineLog.emit("[HLSSegmentProducer] AE#847 audio tail padded with \(written) silent \(encoder) frame(s) "
+            EngineLog.emitLazy("[HLSSegmentProducer] AE#847 audio tail padded with \(written) silent \(encoder) frame(s) "
                            + "from \(String(format: "%.3f", span.start))s (\(describe))"
                            + (span.capped ? ", capped at \(Int(AudioTailPadding.maxFillSeconds))s" : ""),
                            category: .session)
@@ -5364,10 +5364,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // Once per producer: an Opus DTX track has a hole at every pause, and the reason never changes.
             guard !loggedUnfillableAudioHole else { break }
             loggedUnfillableAudioHole = true
-            EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+            EngineLog.emitLazy("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
                            + "not filled: \(reason) (later holes of this run not logged)", category: .session)
         case .streamed(let encoder, _):
-            EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+            EngineLog.emitLazy("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
                            + "filled with \(written) silent \(encoder) frame(s)", category: .session)
         }
     }
@@ -5400,7 +5400,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 onAudioHole?(hole.from, hole.to)
                 return true
             case .intact:
-                EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", hole.from))-"
+                EngineLog.emitLazy("[HLSSegmentProducer] audio hole \(String(format: "%.3f", hole.from))-"
                                + "\(String(format: "%.3f", hole.to))s: the video played through it, no skip",
                                category: .session)
                 return true
@@ -5654,7 +5654,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // #369: this rc used to be dropped on the floor; the field failure (movenc rejecting a
             // wrap-scale sample duration) was only findable through libav's own stderr line.
             loggedVideoWriteFailure = true
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] #369 video packet write failed rc=\(write.rc) "
                 + "dts=\(packet.pointee.dts) duration=\(packet.pointee.duration) (muxer TB; "
                 + "first occurrence only)",
@@ -5888,7 +5888,7 @@ extension HLSSegmentProducer: LiveRecordingHost {
             // the main demuxer already used for video. The writer maps packets by source index, so
             // a collision would route audio into the video stream. Refuse instead.
             if audioIndex == videoIndex, sideAudioDemuxer != nil {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] recording refused: the side audio demuxer reuses source "
                     + "stream index \(audioIndex), which the video stream already holds",
                     category: .session

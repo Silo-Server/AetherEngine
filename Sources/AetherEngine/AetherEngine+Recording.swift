@@ -62,7 +62,7 @@ public extension AetherEngine {
                                                       durationSeconds: 0))
         startRecordingProgressTimer()
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Recording] started route=\(route.rawValue) streams=\(descriptors.count) "
             + "url=\(url.lastPathComponent)",
             category: .session
@@ -130,7 +130,7 @@ extension AetherEngine {
             guard let self, self.recordingGeneration == generation else { return }
             if let failure {
                 self.recordingState = .failed(failure)
-                EngineLog.emit("[Recording] failed: \(failure)", category: .session)
+                EngineLog.emitLazy("[Recording] failed: \(failure)", category: .session)
             } else {
                 self.recordingState = .ended(reason)
             }
@@ -153,7 +153,7 @@ extension AetherEngine {
     /// Called from the writer's failure callback, already hopped to the main actor.
     func recordingDidFail(_ failure: RecordingFailure, generation: UInt64) {
         guard activeRecording != nil, generation == recordingGeneration else {
-            EngineLog.emit("[Recording] failure of an earlier recording ignored: \(failure)",
+            EngineLog.emitLazy("[Recording] failure of an earlier recording ignored: \(failure)",
                            category: .session)
             return
         }
@@ -162,7 +162,7 @@ extension AetherEngine {
         activeRecording = nil
         stopRecordingProgressTimer()
         recordingState = .failed(failure)
-        EngineLog.emit("[Recording] failed: \(failure)", category: .session)
+        EngineLog.emitLazy("[Recording] failed: \(failure)", category: .session)
     }
 
     func startRecordingProgressTimer() {

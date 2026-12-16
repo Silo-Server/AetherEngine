@@ -162,7 +162,7 @@ extension HLSVideoEngine {
         }
         let peek = Self.trueHDMajorSyncVerdict(demuxer: audioDemuxer, streamIndex: streamIndex)
         if peek.isAtmos == true { audioStream.pointee.codecpar.pointee.profile = AV_PROFILE_TRUEHD_ATMOS }
-        EngineLog.emit("[HLSVideoEngine] \(peek.summary)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] \(peek.summary)", category: .session)
     }
 
     /// Whether a track is the one `trueHDMajorSyncVerdict` exists for: TrueHD whose profile the probe
@@ -229,14 +229,14 @@ extension HLSVideoEngine {
             if rendering != .off,
                let source = Self.objectAudioSource(codecID: par.codec_id, profile: par.profile),
                !source.isBuiltIn {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] \(source.name) rendering requested but not built in (\(source.traitName) "
                     + "trait off); keeping the channel bridge",
                     category: .session
                 )
             } else if par.codec_id == AV_CODEC_ID_TRUEHD {
                 if rendering != .off {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] object rendering requested but TrueHD is not 48 kHz Atmos "
                         + "(profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge",
                         category: .session
@@ -245,21 +245,21 @@ extension HLSVideoEngine {
                     // The host's choice, not a failure, but the one a missing-heights report turns on:
                     // the channel bridge plays the 7.1 presentation, where the objects are mixed into
                     // the floor channels.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] TrueHD Atmos with objectAudioRendering off; the channel bridge "
                         + "carries the 7.1 presentation, with the objects mixed into the floor channels",
                         category: .session
                     )
                 }
             } else if par.codec_id == AV_CODEC_ID_DTS, objectAudioRendering != .off, !rendersDTSXObjectAudio {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] DTS:X rendering is off for this load (rendersDTSXObjectAudio false); "
                     + "keeping the channel bridge",
                     category: .session
                 )
             } else if par.codec_id == AV_CODEC_ID_DTS, rendering != .off {
                 // Lossy DTS has no DTS:X to render; only the lossless profiles reach the DTS:X decoder.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] object rendering requested but DTS is not 48 kHz DTS-HD Master Audio "
                     + "(profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge",
                     category: .session
@@ -268,7 +268,7 @@ extension HLSVideoEngine {
             return nil
         }
         if let asked = rendering.layout, asked != layout {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] DTS:X is rendered into \(layout.rawValue) instead of \(asked.rawValue), "
                 + "the smallest bed that carries its channels one to one",
                 category: .session
@@ -277,14 +277,14 @@ extension HLSVideoEngine {
         // VOD only: the live reopen and splice paths re-time the bridge in ways this one's encoder
         // latency and fixed packet stamping do not follow.
         guard !isLiveSession else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] \(source.name) rendering is VOD only; keeping the channel bridge on this live session",
                 category: .session
             )
             return nil
         }
         guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] \(source.name) rendering needs OS 26 (APAC encoder API); keeping the channel bridge",
                 category: .session
             )
@@ -336,7 +336,7 @@ extension HLSVideoEngine {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
                 switch verdict {
                 case .renders(let presentation):
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] DTS-HD MA track is DTS:X \(presentation) (first frame, "
                         + "\(String(format: "%.0f", ms)) ms)",
                         category: .session
@@ -346,14 +346,14 @@ extension HLSVideoEngine {
                     decoder = dtsx
                     audioIsConfirmedDTSX = true
                 case .refused(let reason):
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] DTS-HD MA track is not DTS:X this engine renders (\(reason)); "
                         + "keeping the channel bridge",
                         category: .session
                     )
                     return nil
                 case nil:
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] no DTS:X verdict within \(Self.dtsxVerdictPacketBudget) packets or "
                         + "\(Self.dtsxVerdictByteBudget >> 20) MiB; keeping the channel bridge",
                         category: .session
@@ -370,7 +370,7 @@ extension HLSVideoEngine {
                 binaural: audioShaping.isBinauralOnly,
                 shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] ERROR: \(source.name) rendering unavailable (\(error)); keeping the channel bridge",
                 category: .session
             )
@@ -418,7 +418,7 @@ extension HLSVideoEngine {
             case .dtsHDMasterAudio:
                 rendering = "bed and heights routed one to one into \(layout.rawValue)"
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] \(source.name): \(rendering), delivered as \(bridge.hlsCodecs) "
                 + (bridge.binaural ? "(binaural stereo for headphones, 24-bit PCM)"
                    : "(\(bridge.format == .lpcm ? "lossless 24-bit PCM" : "lossy"))")
@@ -427,7 +427,7 @@ extension HLSVideoEngine {
             )
             return producer
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] \(bridge.format == .lpcm ? "PCM" : "APAC") producer header write failed (\(error)); keeping the channel bridge",
                 category: .session
             )

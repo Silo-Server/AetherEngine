@@ -615,7 +615,7 @@ extension HLSVideoEngine {
         }
 
         guard let vps = sets.vps, let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] in-band parameter-set scan found none: "
                 + "packets=\(packetsScanned) vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)",
                 category: .session
@@ -653,7 +653,7 @@ extension HLSVideoEngine {
         }
 
         guard let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] in-band H.264 parameter-set scan found none: "
                 + "packets=\(packetsScanned) sps=\(sets.sps != nil) pps=\(sets.pps != nil)",
                 category: .session
@@ -770,7 +770,7 @@ extension HLSVideoEngine {
                let record = VideoConfigRecord.fromAnnexB(
                    canonical ?? source, codecID: codecID,
                    width: codecpar.pointee.width, height: codecpar.pointee.height) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] #365 HEVC on Annex-B packets: the muxer gets a length-prefixed "
                     + "record (\(source.count) B → \(record.count) B) and converts the samples itself, "
                     + "keeping their in-band parameter sets",
@@ -780,7 +780,7 @@ extension HLSVideoEngine {
                 result.convertsAnnexBSamples = true
                 return result
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #365 the muxer will reformat this track's samples and the packets "
                 + "are \(framing == nil ? "not conclusively framed" : "Annex B"); the muxer builds the "
                 + "config record itself out of \(source.count) B of Annex B "
@@ -799,14 +799,14 @@ extension HLSVideoEngine {
             source, codecID: codecID,
             width: codecpar.pointee.width, height: codecpar.pointee.height)
         else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] #365 Annex-B config record on a length-prefixed source, but no "
                 + "config record could be built from it (\(source.count) B); the muxer will empty "
                 + "the video samples", category: .session
             )
             return VideoFramingNormalization(extradataOverride: nil, measuredFraming: framing)
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] #365 converted the Annex-B config record to a length-prefixed one: "
             + "\(source.count) B → \(record.count) B; source packets are length-prefixed, so the "
             + "muxer must not run its Annex-B converter over them",
@@ -851,7 +851,7 @@ extension HLSVideoEngine {
         } else {
             framing = nil
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] video NAL framing probe: inspected=\(inspected) "
             + "lengthPrefixed=\(lengthPrefixed) annexB=\(annexB) → "
             + "\(framing.map { "\($0)" } ?? "inconclusive")",

@@ -285,7 +285,7 @@ extension HLSVideoEngine {
     }
 
     private func logForcedRouteYieldsToHDR10Plus(profile: String) {
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] Sodalite#245: HEVC DV Profile \(profile) carries HDR10+ and the host prefers it; "
             + "keeping the native route instead of the AE#455 Profile 5 packaging",
             category: .session
@@ -304,7 +304,7 @@ extension HLSVideoEngine {
             // AVC+DV P9: no Apple AVC+DV decoder; strip dvcC so muxer writes clean avc1 (dvvC trips -11868).
             let hasDV = doviConfigRecord(from: codecpar) != nil
             if hasDV {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] AVC+DV (Profile 9) detected; "
                     + "no Apple AVC+DV decoder, playing Rec.709 base as "
                     + "plain avc1 (DV config stripped)",
@@ -337,7 +337,7 @@ extension HLSVideoEngine {
                     colorMatrix: codecpar.pointee.color_space)
             } ?? false
             if presentsBaseLayer, let r = sourceRecord {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] AV1 DV Profile \(r.dv_profile) compat=\(r.dv_bl_signal_compatibility_id): "
                     + "presenting the base layer only (dolbyVisionHandling=baseLayerOnly), plain av01, "
                     + "dvcC stripped, no SUPPLEMENTAL-CODECS",
@@ -413,7 +413,7 @@ extension HLSVideoEngine {
             case .none, .av1Profile102:
                 // P10.2 (SDR-compat base): no Apple P10.2 DV decoder; strip dvcC and play as plain av01.
                 if dvVariant == .av1Profile102 {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] AV1 DV Profile 10.2 (SDR base) "
                         + "detected; not DV-routable, playing Rec.709 base "
                         + "as plain av01 (DV config stripped)",
@@ -472,7 +472,7 @@ extension HLSVideoEngine {
             record: sourceDVRecord.map { Int($0.dv_profile) }, rpu: dolbyVisionRPUProfile)
         if let corrected = correctedDVProfile {
             dvRecord?.dv_profile = UInt8(corrected)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#532: DV Profile 5 record contradicted by its own RPU "
                 + "(RPU reads profile \(corrected)); serving it as Profile \(corrected), not as "
                 + "Profile 5. A Profile 5 RPU cannot carry a residual or an NLQ",
@@ -485,7 +485,7 @@ extension HLSVideoEngine {
             let cp = Int(codecpar.pointee.color_primaries.rawValue)
             let trc = Int(codecpar.pointee.color_trc.rawValue)
             let csp = Int(codecpar.pointee.color_space.rawValue)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] DV source: profile=\(r.dv_profile) "
                 + "compat=\(r.dv_bl_signal_compatibility_id) "
                 + "level=\(r.dv_level) rpu=\(r.rpu_present_flag) "
@@ -512,7 +512,7 @@ extension HLSVideoEngine {
             // decoder reads YCbCr as IPT and the picture comes out green / violet. Said out loud on the
             // default route, because the fix is a host option and the host has to know to offer it.
             if dvVariant == .profile5, vuiNamesYCbCrBase, dolbyVisionHandling == .automatic {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] DV Profile 5 record over a BT.2020 YCbCr VUI "
                     + "(trc=\(codecpar.pointee.color_trc.rawValue) matrix=\(codecpar.pointee.color_space.rawValue)); "
                     + "a genuine Profile 5 leaves both unspecified. If the picture is green / violet the record "
@@ -540,7 +540,7 @@ extension HLSVideoEngine {
                 case .profile81, .profile7: baseRange = .pq
                 default: baseRange = manifestVideoRange(codecpar)
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] DV Profile \(recordProfile) compat=\(recordCompat): presenting the "
                     + "\(baseRange.rawValue) base layer only (dolbyVisionHandling=baseLayerOnly), plain hvc1, "
                     + "dvcC stripped, no SUPPLEMENTAL-CODECS"
@@ -592,7 +592,7 @@ extension HLSVideoEngine {
             // lhvC nothing declares their layer. The record rewrite also moves the version from 3.0 to
             // 1.0: VideoToolbox refuses a Profile 5 record that says 3.0 (-12910, measured on macOS 27
             // against a real Profile 20 sample, every other box and the samples ruled out one by one).
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] DV Profile 20 (MV-HEVC) in 2D: serving the base view as Profile 5 "
                 + "(dvh1, dvcC profile=5 version=1.0, CODECS=dvh1.05.\(dvLevelStr)), second view skipped",
                 category: .session
@@ -635,7 +635,7 @@ extension HLSVideoEngine {
                 logForcedRouteYieldsToHDR10Plus(profile: "8.1")
             }
             if !effectiveDvMode && forceDolbyVisionOnNonDVDisplay && !forcedDolbyVisionYieldsToHDR10Plus {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] AE#455: serving HEVC DV Profile 8.1 as Profile 5 "
                     + "(dvh1 sample entry, dvcC profile=5 compat=0, CODECS=dvh1.05.\(dvLevelStr)) "
                     + "so AVPlayer composes the RPU on a display without Dolby Vision",
@@ -664,7 +664,7 @@ extension HLSVideoEngine {
             let doviConfig: MP4SegmentMuxer.DoviConfigPolicy =
                 needsCompatRewrite ? .rewriteToProfile81 : .keep
             if needsCompatRewrite {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] HEVC DV Profile 8 with invalid compat="
                     + "\(compat) (\"P8.6\"); normalizing container dvcC to "
                     + "P8.1 (compat=1)",
@@ -726,7 +726,7 @@ extension HLSVideoEngine {
                 logForcedRouteYieldsToHDR10Plus(profile: "7 (converted to 8.1)")
             }
             if !effectiveDvMode && forceDolbyVisionOnNonDVDisplay && !forcedDolbyVisionYieldsToHDR10Plus {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] AE#455: serving HEVC DV Profile 7 (converted to 8.1) as Profile 5 "
                     + "(dvh1 sample entry, dvcC profile=5 compat=0, CODECS=dvh1.05.\(dvLevelStr)) "
                     + "so AVPlayer composes the RPU on a display without Dolby Vision",
@@ -758,7 +758,7 @@ extension HLSVideoEngine {
         case .none, .profile82:
             // P8.2 (SDR-compat base): no Apple P8.2 DV decoder; strip dvcC and play as plain hvc1.
             if dvVariant == .profile82 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVideoEngine] HEVC DV Profile 8.2 (SDR base) "
                     + "detected; not DV-routable, playing Rec.709 base as "
                     + "plain hvc1 (DV config stripped)",

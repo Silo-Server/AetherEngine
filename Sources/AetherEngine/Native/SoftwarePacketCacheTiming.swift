@@ -184,7 +184,7 @@ final class SoftwarePacketCacheTiming: SoftwarePacketCacheTimingSource, @uncheck
         if sawKey { pairs += 1 }
         if !calibrated, entry.key, keyPictures >= 2, pairs >= 16 {
             calibrated = true
-            EngineLog.emit("[SWCacheClock] calibrated=1 offsetTicks=\(delta) pairs=\(pairs)", category: .swPlayback)
+            EngineLog.emitLazy("[SWCacheClock] calibrated=1 offsetTicks=\(delta) pairs=\(pairs)", category: .swPlayback)
         }
     }
 

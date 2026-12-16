@@ -150,7 +150,7 @@ final class MP4SegmentMuxer {
     static func installingSoundSampleEntry(_ entry: Data?, in initBytes: Data) -> Data {
         guard let entry else { return initBytes }
         if let replaced = APACSampleEntry.replacingSoundSampleEntry(in: initBytes, with: entry) { return replaced }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] ERROR: audio sample entry override could not be installed "
             + "(no sound track in the \(initBytes.count) B init); AVPlayer will read the stand-in",
             category: .session
@@ -432,10 +432,10 @@ final class MP4SegmentMuxer {
         removesUHDPaddingCrop = Self.cropFreeConfiguration(for: video) != nil
         if removesUHDPaddingCrop {
             // A one-shot builder (I-frame, JPEG, preview) makes a muxer per keyframe: one line per session is enough.
-            EngineLog.emit("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in the init segment and in-band SPS, clap crops to 2160 (Apple TV hardware decode)", category: .session, level: isOneShot ? .verbose : .info)
+            EngineLog.emitLazy("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in the init segment and in-band SPS, clap crops to 2160 (Apple TV hardware decode)", category: .session, level: isOneShot ? .verbose : .info)
         }
         if !removesUHDPaddingCrop, Self.dropsSourceCleanAperture(for: video) {
-            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars", category: .session, level: isOneShot ? .verbose : .info)
+            EngineLog.emitLazy("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars", category: .session, level: isOneShot ? .verbose : .info)
         }
         // AE#561: the override, when there is one, is the record that reaches the sample entry. Both
         // carry the same width (the #19 rebuild keeps the source header's first 22 bytes), so this
@@ -491,7 +491,7 @@ final class MP4SegmentMuxer {
                     if let edited = AACPrimingEditList.installing(in: initBytes) {
                         initBytes = edited
                     } else {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (no sound track in the "
                             + "\(initBytes.count) B init, or it has an edts of its own)",
                             category: .session
@@ -502,7 +502,7 @@ final class MP4SegmentMuxer {
                     if let packed = StereoVideoSignal.installingViewPacking(packing, in: initBytes) {
                         initBytes = packed
                     } else {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[MP4SegmentMuxer] ERROR: no video sample entry in the \(initBytes.count) B init "
                             + "to carry the frame packing; the film plays 2D",
                             category: .session
@@ -596,7 +596,7 @@ final class MP4SegmentMuxer {
                 // Release-visible: which muxer carries which offset is the only way to tell "the host
                 // set it" from "the segments being served were cut with it", and a restart is what
                 // moves the session from one to the other.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[MP4SegmentMuxer] AE#464 cutting seg\(initialSegmentIndex)+ with audio delay "
                     + String(format: "%+.0f ms", audioDelaySeconds * 1000)
                     + " (\(audioDelayTicks) ticks @ \(muxerAudioTimeBase.den)/\(muxerAudioTimeBase.num))",
@@ -930,7 +930,7 @@ final class MP4SegmentMuxer {
            ) {
             truncatedVideoSamples += 1
             if truncatedVideoSamples <= 5 || truncatedVideoSamples % 100 == 0 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[MP4SegmentMuxer] #561 video sample at dts=\(packet.pointee.dts) carries an "
                     + "incomplete NAL chain: \(packet.pointee.size) bytes, \(complete) of them "
                     + "complete; cut to the last whole unit (#\(truncatedVideoSamples) this muxer)",
@@ -973,7 +973,7 @@ final class MP4SegmentMuxer {
                 }
                 shortHEVCHeadersRemoved += ranges.count
                 if shortHEVCHeadersRemoved <= 5 || shortHEVCHeadersRemoved % 100 == 0 {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[MP4SegmentMuxer] removed \(ranges.count) incomplete HEVC NAL header(s) "
                             + "at dts=\(packet.pointee.dts), preserving \(write) sample bytes", category: .session)
                 }
@@ -1079,7 +1079,7 @@ final class MP4SegmentMuxer {
         // this a no-op that only reports whether the option is reachable on this build.
         guard let priv = ctx.pointee.priv_data,
               av_opt_set(priv, "movflags", "+frag_discont", 0) >= 0 else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[MP4SegmentMuxer] AE#222 cannot re-arm +frag_discont on this build; skipping the moov prime "
                 + "(a prime without it would place the first real audio fragment at tfdt 0)",
                 category: .session
@@ -1109,7 +1109,7 @@ final class MP4SegmentMuxer {
 
         let rc = av_interleaved_write_frame(ctx, pkt)
         guard rc >= 0 else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[MP4SegmentMuxer] AE#222 moov prime write failed (\(rc)); first cut will defer instead",
                 category: .session
             )
@@ -1133,7 +1133,7 @@ final class MP4SegmentMuxer {
         _ = av_opt_set(ctx.pointee.priv_data, "movflags", "+frag_discont", 0)
 
         discardStagedFragmentBytes()
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] AE#222 moov primed from a \(frame.count) B audio frame; "
             + "primed fragment discarded",
             category: .session
@@ -1146,7 +1146,7 @@ final class MP4SegmentMuxer {
         guard ftruncate(fd, 0) == 0, lseek(fd, 0, SEEK_SET) == 0 else {
             // Leaving primed bytes in front of the real fragment would serve a segment with an out-of-place
             // audio sample; a wedge is recoverable, a mis-served segment is not.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[MP4SegmentMuxer] AE#222 could not discard the primed fragment (errno=\(errno)); wedging",
                 category: .session
             )
@@ -1218,7 +1218,7 @@ final class MP4SegmentMuxer {
         } catch {
             if Self.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
             // isWedged: splitter would silently discard next fragment bytes until the pump failed a cut later.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[MP4SegmentMuxer] open next staging file seg-\(nextIdx) FAILED: \(error)",
                 category: .session
             )
@@ -1428,7 +1428,7 @@ final class MP4SegmentMuxer {
             tag: tag
         ) else { return }
         codecpar.pointee.codec_tag = 0
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] audio codec_tag \(Self.fourCCDescription(tag)) is a source-container tag the "
             + "mp4 muxer rejects for \(avcodec_get_name(codecID).map { String(cString: $0) } ?? "?"); "
             + "cleared so the canonical sample entry is written (stream-copy stays available)",
@@ -1548,7 +1548,7 @@ final class MP4SegmentMuxer {
         var bytes = [UInt8](UnsafeBufferPointer(start: extradata, count: Int(codecpar.pointee.extradata_size)))
         bytes[0] = UInt8(repaired >> 8)
         bytes[1] = UInt8(repaired & 0xFF)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] FLAC STREAMINFO min_blocksize=\(minBlockSize) is illegal, "
             + "clamped to max_blocksize=\(maxBlockSize) so dfLa passes CoreMedia validation",
             category: .session

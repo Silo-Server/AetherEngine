@@ -292,6 +292,6 @@ enum SubtitleImageOCR {
         let first = !loggedFailure
         loggedFailure = true
         failureLock.unlock()
-        if first { EngineLog.emit("[SubtitleOCR] degraded: \(reason)", category: .engine) }
+        if first { EngineLog.emitLazy("[SubtitleOCR] degraded: \(reason)", category: .engine) }
     }
 }

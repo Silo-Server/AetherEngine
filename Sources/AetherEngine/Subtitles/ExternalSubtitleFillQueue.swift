@@ -92,7 +92,7 @@ final class ExternalSubtitleFillQueue: @unchecked Sendable {
                   let retry = retryJob(for: store) {
             retry.markPending()
             queued.insert(retry, at: 0)
-            EngineLog.emit("[AetherEngine] AE#984: a sidecar was picked after its fill failed; "
+            EngineLog.emitLazy("[AetherEngine] AE#984: a sidecar was picked after its fill failed; "
                            + "fetching it once more", category: .engine)
         }
         if let current = running, !Self.job(current.job, serves: store),

@@ -333,7 +333,7 @@ final class VideoToolboxOutputMetadataNormalizer: @unchecked Sendable {
         loggedFailure = true
         lock.unlock()
         if shouldLog {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HardwareVideoDecoder] unable to normalize immutable frame metadata",
                 category: .swPlayback
             )

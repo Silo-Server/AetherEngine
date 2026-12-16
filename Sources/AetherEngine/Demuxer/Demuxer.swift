@@ -669,7 +669,7 @@ public final class Demuxer: @unchecked Sendable {
         let container = openStageTimes[.containerOpened]
         let probed = openStageTimes[.streamsProbed] ?? (outcome == nil ? nil : DispatchTime.now())
         let streams = formatContext.map { Int($0.pointee.nb_streams) } ?? 0
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] open timings (\(openProfile.readerLabel)): connect \(ms(start, source)), "
             + "open_input \(ms(source ?? start, container)), find_stream_info \(ms(container, probed)), "
             + "total \(ms(start, probed)); \(streams) stream(s), probesize \(openProfile.probesize / 1_048_576) MiB, "
@@ -1006,7 +1006,7 @@ public final class Demuxer: @unchecked Sendable {
         if let ingest = source as? LiveIngestSourceInfo,
            let resolved = ingest.resolveSegmentFormatHint(abortingWhen: { self.isCloseRequested }) {
             if resolved != formatHint {
-                EngineLog.emit("[Demuxer] live ingest names its own demuxer: \(resolved) (hint was \(formatHint ?? "nil"))",
+                EngineLog.emitLazy("[Demuxer] live ingest names its own demuxer: \(resolved) (hint was \(formatHint ?? "nil"))",
                                category: .demux)
             }
             hint = resolved
@@ -1056,21 +1056,21 @@ public final class Demuxer: @unchecked Sendable {
             // AE#860: an extensionless URL whose opening response declared a disc image, or served
             // `application/octet-stream` over a volume signature at sector 16. Either is only a hint;
             // the disc readers confirm it, and a body that is no disc streams as before.
-            EngineLog.emit("[Demuxer] AE#860: the source declared a disc image type or carries a volume signature; trying the disc adapter", category: .demux)
+            EngineLog.emitLazy("[Demuxer] AE#860: the source declared a disc image type or carries a volume signature; trying the disc adapter", category: .demux)
             // A hint is no promise of a filesystem: a structure that does not parse falls back the
             // same way as none at all, where an `.iso` URL reports it.
             let openedDisc: Bool
             do {
                 openedDisc = try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
             } catch let error as DiscError {
-                EngineLog.emit("[Demuxer] AE#860: \(error) behind the hint", category: .demux)
+                EngineLog.emitLazy("[Demuxer] AE#860: \(error) behind the hint", category: .demux)
                 openedDisc = false
             }
             if openedDisc {
                 DiscImageMediaType.noteDiscImage(url)
                 return
             }
-            EngineLog.emit("[Demuxer] AE#860: no disc structure behind the hint; opening it as ordinary media", category: .demux)
+            EngineLog.emitLazy("[Demuxer] AE#860: no disc structure behind the hint; opening it as ordinary media", category: .demux)
             try openHTTPStream(url: url, extraHeaders: extraHeaders, isLive: isLive, routesDiscMediaType: false)
         }
     }
@@ -1281,15 +1281,15 @@ public final class Demuxer: @unchecked Sendable {
                 readerReportsAfter: provider.currentSourceOffset
             ) {
             case .aligned:
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Demuxer] live reopen aligned to the reader's cursor at \(offset) bytes",
                     category: .demux)
             case .seekRefused(let landed):
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Demuxer] live reopen could not align to \(offset) bytes (avio_seek -> \(landed))",
                     category: .demux)
             case .readerMovedUnderAlignment(let after):
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Demuxer] live reopen aligned the axis to \(offset) bytes, but the reader then "
                     + "reported \(after): its position report and its SEEK_SET argument are on "
                     + "different axes, so the source has been repositioned by the alignment "
@@ -1297,7 +1297,7 @@ public final class Demuxer: @unchecked Sendable {
                     category: .demux)
             }
         case .cannotAlignReaderSilentOnPosition:
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] live reopen: the retained reader does not report its position, "
                 + "so the source is read from its base",
                 category: .demux
@@ -1329,14 +1329,14 @@ public final class Demuxer: @unchecked Sendable {
             switch probe {
             case .usable(let access):
                 fragmentRandomAccess = access
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Demuxer] fragmented MP4: the mfra lists \(access.times.count) video random access points "
                     + "over \(String(format: "%.1f", access.startsSeconds.last ?? 0)) s (read in \(String(format: "%.0f", ms)) ms); "
                     + "indexing lazily, the plan takes its boundaries from them",
                     category: .demux)
             case .unusable(let reason):
                 reader.setFragmentHeadersOnDemand(false)
-                EngineLog.emit("[Demuxer] fragmented MP4, indexed in full: \(reason)", category: .demux)
+                EngineLog.emitLazy("[Demuxer] fragmented MP4, indexed in full: \(reason)", category: .demux)
             case .notFragmented:
                 reader.setFragmentHeadersOnDemand(false)
             }
@@ -1469,7 +1469,7 @@ public final class Demuxer: @unchecked Sendable {
             declared += 1
         }
         if declared > 0 {
-            EngineLog.emit("[Demuxer] declared \(declared) DVD subpicture stream(s) from the IFO (#651)",
+            EngineLog.emitLazy("[Demuxer] declared \(declared) DVD subpicture stream(s) from the IFO (#651)",
                            category: .demux)
         }
     }
@@ -1722,7 +1722,7 @@ public final class Demuxer: @unchecked Sendable {
         unresolvableAudioStreams = found
         if !found.isEmpty {
             let listed = found.map { "\($0.index)=\($0.codec)" }.joined(separator: " ")
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] no decoder for audio stream(s) \(listed); not probed, source plays without them",
                 category: .demux)
         }
@@ -1880,14 +1880,14 @@ public final class Demuxer: @unchecked Sendable {
         let declared = SeparateDolbyVisionLayers.declareSingleTrackProfile7(base)
         switch layers.carriage {
         case .transportPID:
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] Blu-ray Dolby Vision: base layer stream=\(layers.base) (PID 0x1011), enhancement layer "
                 + "stream=\(layers.enhancement) (PID 0x1015); RPUs folded into the base layer, "
                 + (declared ? "declared Profile 7" : "record already present"),
                 category: .demux
             )
         case .track:
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] Dolby Vision dual track: base layer stream=\(layers.base), enhancement layer "
                 + "stream=\(layers.enhancement); RPUs folded into the base layer, "
                 + (declared ? "declared Profile 7" : "record kept"),
@@ -1912,7 +1912,7 @@ public final class Demuxer: @unchecked Sendable {
         // `compose` writes four-byte lengths and the decoder reads them as such: a base layer whose record declares
         // another length size would be misread on every joined unit, so it keeps folding.
         guard SeparateDolbyVisionLayers.canJoin(baseFraming: doviBaseFraming) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] Dolby Vision: enhancement layer not joined, the base layer frames its NAL units with "
                 + "\(doviBaseFraming) (the join needs four-byte lengths or Annex-B)", category: .demux)
             return false
@@ -1931,7 +1931,7 @@ public final class Demuxer: @unchecked Sendable {
         dropHeldDolbyVisionBaseLocked()
         doviJoinsEnhancement = true
         doviOriginalBaseExtradata = original
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] Dolby Vision: enhancement layer stream=\(layers.enhancement) joined into the base layer "
             + "(\(layers.carriage == .transportPID ? "transport PID" : "track") carriage, dual-layer route)",
             category: .demux
@@ -2097,7 +2097,7 @@ public final class Demuxer: @unchecked Sendable {
     private func noteUnpairedBase() {
         doviUnpairedBase += 1
         if doviUnpairedBase == 1 || doviUnpairedBase % 500 == 0 {
-            EngineLog.emit("[Demuxer] Blu-ray Dolby Vision: \(doviUnpairedBase) base-layer picture(s) without an RPU "
+            EngineLog.emitLazy("[Demuxer] Blu-ray Dolby Vision: \(doviUnpairedBase) base-layer picture(s) without an RPU "
                            + "(no enhancement unit with their PTS)", category: .demux)
         }
     }
@@ -2127,7 +2127,7 @@ public final class Demuxer: @unchecked Sendable {
             if formatName.split(separator: ",").contains("avi"), shape.codecID == AV_CODEC_ID_MPEG4 {
                 streamTableLock.lock(); aviMPEG4CacheTimingStreams.insert(index); streamTableLock.unlock()
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] AE#407 stream=\(index) in \(formatName) is FourCC-carried "
                 + "(tag=\(fourCC(par.pointee.codec_tag)) "
                 + "videoDelay=\(par.pointee.video_delay)); the container carries no PTS, so the "
@@ -2181,7 +2181,7 @@ public final class Demuxer: @unchecked Sendable {
         accessLock.lock()
         dropPeekedPacketsLocked()
         accessLock.unlock()
-        EngineLog.emit("[Demuxer] AE#1180 " + line, category: .demux)
+        EngineLog.emitLazy("[Demuxer] AE#1180 " + line, category: .demux)
         return error
     }
 
@@ -2318,7 +2318,7 @@ public final class Demuxer: @unchecked Sendable {
               withStream(at: index, { $0.pointee.codecpar?.pointee.color_trc = AVCOL_TRC_ARIB_STD_B67 }) != nil
         else { return }
         let declaredName = av_color_transfer_name(declared).map { String(cString: $0) } ?? "\(declared.rawValue)"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] AE#839 stream=\(index): alternative transfer SEI names HLG over a declared "
             + "trc=\(declaredName); the stream is HLG (videoPackets=\(videoPackets))",
             category: .demux
@@ -2373,13 +2373,13 @@ public final class Demuxer: @unchecked Sendable {
             } else {
                 reason = reading.depth > 0 ? "the stream is \(reading.depth)-bit" : "the stream's bit depth is unknown"
             }
-            EngineLog.emit("[Demuxer] AE#1103 stream=\(index): untaggedVideoColor=\(name) not applied, \(reason)",
+            EngineLog.emitLazy("[Demuxer] AE#1103 stream=\(index): untaggedVideoColor=\(name) not applied, \(reason)",
                            category: .demux, level: reading.hasRecord ? .info : .verbose)
             return
         }
 
         if let framing = reading.hevcFraming, firstVideoPacketsCarryRPU(index: index, framing: framing) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] AE#1103 stream=\(index): untaggedVideoColor=\(name) not applied, the stream carries "
                 + "a Dolby Vision RPU and no record", category: .demux)
             return
@@ -2392,7 +2392,7 @@ public final class Demuxer: @unchecked Sendable {
             par.pointee.color_space = applied.matrix
             par.pointee.color_range = applied.range
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] AE#1103 stream=\(index): untagged \(reading.depth)-bit video shown as \(name) "
             + "(untaggedVideoColor)", category: .demux)
     }
@@ -2424,7 +2424,7 @@ public final class Demuxer: @unchecked Sendable {
             return (guess, framing)
         }) ?? nil else { return }
         if let framing = candidate.hevcFraming, firstVideoPacketsCarryRPU(index: index, framing: framing) {
-            EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video carries a Dolby Vision "
+            EngineLog.emitLazy("[Demuxer] stream=\(index): untagged standard-definition video carries a Dolby Vision "
                            + "RPU, not read as BT.601", category: .demux)
             return
         }
@@ -2440,7 +2440,7 @@ public final class Demuxer: @unchecked Sendable {
         case AVCOL_PRI_SMPTE170M: "SMPTE-C"
         default: "BT.709"
         }
-        EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video read as BT.601 (\(name) primaries)",
+        EngineLog.emitLazy("[Demuxer] stream=\(index): untagged standard-definition video read as BT.601 (\(name) primaries)",
                        category: .demux)
     }
 
@@ -2494,7 +2494,7 @@ public final class Demuxer: @unchecked Sendable {
 
     private func logStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
         #if DEBUG
-        EngineLog.emit("[Demuxer] Opened: \(ctx.pointee.nb_streams) streams, duration=\(ctx.pointee.duration) us", category: .demux)
+        EngineLog.emitLazy("[Demuxer] Opened: \(ctx.pointee.nb_streams) streams, duration=\(ctx.pointee.duration) us", category: .demux)
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let stream = ctx.pointee.streams[i],
                   let codecpar = stream.pointee.codecpar else { continue }
@@ -2507,7 +2507,7 @@ public final class Demuxer: @unchecked Sendable {
             default: typeName = "other"
             }
             let codecName = String(cString: avcodec_get_name(codecpar.pointee.codec_id))
-            EngineLog.emit("[Demuxer]   stream[\(i)] type=\(typeName) codec=\(codecName) \(codecpar.pointee.width)x\(codecpar.pointee.height)", category: .demux)
+            EngineLog.emitLazy("[Demuxer]   stream[\(i)] type=\(typeName) codec=\(codecName) \(codecpar.pointee.width)x\(codecpar.pointee.height)", category: .demux)
         }
         #endif
     }
@@ -2549,7 +2549,7 @@ public final class Demuxer: @unchecked Sendable {
         // Only a correction is latched. Matroska loads its Cues on the first seek, so an early read sees
         // the probe's keyframes alone and must not freeze the declared value before the index arrives.
         guard seconds != shape.declared else { return seconds }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] AE#1236 container duration \(String(format: "%.3f", shape.declared))s is the end timestamp, "
             + "not the span (start=\(String(format: "%.3f", shape.start))s, last indexed keyframe="
             + "\(String(format: "%.3f", index?.last ?? 0))s); duration=\(String(format: "%.3f", seconds))s",
@@ -2595,7 +2595,7 @@ public final class Demuxer: @unchecked Sendable {
         beginIndexPass()
         let loaded = seekBounded(to: startSeconds, timeout: timeout)
         endIndexPass()
-        EngineLog.emit("[Demuxer] AE#1236 index load for an ambiguous Matroska duration: "
+        EngineLog.emitLazy("[Demuxer] AE#1236 index load for an ambiguous Matroska duration: "
                        + (loaded ? "done" : "capped") + ", duration=\(String(format: "%.3f", duration))s",
                        category: .demux)
     }
@@ -3675,7 +3675,7 @@ public final class Demuxer: @unchecked Sendable {
         guard SourceTimestampBounds.sanitize(packet, timeBase: timeBase ?? AVRational(num: 0, den: 0)),
               !implausibleTimestampLogged else { return packet }
         implausibleTimestampLogged = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] stream \(index) carries an out-of-range timestamp "
             + "(pts=\(pts) dts=\(dts) duration=\(duration)), treated as unset",
             category: .demux
@@ -3705,7 +3705,7 @@ public final class Demuxer: @unchecked Sendable {
            FragmentedLiveIndexTrim.trimIfAtSegmentBoundary(pb, source: source) {
             fragmentIndexTrimCount += 1
             if fragmentIndexTrimCount == 1 {
-                EngineLog.emit("[Demuxer] fMP4 live: dropping the mp4 demuxer's index at each segment end",
+                EngineLog.emitLazy("[Demuxer] fMP4 live: dropping the mp4 demuxer's index at each segment end",
                                category: .demux)
             }
         }
@@ -3797,7 +3797,7 @@ public final class Demuxer: @unchecked Sendable {
                 if idx != diagLastLoggedClipIndex || resolvedNow {
                     diagLastLoggedClipIndex = idx
                     let foldedSec = (pkt.pointee.dts != Int64.min && tbSec > 0) ? Double(pkt.pointee.dts) * tbSec : Double.nan
-                    EngineLog.emit("[Demuxer] AE#105 clip -> idx=\(idx) stream=\(si) clean=\(cleanForward) rawBaseSec=\(String(format: "%.3f", rawRefSec)) base0=\(String(format: "%.3f", clipBase0Sec)) cumBefore=\(String(format: "%.3f", clipTimeline[idx].cumulativeBeforeSec)) predicted=\(String(format: "%.3f", clipTimeline[idx].predictedShiftSec)) applied=\(String(format: "%.3f", shift))s obs=\(usedObserved) foldedDts=\(String(format: "%.3f", foldedSec)) prevFolded=\(String(format: "%.3f", diagPrevFoldedSec))", category: .demux)
+                    EngineLog.emitLazy("[Demuxer] AE#105 clip -> idx=\(idx) stream=\(si) clean=\(cleanForward) rawBaseSec=\(String(format: "%.3f", rawRefSec)) base0=\(String(format: "%.3f", clipBase0Sec)) cumBefore=\(String(format: "%.3f", clipTimeline[idx].cumulativeBeforeSec)) predicted=\(String(format: "%.3f", clipTimeline[idx].predictedShiftSec)) applied=\(String(format: "%.3f", shift))s obs=\(usedObserved) foldedDts=\(String(format: "%.3f", foldedSec)) prevFolded=\(String(format: "%.3f", diagPrevFoldedSec))", category: .demux)
                 }
                 if pkt.pointee.dts != Int64.min, tbSec > 0 {
                     diagPrevFoldedSec = Double(pkt.pointee.dts) * tbSec
@@ -3837,7 +3837,7 @@ public final class Demuxer: @unchecked Sendable {
         let ret = avformat_seek_file(ctx, -1, Int64.min, timestamp, Int64.max, 0)
         if ret < 0 {
             #if DEBUG
-            EngineLog.emit("[Demuxer] Seek to \(seconds)s failed: \(ret)", category: .demux)
+            EngineLog.emitLazy("[Demuxer] Seek to \(seconds)s failed: \(ret)", category: .demux)
             #endif
         }
         finishByteSpaceRepositionLocked(ctx)
@@ -3906,7 +3906,7 @@ public final class Demuxer: @unchecked Sendable {
             0
         )
         if ret < 0 {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] Seek to stream \(streamIndex) timestamp \(timestamp) failed: \(ret)",
                 category: .demux
             )
@@ -3919,7 +3919,7 @@ public final class Demuxer: @unchecked Sendable {
             // the sync sample before the target costs at most that one fragment, which the
             // producer's gate drops.
             let back = avformat_seek_file(ctx, streamIndex, Int64.min, timestamp, timestamp, 0)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] AE#859: forward seek on stream \(streamIndex) to \(timestamp) crossed an "
                 + "unread fragment; landed on the preceding sync sample instead (ret=\(back))",
                 category: .demux
@@ -4244,7 +4244,7 @@ public final class Demuxer: @unchecked Sendable {
         let stopped = probeControl?.isStopped == true
         // Fixed result flags only: FFmpeg refusal, read deadline, cancellation. No source identity.
         let flags = (ret < 0 ? 1 : 0) | (capped ? 2 : 0) | (stopped ? 4 : 0)
-        EngineLog.emit("[DemuxReposition] flags=\(flags)", category: .swPlayback)
+        EngineLog.emitLazy("[DemuxReposition] flags=\(flags)", category: .swPlayback)
         return ret >= 0 && !capped && !stopped
     }
 
@@ -4340,7 +4340,7 @@ public final class Demuxer: @unchecked Sendable {
             case .accept:
                 // Rewind the probe reads so the caller's read loop starts at the accepted landing.
                 _ = byteSeek(to: byteTarget)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[Demuxer] byte-estimate landed \(landedLog) for target "
                     + "\(String(format: "%.2f", seconds))s (origin \(String(format: "%.2f", origin))s, "
                     + "\(attempt) correction(s))",
@@ -4351,7 +4351,7 @@ public final class Demuxer: @unchecked Sendable {
                 attempt += 1
             }
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Demuxer] byte-estimate accepted \(landedLog) for target \(String(format: "%.2f", seconds))s "
             + "(origin \(String(format: "%.2f", origin))s, deadline/probe exhausted after \(attempt) correction(s))",
             category: .demux)
@@ -4455,7 +4455,7 @@ public final class Demuxer: @unchecked Sendable {
         guard let table = discSeekTable,
               let hit = table.keyframe(forSourceSeconds: seconds, base0Sec: clipBase0Sec),
               avformat_seek_file(ctx, -1, hit.offset, hit.offset, hit.offset, AVSEEK_FLAG_BYTE) >= 0 else { return false }
-        EngineLog.emit("[Demuxer] EP map seek: source=\(String(format: "%.3f", seconds))s -> clip \(hit.clip) keyframe "
+        EngineLog.emitLazy("[Demuxer] EP map seek: source=\(String(format: "%.3f", seconds))s -> clip \(hit.clip) keyframe "
                        + "\(String(format: "%.3f", hit.keyframeSec))s on its clock, byte \(hit.offset)", category: .demux)
         avformat_flush(ctx)
         resetSubpictureAssembly()  // #651
@@ -4473,7 +4473,7 @@ public final class Demuxer: @unchecked Sendable {
         let titleSeconds = max(0, seconds - clipBase0Sec)
         let offset = map.byteOffset(forTitleSeconds: titleSeconds)
         guard avformat_seek_file(ctx, -1, offset, offset, offset, AVSEEK_FLAG_BYTE) >= 0 else { return false }
-        EngineLog.emit("[Demuxer] DVD time map seek: title=\(String(format: "%.3f", titleSeconds))s -> byte \(offset)",
+        EngineLog.emitLazy("[Demuxer] DVD time map seek: title=\(String(format: "%.3f", titleSeconds))s -> byte \(offset)",
                        category: .demux)
         avformat_flush(ctx)
         resetSubpictureAssembly()  // #651
@@ -4502,7 +4502,7 @@ public final class Demuxer: @unchecked Sendable {
                                            cumulativeBeforeSec: clipTimeline[idx].cumulativeBeforeSec)
         if !clipResolvedShiftSec[idx].isFinite || abs(clipResolvedShiftSec[idx] - shift) > 0.05 {
             clipResolvedShiftSec[idx] = shift
-            EngineLog.emit("[Demuxer] DVD cell \(idx): base=\(String(format: "%.3f", cellBase))s "
+            EngineLog.emitLazy("[Demuxer] DVD cell \(idx): base=\(String(format: "%.3f", cellBase))s "
                            + "cumBefore=\(String(format: "%.1f", clipTimeline[idx].cumulativeBeforeSec))s -> shift "
                            + "\(String(format: "%.3f", shift))s", category: .demux)
         }
