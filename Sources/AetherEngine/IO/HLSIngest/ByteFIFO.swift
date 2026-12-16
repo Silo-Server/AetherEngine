@@ -1,137 +1,117 @@
 import Foundation
 
-/// Bounded blocking byte queue between the HLS fetch loop (writer) and demux thread (reader). NSCondition-based; `finish()` signals EOF, `cancel()` signals error. Capacity is a soft bound: write blocks while at/above capacity then appends the whole chunk (overshoot = at most one chunk).
-///
-/// Storage is a queue of whole written chunks plus a head offset into the front one, the same shape
-/// `HLSVODIngestReader` uses: a consumed chunk is dropped with `Array.removeFirst` (an Array op, not
-/// `Data.removeFirst`'s slice-leak, AetherEngine 70430de). Earlier this was one `Data` re-based with
-/// `subdata` on every read, which re-copies whatever is still queued: draining a full 16 MB FIFO in
-/// 256 KB reads did about 64 reads averaging an 8 MB copy each, roughly 512 MB of memcpy for 16 MB
-/// delivered (audit NET-8).
+/// Bounded blocking byte queue between an HLS fetch loop (writer) and demux thread (reader).
+/// Chunked FIFO with O(1) amortized head dequeue (audit NET-8), supporting live and generation-gated VOD streams.
 final class ByteFIFO: @unchecked Sendable {
-    private let capacity: Int
-    private let condition = NSCondition()
-    private var queue: [Data] = []
-    /// Parallel to `queue`: the chunk is the last of a segment, and a read stops at its end.
-    private var chunkEndsSegment: [Bool] = []
-    /// The last read stopped at the end of a chunk written with `endsSegment`.
-    private var lastReadEndedOnSegment = false
-    private var headOffset = 0
-    private var pendingCount = 0
-    private var finished = false
-    private var cancelled = false
-    /// Callers parked in `read` or `write`, guarded by the condition above. A reader from another
-    /// thread only gets the lock while a caller sits in `wait()`, so a non-zero read proves the
-    /// park: that is what a test needs before it feeds or cancels the queue, and a sleep long
-    /// enough to "probably" have parked the caller is a margin against scheduling instead.
-    private var parked = 0
-    var parkedWaiterCount: Int {
-        condition.lock()
-        defer { condition.unlock() }
-        return parked
-    }
+    enum OfferResult { case taken, full, superseded }
 
-    var queuedByteCount: Int {
-        condition.lock()
-        defer { condition.unlock() }
-        return pendingCount
-    }
+    private let capacity: Int, condition = NSCondition()
+    private var queue: [Data] = [], chunkEndsSegment: [Bool] = [], queueHead = 0, headOffset = 0
+    private var pendingCount = 0, bytesRead: Int64 = 0, generation: UInt64 = 0
+    private var lastReadEndedOnSegment = false, finished = false, failed = false, cancelled = false
+    private var repositionWake = false, parked = 0, parkedReaders = 0
 
-    /// AE#684: nothing queued and a caller waiting for more. A writer only parks at capacity, so with
-    /// the queue empty the parked caller is the reader, and everything written so far is consumed.
-    var isEmptyWithReaderParked: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return queue.isEmpty && parked > 0 && !finished && !cancelled
-    }
+    init(capacity: Int) { self.capacity = capacity }
+    private var hasQueuedChunks: Bool { queueHead < queue.count }
 
-    init(capacity: Int) {
-        self.capacity = capacity
-    }
+    var parkedWaiterCount: Int { condition.withLock { parked } }
+    var parkedReaderCount: Int { condition.withLock { parkedReaders } }
+    var queuedByteCount: Int { condition.withLock { pendingCount } }
+    var totalBytesRead: Int64 { condition.withLock { bytesRead } }
+    var currentGeneration: UInt64 { condition.withLock { generation } }
+    var isFinished: Bool { condition.withLock { finished } }
+    var lastReadEndedOnSegmentBoundary: Bool { condition.withLock { lastReadEndedOnSegment } }
+    var isEmptyWithReaderParked: Bool { condition.withLock { !hasQueuedChunks && parkedReaders > 0 && !finished && !cancelled && !failed } }
 
-    /// True when the bytes read so far end exactly where a segment written with `endsSegment` ends,
-    /// so the next read starts a new segment. A fragmented MP4 demuxer can drop its index there.
-    var lastReadEndedOnSegmentBoundary: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return lastReadEndedOnSegment
-    }
-
-    /// Append, blocking while at capacity. Returns false when finished or cancelled. With `endsSegment`
-    /// no read returns bytes past the end of this chunk together with bytes before it.
     func write(_ data: Data, endsSegment: Bool = false) -> Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        // Empty writes neither occupy capacity nor make a reader's EOF condition true.
-        if data.isEmpty { return !finished && !cancelled }
-        parked += 1
-        while pendingCount >= capacity && !finished && !cancelled {
-            condition.wait()
-        }
-        parked -= 1
-        if finished || cancelled { return false }
-        queue.append(data)
-        chunkEndsSegment.append(endsSegment)
-        pendingCount += data.count
-        condition.broadcast()
-        return true
+        condition.lock(); defer { condition.unlock() }
+        if data.isEmpty { return !finished && !cancelled && !failed }
+        while pendingCount >= capacity && !finished && !cancelled && !failed { parked += 1; condition.wait(); parked -= 1 }
+        guard !finished && !cancelled && !failed else { return false }
+        enqueueLocked(data, endsSegment: endsSegment); return true
     }
 
-    /// Blocking read. Returns: >0 bytes copied; 0 = EOF (finished + drained); -1 = cancelled or invalid length.
+    func write(_ data: Data, endsSegment: Bool = false, generation: UInt64) -> Bool {
+        condition.lock(); defer { condition.unlock() }
+        if data.isEmpty { return self.generation == generation && !finished && !cancelled && !failed }
+        while self.generation == generation && !cancelled && !failed && pendingCount >= capacity { parked += 1; condition.wait(); parked -= 1 }
+        guard self.generation == generation && !cancelled && !failed else { return false }
+        enqueueLocked(data, endsSegment: endsSegment); return true
+    }
+
+    func tryWrite(_ data: Data, endsSegment: Bool = false, generation: UInt64) -> OfferResult {
+        condition.withLock {
+            guard self.generation == generation && !cancelled && !failed else { return .superseded }
+            if data.isEmpty { return .taken }
+            guard pendingCount < capacity else { return .full }
+            enqueueLocked(data, endsSegment: endsSegment); return .taken
+        }
+    }
+
+    func waitForRoom(generation: UInt64) -> Bool {
+        condition.lock(); defer { condition.unlock() }
+        while self.generation == generation && !cancelled && !failed && pendingCount >= capacity { parked += 1; condition.wait(); parked -= 1 }
+        return self.generation == generation && !cancelled && !failed
+    }
+
+    /// Blocking read: >0 bytes copied, 0 EOF (finished + drained), -1 cancelled/failed/reposition/invalid length.
     func read(into buffer: UnsafeMutablePointer<UInt8>, maxLength: Int) -> Int {
         guard maxLength > 0 else { return -1 }
-        condition.lock()
-        defer { condition.unlock() }
-        parked += 1
-        while queue.isEmpty && !finished && !cancelled {
-            condition.wait()
+        condition.lock(); defer { condition.unlock() }
+        while !hasQueuedChunks && !finished && !cancelled && !failed && !repositionWake {
+            parked += 1; parkedReaders += 1; condition.wait(); parkedReaders -= 1; parked -= 1
         }
-        parked -= 1
-        if cancelled { return -1 }
-        guard !queue.isEmpty else { return 0 } // finished + drained
-
-        var copied = 0
-        lastReadEndedOnSegment = false
-        while copied < maxLength, !queue.isEmpty {
-            let available = queue[0].count - headOffset
-            let n = min(maxLength - copied, available)
-            queue[0].withUnsafeBytes { raw in
+        if cancelled || failed { return -1 }
+        if !hasQueuedChunks && repositionWake { repositionWake = false; return -1 }
+        guard hasQueuedChunks else { return 0 }
+        var copied = 0; lastReadEndedOnSegment = false
+        while copied < maxLength && hasQueuedChunks {
+            let chunk = queue[queueHead], n = min(maxLength - copied, chunk.count - headOffset)
+            chunk.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
-                buffer.advanced(by: copied).update(
-                    from: base.assumingMemoryBound(to: UInt8.self).advanced(by: headOffset), count: n)
+                buffer.advanced(by: copied).update(from: base.assumingMemoryBound(to: UInt8.self).advanced(by: headOffset), count: n)
             }
-            headOffset += n
-            copied += n
-            pendingCount -= n
-            if headOffset == queue[0].count {
-                queue.removeFirst()
-                let endsSegment = chunkEndsSegment.removeFirst()
-                headOffset = 0
-                if endsSegment {
-                    lastReadEndedOnSegment = true
-                    break
+            headOffset += n; copied += n; pendingCount -= n; bytesRead += Int64(n)
+            if headOffset == chunk.count {
+                let endsSegment = chunkEndsSegment[queueHead]
+                queue[queueHead] = Data(); queueHead += 1; headOffset = 0
+                if queueHead == queue.count {
+                    queue.removeAll(keepingCapacity: true); chunkEndsSegment.removeAll(keepingCapacity: true); queueHead = 0
+                } else if queueHead >= 64 && queueHead * 2 >= queue.count {
+                    queue.removeFirst(queueHead); chunkEndsSegment.removeFirst(queueHead); queueHead = 0
                 }
+                if endsSegment { lastReadEndedOnSegment = true; break }
             }
         }
-        condition.broadcast()
-        return copied
+        condition.broadcast(); return copied
     }
 
-    func finish() {
-        condition.lock()
-        finished = true
-        condition.broadcast()
-        condition.unlock()
+    func finish() { condition.withLock { finished = true; condition.broadcast() } }
+    func finish(generation: UInt64) { condition.withLock { guard self.generation == generation && !cancelled else { return }; finished = true; condition.broadcast() } }
+    func fail() { condition.withLock { failed = true; condition.broadcast() } }
+    func fail(generation: UInt64) { condition.withLock { guard self.generation == generation && !cancelled else { return }; failed = true; condition.broadcast() } }
+    func cancel() { condition.withLock { cancelled = true; clearQueueLocked(keepingCapacity: false); condition.broadcast() } }
+    func wakeParkedReaderOnce() { condition.withLock { guard parkedReaders > 0 else { return }; repositionWake = true; condition.broadcast() } }
+    func clearRepositionWake() { condition.withLock { repositionWake = false } }
+
+    @discardableResult
+    func resetForSeek() -> UInt64 {
+        condition.withLock {
+            generation &+= 1; clearQueueLocked(keepingCapacity: true); bytesRead = 0
+            finished = false; failed = false; repositionWake = false; lastReadEndedOnSegment = false
+            condition.broadcast(); return generation
+        }
     }
 
-    func cancel() {
-        condition.lock()
-        cancelled = true
-        queue.removeAll()
-        chunkEndsSegment.removeAll()
-        headOffset = 0
-        pendingCount = 0
-        condition.broadcast()
-        condition.unlock()
+    private func enqueueLocked(_ data: Data, endsSegment: Bool) {
+        queue.append(data); chunkEndsSegment.append(endsSegment); pendingCount += data.count; condition.broadcast()
     }
+    private func clearQueueLocked(keepingCapacity: Bool) {
+        queue.removeAll(keepingCapacity: keepingCapacity); chunkEndsSegment.removeAll(keepingCapacity: keepingCapacity)
+        queueHead = 0; headOffset = 0; pendingCount = 0
+    }
+}
+
+private extension NSCondition {
+    func withLock<T>(_ body: () -> T) -> T { lock(); defer { unlock() }; return body() }
 }

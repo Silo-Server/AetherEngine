@@ -200,6 +200,28 @@ struct Issue232InterlaceProbeTests {
         #expect(!InterlaceProbe.refutesDeclaredInterlace(verdict))
     }
 
+    @Test("Reaching the interlace sample target still checks every buffered frame")
+    func drainsBufferedFramesAtTarget() throws {
+        let demuxer = try Self.openFixture(Self.declaredTTProgressiveBase64)
+        defer { demuxer.close() }
+        let index = demuxer.videoStreamIndex
+        let verdict = InterlaceProbe.run(demuxer: demuxer, streamIndex: index, sampleFrameTarget: 12)
+        guard case .progressive(let decoded) = verdict else {
+            Issue.record("expected .progressive, got \(verdict)")
+            return
+        }
+        // This MP4 has one video packet per frame. The decoder's thread count
+        // determines how many frames it holds when the probe stops reading.
+        var unread = 0
+        while let packet = try demuxer.readPacket() {
+            if packet.pointee.stream_index == index { unread += 1 }
+            av_packet_unref(packet)
+            av_packet_free_safe(packet)
+        }
+        #expect(unread > 0)
+        #expect(decoded + unread == 24)
+    }
+
     @Test("a sample below the frame floor never overrules the declaration")
     func shortSampleIsInconclusive() throws {
         let demuxer = try Self.openFixture(Self.shortDeclaredTTBase64)

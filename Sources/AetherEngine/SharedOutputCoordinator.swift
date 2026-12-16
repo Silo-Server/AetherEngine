@@ -1,12 +1,14 @@
 import Foundation
 
-/// The outputs every `AetherEngine` in a process shares, and who is still using them (Sodalite#175).
-///
-/// The audio session, its channel preference and the panel's display criteria are process-wide, and
-/// each engine used to act on them as if it were alone. Measured on an Apple TV with two live tiles:
-/// every stop that released the session paused the OTHER engine within 10 ms, picture and all, 4 of 4.
-/// Engines join here when a load starts and leave on a final teardown; the decisions below are the
-/// ones that need to know whether anybody is left.
+/// Which process-wide outputs a load may drive (Sodalite#175).
+public enum SharedOutputRole: String, Sendable, Equatable {
+    /// Drives display criteria and may own Now Playing (default).
+    case primary
+    /// Never writes display criteria or owns Now Playing (e.g. multiview tile).
+    case secondary
+}
+
+/// Coordinates process-wide audio session, channel preference, and display criteria across engines (Sodalite#175).
 @MainActor
 final class SharedOutputCoordinator {
     static let shared = SharedOutputCoordinator()
@@ -15,7 +17,6 @@ final class SharedOutputCoordinator {
         var role: SharedOutputRole
         var tag: String?
         var sourceChannels: Int?
-        /// Weak, so an engine released without a final `stop()` does not stay a member forever.
         weak var owner: AnyObject?
         let tracksOwner: Bool
     }
@@ -27,39 +28,21 @@ final class SharedOutputCoordinator {
     }
 
     private var members: [ObjectIdentifier: Member] = [:]
-    /// Set by any leaver that asked for the session to be released, paid by the last one out. Without
-    /// it, the engine that opted in could leave first and the one that did not would close the round.
     private var releaseOwed = false
-    /// Criteria writers that stopped while others still played. Keyed by engine, so one that loads
-    /// again as `.primary` drops its own reset instead of having it wipe the criteria it has just written.
     private var deferredCriteriaResets: [ObjectIdentifier: @MainActor () -> Void] = [:]
     private var lastTransition: Task<Void, Never>?
     private var categoryConfiguration: Task<Bool, Never>?
     private var categoryConfigured = false
-    /// Engines whose renderer path wrote the session's channel preference (Sodalite#256). The last one
-    /// to let go hands the preference back.
     private var channelPreferenceHolders: Set<ObjectIdentifier> = []
-    /// Set when the last holder was dropped by the prune (released without `stop()`), so the next
-    /// engine to let go of the preference, holder or not, hands it back.
     private var channelPreferenceHandBackOwed = false
 
     init() {}
 
-    var isEmpty: Bool {
-        pruneReleasedOwners()
-        return members.isEmpty
-    }
+    var isEmpty: Bool { pruneReleasedOwners(); return members.isEmpty }
+    var preferredSourceChannels: Int? { pruneReleasedOwners(); return members.values.compactMap(\.sourceChannels).max() }
 
-    var preferredSourceChannels: Int? {
-        pruneReleasedOwners()
-        return members.values.compactMap(\.sourceChannels).max()
-    }
-
-    /// Drops members whose engine was deallocated without a `stop()`. Leaves the deferred resets and
-    /// the owed release alone: the next `leave` or read decides.
     private func pruneReleasedOwners() {
-        let gone = members.filter { $0.value.tracksOwner && $0.value.owner == nil }
-        for (id, member) in gone {
+        for (id, member) in members where member.tracksOwner && member.owner == nil {
             members[id] = nil
             deferredCriteriaResets[id] = nil
             if channelPreferenceHolders.remove(id) != nil, channelPreferenceHolders.isEmpty {
@@ -72,7 +55,6 @@ final class SharedOutputCoordinator {
     func join(_ id: ObjectIdentifier, role: SharedOutputRole, tag: String?, owner: AnyObject? = nil) {
         let channels = members[id]?.sourceChannels
         members[id] = Member(role: role, tag: tag, sourceChannels: channels, owner: owner, tracksOwner: owner != nil)
-        // A secondary never writes criteria the pending reset could wipe, so it keeps the reset owed.
         if role == .primary { deferredCriteriaResets[id] = nil }
     }
 
@@ -96,12 +78,9 @@ final class SharedOutputCoordinator {
 
     func holdChannelPreference(_ id: ObjectIdentifier) {
         channelPreferenceHolders.insert(id)
-        // A new holder's own release will hand back, which settles what the dropped one owed.
         channelPreferenceHandBackOwed = false
     }
 
-    /// True when the preference is to be handed back now: `id` was the last holder, or the last holder
-    /// was released without `stop()` and nobody has handed it back since.
     func releaseChannelPreference(_ id: ObjectIdentifier) -> Bool {
         pruneReleasedOwners()
         let held = channelPreferenceHolders.remove(id) != nil
@@ -115,15 +94,11 @@ final class SharedOutputCoordinator {
         return members.keys.contains { $0 != id }
     }
 
-    /// Defers a criteria reset to run when the last engine leaves, unless nobody else is playing now.
-    /// If `id` is alone or not a member, the reset runs immediately.
     func deferCriteriaReset(for id: ObjectIdentifier, _ body: @escaping @MainActor () -> Void) {
         guard othersActive(besides: id) else { body(); return }
         deferredCriteriaResets[id] = body
     }
 
-    /// One queue for every engine's activation and release. AE#538 ordered them per engine; with two
-    /// engines the release of one and the activation of the other had no order between them.
     func enqueueTransition(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
         let previous = lastTransition
         let transition = BlockingWork.detached(priority: .userInitiated) {
@@ -134,15 +109,9 @@ final class SharedOutputCoordinator {
         return transition
     }
 
-    /// The category belongs to the process-wide session: concurrent loads share the in-flight
-    /// declaration, a successful one is never repeated, a failed one is retried by the next load.
-    /// It runs on the activation/release queue, so it is ordered with both.
     func configureAudioSessionCategory(_ body: @escaping @Sendable () async -> Bool) async {
         if categoryConfigured { return }
-        if let categoryConfiguration {
-            _ = await categoryConfiguration.value
-            return
-        }
+        if let categoryConfiguration { _ = await categoryConfiguration.value; return }
         let previous = lastTransition
         let configuration = BlockingWork.detached(priority: .userInitiated) { () async -> Bool in
             await previous?.value
@@ -155,7 +124,6 @@ final class SharedOutputCoordinator {
         categoryConfiguration = nil
     }
 
-    /// Log label for an engine: its host-given tag, or the identifier's hash when there is none.
     func label(for id: ObjectIdentifier) -> String {
         members[id]?.tag ?? "engine-\(UInt(bitPattern: id.hashValue) % 10_000)"
     }

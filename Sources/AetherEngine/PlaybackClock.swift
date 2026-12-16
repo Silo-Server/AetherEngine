@@ -1,56 +1,76 @@
-import Foundation
 import Combine
+import Foundation
 
-/// High-frequency playback clock split out of `AetherEngine`'s `ObservableObject` surface (AetherEngine#29). Before the split, every ~10 Hz tick fired `engine.objectWillChange`, causing ALL observing SwiftUI views to re-render -- on tvOS that rebuilt native `Menu` dropdowns and flickered the focus highlight.
-///
-/// Host usage: time-driven UI (transport bar, labels) observes `engine.clock` directly and applies `.throttle` / `.removeDuplicates`; everything else (menus, pickers) observes the engine and stays quiet.
+/// High-frequency playback clock split out of `AetherEngine` so ~10 Hz ticks do not invalidate unrelated views (#29).
 @MainActor
 public final class PlaybackClock: ObservableObject {
 
-    /// ~10 Hz. On native HLS, AVPlayer item time folded onto the display axis. Live loopback
-    /// retains its initial shift across source timestamp rollbacks.
+    /// ~10 Hz playhead on the display axis (live loopback retains its initial shift across PTS rollbacks).
     @Published public internal(set) var currentTime: Double = 0
 
-    /// Source PTS of the currently displayed frame. On native, rides AVPlayer's rendered position;
-    /// live loopback may differ from `currentTime` after a source timestamp rollback. During a seek
-    /// it holds the on-screen frame, not the scrub target (issue #49). SW/audio equals currentTime.
-    ///
-    /// `nativeRemoteHLS` (AE#616): item time, less the lead over the picture the engine measured on its
-    /// own injected subtitle renditions (#316). The lead exists where an origin restarts a transcode at the
-    /// keyframe before a segment's slot, and is re-measured on every presented line, so it differs from
-    /// `currentTime` by that lead. With no injected rendition selected there is nothing to measure it
-    /// against, and this is item time, which can run ahead of the frame after a seek on such an origin.
+    /// Source PTS of the displayed frame. Holds the on-screen frame during seeks (#49). On `nativeRemoteHLS`,
+    /// tracks item time minus measured injected-rendition lead (AE#616).
     @Published public internal(set) var sourceTime: Double = 0
 
-    /// Whether `sourceTime` is known to follow the displayed frame. True on every route but
-    /// `nativeRemoteHLS`. There (AE#616) it turns true when a presented line of an injected rendition
-    /// measured the lead, and false again at every time jump (seek, item change): until the next line,
-    /// `sourceTime` carries the previous lead, which is off by however far the new anchor moved. False
-    /// for the whole session without an injected rendition selected. A host timing its own overlay off
-    /// `sourceTime` can hold it while this is false instead of detecting seeks itself.
+    /// Whether `sourceTime` tracks the displayed frame. Always true except `nativeRemoteHLS` before a lead measurement (AE#616).
     @Published public internal(set) var sourceTimeFollowsPicture: Bool = true
 
     @Published public internal(set) var progress: Float = 0
 
-    /// Largest session-relative time reached on a live source. 0 when not live.
+    /// Largest session-relative time reached on a live source (0 when not live).
     @Published public internal(set) var liveEdgeTime: Double = 0
 
-    /// DVR-seekable span on the session timeline. nil when DVR is disabled or not live.
+    /// DVR-seekable span on the session timeline; nil when DVR is off or not live.
     @Published public internal(set) var seekableLiveRange: ClosedRange<Double>? = nil
 
     @Published public internal(set) var isAtLiveEdge: Bool = false
 
-    /// Seconds behind the live edge. 0 at the edge.
+    /// Seconds behind the live edge (0 at the edge).
     @Published public internal(set) var behindLiveSeconds: Double = 0
 
-    /// Source-axis buffer frontier (AetherEngine#54): the end of the contiguous *safe* range ahead of the
-    /// playhead, i.e. what is guaranteed available without another fetch. Same axis as `sourceTime`; draw
-    /// as `bufferedPosition / duration`. Clamped to never trail the rendered frame.
-    ///
-    /// - Native: what AVPlayer already holds, plus the contiguous disk SegmentCache band above it (#105,
-    ///   #207 follow-up). Grows with the Network Buffer setting, unlike AVPlayer's `loadedTimeRanges`
-    ///   alone, which stays pinned by `preferredForwardBufferDuration`.
-    /// - Software: newest demuxed source PTS.
-    /// - Audio: mirrors `currentTime` (no buffer-ahead surface).
+    /// Source-axis contiguous safe buffer frontier ahead of the playhead; clamped not to trail the rendered frame (#54).
     @Published public internal(set) var bufferedPosition: Double = 0
+
+    /// Coalesced clock update with equality guards so unchanged fields never trigger redundant `@Published` invalidations.
+    /// Pass `nil` to leave a field untouched; for `seekableLiveRange`, pass `.some(nil)` to clear or `.some(range)` to set.
+    func update(
+        currentTime: Double? = nil,
+        sourceTime: Double? = nil,
+        sourceTimeFollowsPicture: Bool? = nil,
+        progress: Float? = nil,
+        liveEdgeTime: Double? = nil,
+        seekableLiveRange: ClosedRange<Double>?? = nil,
+        isAtLiveEdge: Bool? = nil,
+        behindLiveSeconds: Double? = nil,
+        bufferedPosition: Double? = nil
+    ) {
+        if let v = currentTime, self.currentTime != v { self.currentTime = v }
+        if let v = sourceTime, self.sourceTime != v { self.sourceTime = v }
+        if let v = sourceTimeFollowsPicture, self.sourceTimeFollowsPicture != v {
+            self.sourceTimeFollowsPicture = v
+        }
+        if let v = progress, self.progress != v { self.progress = v }
+        if let v = liveEdgeTime, self.liveEdgeTime != v { self.liveEdgeTime = v }
+        if let wrapped = seekableLiveRange, self.seekableLiveRange != wrapped {
+            self.seekableLiveRange = wrapped
+        }
+        if let v = isAtLiveEdge, self.isAtLiveEdge != v { self.isAtLiveEdge = v }
+        if let v = behindLiveSeconds, self.behindLiveSeconds != v { self.behindLiveSeconds = v }
+        if let v = bufferedPosition, self.bufferedPosition != v { self.bufferedPosition = v }
+    }
+
+    /// Resets all clock surfaces to their idle defaults, emitting only for fields that actually changed.
+    func reset() {
+        update(
+            currentTime: 0,
+            sourceTime: 0,
+            sourceTimeFollowsPicture: true,
+            progress: 0,
+            liveEdgeTime: 0,
+            seekableLiveRange: .some(nil),
+            isAtLiveEdge: false,
+            behindLiveSeconds: 0,
+            bufferedPosition: 0
+        )
+    }
 }

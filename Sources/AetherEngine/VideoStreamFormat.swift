@@ -1,24 +1,16 @@
-import Foundation
-import CoreVideo
-import AetherLibavutil
 import AetherLibavcodec
+import AetherLibavutil
+import CoreVideo
+import Foundation
 
-/// AE#658: a video picture's format in FFmpeg's vocabulary, for a host's stats panel.
-///
-/// The raw fields are libav names (`yuv420p10le`, `bt2020`, `smpte2084`, `bt2020nc`, `tv`), nil where
-/// the stream leaves a value unspecified. A gap stays a gap: an untagged source is not reported as
-/// BT.709 here, even though that is what the display layer is handed for it (AE#654). The `…Label`
-/// properties turn them into the names a viewer reads.
+/// Video picture format in FFmpeg's vocabulary for host stats panels (AE#658).
 public struct VideoStreamFormat: Sendable, Equatable {
     public let pixelFormat: String?
-    /// Bits per luma sample, from the pixel format's descriptor (or the stream's declared sample depth
-    /// when the pixel format is unknown).
     public let bitDepth: Int?
     public let colorPrimaries: String?
     public let transfer: String?
     public let matrix: String?
     public let range: String?
-    /// Codec profile as libavcodec names it ("Main 10", "High", "Main"), nil when undeclared.
     public let profile: String?
 
     public init(pixelFormat: String?, bitDepth: Int?, colorPrimaries: String?, transfer: String?,
@@ -32,29 +24,19 @@ public struct VideoStreamFormat: Sendable, Equatable {
         self.profile = profile
     }
 
-    init(pixelFormat: AVPixelFormat,
-         declaredBitDepth: Int32,
-         color: ColorDescription,
-         codecID: AVCodecID,
-         profile: Int32) {
+    init(pixelFormat: AVPixelFormat, declaredBitDepth: Int32, color: ColorDescription, codecID: AVCodecID, profile: Int32) {
         let pixName = pixelFormat == AV_PIX_FMT_NONE ? nil : av_get_pix_fmt_name(pixelFormat).map { String(cString: $0) }
         let resolvedDepth = ColorDescription.bitDepth(pixelFormat: pixelFormat.rawValue, bitsPerRawSample: declaredBitDepth)
-        let depth: Int? = resolvedDepth > 0 ? resolvedDepth : nil
         self.init(
             pixelFormat: pixName,
-            bitDepth: depth,
-            colorPrimaries: color.primaries == AVCOL_PRI_UNSPECIFIED
-                ? nil : av_color_primaries_name(color.primaries).map { String(cString: $0) },
-            transfer: color.transfer == AVCOL_TRC_UNSPECIFIED
-                ? nil : av_color_transfer_name(color.transfer).map { String(cString: $0) },
-            matrix: color.matrix == AVCOL_SPC_UNSPECIFIED
-                ? nil : av_color_space_name(color.matrix).map { String(cString: $0) },
-            range: color.range == AVCOL_RANGE_UNSPECIFIED
-                ? nil : av_color_range_name(color.range).map { String(cString: $0) },
+            bitDepth: resolvedDepth > 0 ? resolvedDepth : nil,
+            colorPrimaries: color.primaries == AVCOL_PRI_UNSPECIFIED ? nil : av_color_primaries_name(color.primaries).map { String(cString: $0) },
+            transfer: color.transfer == AVCOL_TRC_UNSPECIFIED ? nil : av_color_transfer_name(color.transfer).map { String(cString: $0) },
+            matrix: color.matrix == AVCOL_SPC_UNSPECIFIED ? nil : av_color_space_name(color.matrix).map { String(cString: $0) },
+            range: color.range == AVCOL_RANGE_UNSPECIFIED ? nil : av_color_range_name(color.range).map { String(cString: $0) },
             profile: Self.profileName(codecID: codecID, profile: profile))
     }
 
-    /// What the container and the probe's decoder declared for the stream.
     init(codecpar: UnsafePointer<AVCodecParameters>) {
         self.init(
             pixelFormat: AVPixelFormat(rawValue: codecpar.pointee.format),
@@ -76,64 +58,56 @@ public struct VideoStreamFormat: Sendable, Equatable {
 
     static func primariesLabel(_ name: String) -> String {
         switch name {
-        case "bt709": return "BT.709"
-        case "bt2020": return "BT.2020"
-        case "smpte432": return "Display P3"
-        case "smpte431": return "DCI-P3"
-        case "bt470bg": return "BT.601 PAL"
-        case "smpte170m": return "BT.601 NTSC"
-        case "bt470m": return "BT.470 M"
-        case "smpte240m": return "SMPTE 240M"
-        default: return name
+        case "bt709": "BT.709"
+        case "bt2020": "BT.2020"
+        case "smpte432": "Display P3"
+        case "smpte431": "DCI-P3"
+        case "bt470bg": "BT.601 PAL"
+        case "smpte170m": "BT.601 NTSC"
+        case "bt470m": "BT.470 M"
+        case "smpte240m": "SMPTE 240M"
+        default: name
         }
     }
 
     static func transferLabel(_ name: String) -> String {
         switch name {
-        case "bt709": return "BT.709 (SDR)"
-        case "smpte2084": return "PQ (SMPTE ST 2084)"
-        case "arib-std-b67": return "HLG"
-        case "smpte170m", "bt601": return "BT.601 (SDR)"
-        case "bt2020-10", "bt2020-12": return "BT.2020 (SDR)"
-        case "iec61966-2-1": return "sRGB"
-        case "linear": return "Linear"
-        default: return name
+        case "bt709": "BT.709 (SDR)"
+        case "smpte2084": "PQ (SMPTE ST 2084)"
+        case "arib-std-b67": "HLG"
+        case "smpte170m", "bt601": "BT.601 (SDR)"
+        case "bt2020-10", "bt2020-12": "BT.2020 (SDR)"
+        case "iec61966-2-1": "sRGB"
+        case "linear": "Linear"
+        default: name
         }
     }
 
     static func matrixLabel(_ name: String) -> String {
         switch name {
-        case "bt709": return "BT.709"
-        case "bt2020nc": return "BT.2020 NCL"
-        case "bt2020c": return "BT.2020 CL"
-        case "bt470bg", "smpte170m": return "BT.601"
-        case "ictcp": return "ICtCp"
-        case "gbr": return "RGB"
-        default: return name
+        case "bt709": "BT.709"
+        case "bt2020nc": "BT.2020 NCL"
+        case "bt2020c": "BT.2020 CL"
+        case "bt470bg", "smpte170m": "BT.601"
+        case "ictcp": "ICtCp"
+        case "gbr": "RGB"
+        default: name
         }
     }
 
     static func rangeLabel(_ name: String) -> String {
         switch name {
-        case "tv": return "Limited"
-        case "pc": return "Full"
-        default: return name
+        case "tv": "Limited"
+        case "pc": "Full"
+        default: name
         }
     }
 }
 
-/// AE#658: what the engine's own software decoder produced, as it produced it. Published only on the
-/// software path, because on the native path AVPlayer decodes and the frames never pass through the engine.
+/// Software-decoded video picture format and active deinterlace graph (AE#658, AE#983).
 public struct DecodedVideoFormat: Sendable, Equatable {
-    /// The decoded frame: libavcodec's output pixel format and the colour description after the
-    /// container filled the fields the bitstream left open.
     public let frame: VideoStreamFormat
-    /// The CoreVideo buffer the frame was converted into for display, as its four-character code
-    /// (`420v` = NV12, `x420` = P010).
     public let pixelBufferFormat: String
-    /// AE#983: the deinterlace graph the frame passed through, nil when frames go out as decoded.
-    /// The graph engages on the first frame flagged interlaced and stays in the path until a seek
-    /// (`deint=interlaced` passes progressive frames through it untouched).
     public let deinterlace: VideoDeinterlace?
 
     public init(frame: VideoStreamFormat, pixelBufferFormat: String, deinterlace: VideoDeinterlace? = nil) {
@@ -142,33 +116,86 @@ public struct DecodedVideoFormat: Sendable, Equatable {
         self.deinterlace = deinterlace
     }
 
-    /// The display buffer in the names a viewer reads, "P010 (x420)".
     public var pixelBufferLabel: String {
         switch pixelBufferFormat {
-        case "420v": return "NV12 (420v)"
-        case "420f": return "NV12 full range (420f)"
-        case "x420": return "P010 (x420)"
-        case "xf20": return "P010 full range (xf20)"
-        default: return pixelBufferFormat
+        case "420v": "NV12 (420v)"
+        case "420f": "NV12 full range (420f)"
+        case "x420": "P010 (x420)"
+        case "xf20": "P010 full range (xf20)"
+        default: pixelBufferFormat
         }
     }
 
     static func libavPixelFormat(forPixelBufferType type: OSType) -> AVPixelFormat {
         switch type {
-        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: return AV_PIX_FMT_NV12
-        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: return AV_PIX_FMT_P010LE
-        default: return AV_PIX_FMT_NONE
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: AV_PIX_FMT_NV12
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: AV_PIX_FMT_P010LE
+        default: AV_PIX_FMT_NONE
         }
     }
 
     static func fourCC(_ type: OSType) -> String {
         let bytes = [UInt8((type >> 24) & 0xFF), UInt8((type >> 16) & 0xFF),
                      UInt8((type >> 8) & 0xFF), UInt8(type & 0xFF)]
-        if bytes.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        return "0x" + String(type, radix: 16)
+        return bytes.allSatisfy({ $0 >= 0x20 && $0 < 0x7F })
+            ? String(decoding: bytes, as: UTF8.self) : "0x" + String(type, radix: 16)
     }
+}
+
+/// Source picture scan mode resolved from routing evidence (AE#983).
+public enum VideoScan: Sendable, Equatable {
+    case unknown
+    case progressive
+    case interlaced(VideoFieldOrder)
+
+    public var isInterlaced: Bool {
+        if case .interlaced = self { return true }
+        return false
+    }
+
+    static func resolve(
+        codecID: AVCodecID, fieldOrder: AVFieldOrder,
+        spsIndicatesInterlaced: Bool, frameSampleRefutesInterlace: Bool = false
+    ) -> VideoScan {
+        if frameSampleRefutesInterlace { return .progressive }
+        switch fieldOrder {
+        case AV_FIELD_PROGRESSIVE: return .progressive
+        case AV_FIELD_TT, AV_FIELD_BT: return .interlaced(.topFieldFirst)
+        case AV_FIELD_BB, AV_FIELD_TB: return .interlaced(.bottomFieldFirst)
+        default: break
+        }
+        if spsIndicatesInterlaced { return .interlaced(.unknown) }
+        switch codecID {
+        case AV_CODEC_ID_AV1, AV_CODEC_ID_VP9, AV_CODEC_ID_VP8: return .progressive
+        default: return .unknown
+        }
+    }
+}
+
+/// Displayed field order for interlaced video.
+public enum VideoFieldOrder: String, Sendable, Equatable {
+    case topFieldFirst
+    case bottomFieldFirst
+    case unknown
+}
+
+/// Active deinterlace filter graph in the software decoder path (AE#983, #853, AE#1108).
+public struct VideoDeinterlace: Sendable, Equatable {
+    public let filter: String
+    public let isHardware: Bool
+    public let fieldRate: DeinterlaceFieldRate
+    public let inverseTelecine: Bool
+    public let inverseTelecineIsHardware: Bool
+
+    public init(filter: String, isHardware: Bool, fieldRate: DeinterlaceFieldRate,
+                inverseTelecine: Bool = false, inverseTelecineIsHardware: Bool = false) {
+        self.filter = filter
+        self.isHardware = isHardware
+        self.fieldRate = fieldRate
+        self.inverseTelecine = inverseTelecine
+        self.inverseTelecineIsHardware = inverseTelecine && isHardware && inverseTelecineIsHardware
+    }
+
+    public var outputFramesPerSourceFrame: Int { fieldRate == .field ? 2 : 1 }
+    public var outputFrameRateFactor: Double { inverseTelecine ? 0.8 : Double(outputFramesPerSourceFrame) }
 }

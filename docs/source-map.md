@@ -7,83 +7,55 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | File | What it does |
 | --- | --- |
 | `AetherEngine.swift` | Engine core: stored state, load dispatch, transport, stop/seek, track selection. |
-| `AetherEngine+Probe.swift` | Static probes: `probe(url:)` / `probe(source:)`, shared HDR10+ / Atmos detail, `swDecodeProbe`, format, frame-rate and codec-label detection. |
+| `AetherEngine+Probe.swift` | Static probes: `probe(url:)` / `probe(source:)`, shared HDR10+ / Atmos detail, `swDecodeProbe`, `probeDolbyVisionEnhancementLayer` / `DolbyVisionEnhancementLayer` (FEL or MEL from a Profile 7 source's first RPU), format, frame-rate and codec-label detection. |
+| `SourceProbeBuilder.swift` | Reusable single-pass `AVStream` video inspection and `SourceProbe` builder shared by static `probe(...)` entry points and session loading. |
 | `ProbeControl.swift` | Opt-in input / packet / deadline accounting for a whole probe, and caller cancellation. Native callbacks keep their control until synchronous work returns. |
 | `AetherEngine+DynamicRange.swift` | `dynamicRangeState` (AE#1227): the route format per route, the rebuild clamp, and the one funnel that composes them with the panel's answer. |
 | `AetherEngine+Loading.swift` | Per-backend loaders (remote HLS, native, software, audio, audio-native) and reload. |
-| `AetherEngine+OptionalComponents.swift` | `AetherEngine.OptionalComponent`: which trait-gated components (TrueHD object audio, DTS:X object audio, dual-layer DV, DV still reshaping, DV FEL curves) this build carries. |
-| `AetherEngine+Subtitles.swift` | Embedded and external subtitle pipeline (#88, #112). See note. |
-| `AetherEngine+ClosedCaptions.swift` | In-band CEA-608 closed captions and A53/SEI extraction: `ClosedCaptionTap` (read-only producer observer) plus cue mirroring (#77, #131). |
+| `AetherEngine+Subtitles.swift` | Embedded and external subtitle pipeline (#88, #112), `setTeletextPage(_:)` (#364), `SubtitleSessionCarryover` (#170), and the #357 delivery / #250 resolution emitters. See note. |
+| `AetherEngine+ClosedCaptions.swift` | In-band CEA-608 closed captions and A53/SEI extraction (`ClosedCaptionTap` plus cue mirroring, #77, #131), and live upstream master `EXT-X-MEDIA:TYPE=SUBTITLES` renditions as tracks (#359). See note. |
 | `AetherEngine+Live.swift` | Live window publishing, edge snap, resume clamp, scrub thumbnails. |
 | `AetherEngine+Diagnostics.swift` | Memory probe and live-telemetry bridge. |
 | `AetherEngine+DeferredAttachments.swift` | AE#1129: `AttachmentReadPlan` (read a Matroska source's attachments at open, after the first frame, or never) and the side read that fetches them after the first frame and publishes `fontAttachments` and a cover. AE#1226: `AttachmentReadState`, where that read stands. |
-| `AetherEngine+SubtitleDelivery.swift` | Emits the #357 subtitle-delivery line. See note. |
-| `AetherEngine+SubtitleResolution.swift` | Emits the #250 subtitle-resolution line. See note. |
 | `AetherEngine+AudioTap.swift` | Opt-in decoded PCM audio tap (#95): `installAudioTap()` returns the `AsyncStream` and picks native loopback, remote HLS or software mirror. |
-| `AetherEngine+Background.swift` | The app lifecycle: background and foreground return, the owed background decision (CORE-2, LIF-101), the #127 grace window, media-services reset and audio-session interruptions. |
-| `AetherEngine+BackgroundAudioTestHooks.swift` | DEBUG-only hooks so `aetherctl bgaudio` can toggle the software background-audio keepalive without a `UIApplication` lifecycle. Never shipped. |
+| `AetherEngine+AudioSessionObservers.swift` | Consolidated `AVAudioSession` observers and guards for renderer paths: channel-count follow (F4), route-removal auto-pause (F3) and audio-interruption transport guard (F5). |
+| `AetherEngine+SessionSurface.swift` | Consolidated public surfaces on `AetherEngine`: `version`, `OptionalComponent` (trait-gated build capabilities), `prewarm` / `prewarmDualLayerDolbyVision` (#551), retained session cache (`discardRetainedSessionCache` / `retainedSessionCacheBytes`, AE#1095), per-frame time observers (`softwarePresentationTimebase`), `failureDisposition(of:event:)` (AE#1151) and DEBUG renderer-clock test hooks (`stallclock`, AE#549). |
+| `AetherEngine+Background.swift` | The app lifecycle: background and foreground return, the owed background decision (CORE-2, LIF-101), the #127 grace window, `BackgroundTeardownSelection` (#127, #357), media-services reset, audio-session interruptions and DEBUG-only `aetherctl bgaudio` test hooks. |
 | `PlaybackClock.swift` | `engine.clock`: the ~10 Hz values (`currentTime`, `sourceTime`, `bufferedPosition`, `progress`, live-edge fields) as a separate `ObservableObject`. |
-| `PresentationAxis.swift` | Display-axis fold for disc titles (source PTS to the 0-based published axis, AE#105). |
-| `PresentationAxisMap.swift` | Source axis to item axis (#260). See note. |
+| `PresentationAxisMap.swift` | Source axis to item axis (#260), plus `PresentationAxis` (display-axis fold for disc titles, AE#105). See note. |
 | `NativeVideoFrameTime.swift` | Per-muxed-frame presentation times on both axes (#260): value type and observer typealias, emitted from `HLSSegmentProducer.finalizeAndWriteVideo`. |
 | `SoftwareVideoFrameTime.swift` | Per-enqueued-frame presentation time on the software path (#311): one axis (source equals presentation there) plus a flush generation that a seek moves. Emitted from `SampleBufferRenderer.flushFrame`. |
-| `AetherEngine+FrameTimes.swift` | Public installers for both per-frame time observers (native re-armed each session, software each host), plus `softwarePresentationTimebase`, the render synchronizer's clock. |
-| `FrameTimeSequence.swift` | Process-wide monotonic allocator behind `NativeVideoFrameTime.epoch` and `SoftwareVideoFrameTime.generation` (#314), so ordering holds across a `load()`, not only inside one session. |
 | `RebufferProgress.swift` | `RebufferProgress` and the engine's fold behind `rebufferProgress`: how far a rebuffer is from resuming, per backend (AE#1168). |
 | `PlayerState.swift` | `PlaybackState`, `PlaybackPhase`, `VideoFormat`, `PlaybackBackend`, `LoadOptions`, `DolbyVisionConversion`, `DolbyVisionFoldState`, `SourceProbe`, `TrackInfo`, `FontAttachment`, `MediaMetadata`, `SubtitleCue`, `SubtitleImage`. |
-| `LiveReloadPolicy.swift` | Pure decisions for live reloads: rejoin at the live edge (no stale resume position), skip the pre-readiness zero seek. |
-| `TransportControllable.swift` | Common transport surface of the four playback hosts (single active-host dispatch). |
-| `FFmpegErrorConstants.swift` | AVERROR sentinels Swift cannot import from the C macros. |
+| `SessionSupportTypes.swift` | Shared session and transport support types: `ClockHoldEvent` / `ClockHoldRelease` (#800), `SourceOpenPolicy`, `FFmpegErr` (AVERROR sentinels), `FrameTimeSequence` (#314), `MediaDurationCeiling` (NET-101, HLS-102) and `LiveReloadPolicy`. |
+| `TransportControllable.swift` | Common transport surface of the four playback hosts (single active-host dispatch) and `PlaybackHostDelegate`. |
 | `AetherEngine+LiveReopenURL.swift` | AE#1100: asks the host's `liveReopenURL` before a live URL is opened again, and publishes an in-place live audio switch. |
-| `AetherEngine+LiveSubtitleRenditions.swift` | Live: the upstream master's `EXT-X-MEDIA:TYPE=SUBTITLES` renditions as tracks (#359). See note. |
-| `AetherEngine+BitmapSubtitleText.swift` | AE#1114: the loop that reads the overlay's bitmap cues as text under `recognizesBitmapSubtitleText` and republishes each cue with `SubtitleImage.recognizedText`. Earliest unread cue first, dropped when its track changed meanwhile. |
-| `AetherEngine+SubtitleOCR.swift` | Arming, per-ordinal cursors and the MainActor tick of the bitmap-subtitle OCR worker. It fills a text rendition for PiP / AirPlay / external display while a PGS / DVB / DVD track's rendition is selected natively. |
+| `AetherEngine+SubtitleOCR.swift` | Arming, per-ordinal cursors and the MainActor tick of the bitmap-subtitle OCR worker (fills a text rendition for PiP / AirPlay / external display while a PGS / DVB / DVD track is selected natively), plus overlay bitmap-cue text recognition under `recognizesBitmapSubtitleText` (`SubtitleImage.recognizedText`, AE#1114). |
 | `AetherEngine+AudioShaping.swift` | `setAudioShaping(_:)`: audio shaping as a live setting. Each change is a session-preserving rebuild, with presses folded into the one in flight (AE#923). |
-| `AetherEngine+TeletextPage.swift` | `setTeletextPage(_:)`: the teletext caption page as a live setting. Rebuilds the drain decoder of each channel showing a teletext track and leaves others alone, so a page libzvbi does not flag as a subtitle page can be fixed without leaving the channel (#364). |
-| `AetherEngine+ScrubThumbnail.swift` | Scrub still for the active native session, decoded from bytes already in `SegmentCache`. Single-connection sources (debrid / torrent links) that refuse the `FrameExtractor`'s second demuxer still get previews (#106). Keeps the open still decoders inside a pixel budget and closes them on `releaseScrubPreviewDecoders()` (AE#1059). |
+| `AetherEngine+ScrubThumbnail.swift` | Scrub still for the active native session decoded from `SegmentCache` (#106, AE#1059), plus `showScrubPreview(atSeconds:in:)` and `ScrubPreviewPlacement` for compositor-drawn DV Profile 5 / AV1 10.0 scrub previews. |
 | `AetherEngine+NowPlaying.swift` | Builds the Now-Playing publisher of the route that loaded, from the app's opt-ins (`ownsSoftwareNowPlaying`, `ownsAudioNowPlaying`, `ownsVideoNowPlayingSession` + `ownsVideoNowPlayingCommands`; primary role only): commands on the route's `MPNowPlayingSession`, or card and commands on the shared centers where none exists. Keeps the card through a load seam, and takes part in `NowPlayingArbiter` on the shared centers. |
 | `SeekEvent.swift` | One statement about a seek's lifecycle (outcome, target, origin and the position it left from). `isSeeking` / `seekTarget` are a level, and a level cannot say why it fell (#38 follow-up). |
 | `StartupProgress.swift` | The nine-checkpoint startup ladder behind `$startupProgress` (#361). See note. |
-| `SubtitleSessionCarryover.swift` | Subtitle state carried across an engine-initiated `reloadAtCurrentPosition` (AirPlay LAN swap, background-return reopen), which otherwise rebuilds the session from `LoadOptions` alone (#170). |
-| `BackgroundTeardownSelection.swift` | The selection a teardown hands to the reload after it, for the one case where they are separate calls: the paused-background teardown (#127, #357). |
-| `AetherEngine+Version.swift` | `AetherEngine.version`: the release this source descends from, rewritten in each release prep commit. |
 | `AetherEngine+ReloadWithOptions.swift` | `reloadAtCurrentPosition(applying:)` (AE#460): a session-preserving reload that corrects a `LoadOption`, its outcome and `SessionReloadRefusal`. |
 | `AetherEngine+RequestHeaders.swift` | `updateRequestHeaders(_:)` (AE#792): swaps a live session's request headers (a rotated bearer token) without a rebuild. |
-| `AetherEngine+ItemFailureDisposition.swift` | AE#1151: `failureDisposition(of:event:)`, the host's question whether an item failure is the engine's to recover. |
 | `AetherEngine+SoftwarePathEscalation.swift` | AE#561: the rung under every native recovery. Moves a session AVPlayer refuses on its merits onto the software host. |
 | `AetherEngine+StereoFallback.swift` | Rebuilds a 3D session AVPlayer refuses at startup once in 2D (`stereoPresentation = .mono`). |
 | `AetherEngine+Normalization.swift` | `setNormalizationGain(_:)`, `normalizationGainReport` and `NormalizationGainReport`: the per-track loudness gain on audio-only sessions (Sodalite#242). |
 | `AetherEngine+AudioDelay.swift` | `setAudioDelay(_:)` / `audioDelaySeconds` (AE#464): the viewer's lip-sync nudge as a live setting, placed per route by `AudioDelayPolicy`. |
 | `AetherEngine+AudioMenu.swift` | AE#1049: names every audio track for the master's audio group and answers a pick in AVKit's audio menu with `selectAudioTrack`. |
 | `AetherEngine+AudibleReadback.swift` | Logs once per load what AVFoundation resolved from the audio the engine served (AE#458). Read-only: it never selects an option. |
-| `AetherEngine+ChannelCountChange.swift` | F4: follows a mid-play change of the route's output channel count and rewrites the renderer paths' channel preference. |
 | `AetherEngine+AirPlayInterlace.swift` | AE#1070: reloads a session the interlace rule routed when an AirPlay video receiver takes or leaves the route, so the receiver gets a picture. |
-| `AetherEngine+RouteRemoval.swift` | F3: pauses a renderer path when its audio route goes away (headphones unplugged), as AVPlayer does on its own. |
-| `AetherEngine+InterruptionGuard.swift` | F5: keeps a transport `play()` during an audio-session interruption from restarting a renderer path's clock. |
 | `AetherEngine+LiveAudioDrop.swift` | AE#641: a live channel whose audio the bridge builds but cannot decode plays video-only instead of stalling. |
-| `AetherEngine+RendererClockTestHooks.swift` | DEBUG-only hooks for the aetherctl `--host-calls stallclock` drill (AE#549): a master clock stopped by something other than the host. |
 | `AetherEngine+HeldPicture.swift` | Holds the current picture on a `HeldStillSurface` across an in-place item swap (audio-track switch), with a timeout if the next item never shows a frame. Also the host's own hold across its next `load()` (`holdOutgoingPicture(on:)`, AE#1113), a separate slot released by the host. |
-| `AetherEngine+CompositorPreview.swift` | `showScrubPreview(atSeconds:in:)` and `ScrubPreviewPlacement`: compositor-drawn scrub previews for DV Profile 5 / AV1 10.0. |
 | `AetherEngine+DualLayerOutputRoute.swift` | Session lifecycle of `DualLayerOutputRoute` (`LoadOptions.dualLayerRoute == .avPlayerOutput`): prepare, start, forward-buffer cap. |
-| `AetherEngine+EnhancementLayerProbe.swift` | `probeDolbyVisionEnhancementLayer` and `DolbyVisionEnhancementLayer`: FEL or MEL from a Profile 7 source's first RPU. |
-| `AetherEngine+RetainedSessionCache.swift` | `discardRetainedSessionCache()` and `retainedSessionCacheBytes`, the host's handle on the kept segment cache (AE#1095). |
-| `AetherEngine+Prewarm.swift` | `prewarmDualLayerDolbyVision()` (compiles the FEL composer's shaders ahead of time) and `prewarm(url:...)`, the source warm (#551). |
-| `AetherEngine+Upscale.swift` | #846: the load's side of the upscale stage. Reads probe, display and device once per load; publishes the stage's status. |
-| `AetherEngine+InverseTelecine.swift` | #853: the load's inverse telecine decision, taken before the display criteria; a rebuild reuses its session's decision. |
-| `AetherEngine+VideoProcessing.swift` | #957: the load's side of the picture processing (`LoadOptions.videoProcessing`). Reads the probe's stream once per load; publishes the stage's status and latches its disable. |
+| `AetherEngine+VideoProcessing.swift` | Load-time video stage decisions: upscale (#846), inverse telecine (#853) and picture processing (`LoadOptions.videoProcessing`, #957), plus status publishing and disable latches. |
 | `AetherEngine+Recording.swift` | `startRecording(to:)` / stop: records the playing live stream from the connection the session already holds (AE#560). |
 | `PlaybackErrorInfo.swift` | `PlaybackErrorKind` (stable string tokens, #376) and `PlaybackErrorInfo` behind a published `PlaybackState.error`. |
-| `SessionCacheStatus.swift` | `SessionCacheStatus` and its enums: which route owns buffering for the session, and the session cache's capability, cleanup and failure reasons. |
-| `SoftwarePacketCacheStorage.swift` | `SoftwarePacketCacheStorage`: disk or memory store for the software VOD packet cache. |
-| `SourceOpenPolicy.swift` | `SourceOpenPolicy`: the HTTP VOD startup budgets (initial data wait, whole fallback recovery). |
-| `SharedOutputCoordinator.swift` | The process-wide outputs (audio session, channel preference, display criteria) every engine shares, and who still uses them (Sodalite#175). |
-| `SharedOutputRole.swift` | `SharedOutputRole`: `.primary` or `.secondary` (a multiview tile), which shared outputs a load may drive. |
-| `ClockHoldEvent.swift` | `ClockHoldEvent` / `ClockHoldRelease`: the software path's clock hold after a start, seek or resume (#800), so a host does not read it as a stall. |
+| `SessionCacheStatus.swift` | `SessionCacheStatus`, its capability / cleanup / failure enums, and `SoftwarePacketCacheStorage` (disk or memory store for the software VOD packet cache). |
+| `SharedOutputCoordinator.swift` | The process-wide outputs (audio session, channel preference, display criteria) every engine shares (Sodalite#175), plus `SharedOutputRole` (`.primary` or `.secondary`). |
 | `BlockingWork.swift` | `BlockingWork` and `BlockingExecutor`: where engine work that blocks its thread runs, off the cooperative pool. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool). |
 | `LanguageTagMatching.swift` | `LanguageTag` parsing and the audio / subtitle preference match, script mismatches included (#590). |
-| `MediaDurationCeiling.swift` | One week: the longest program the engine parses, plans or serves (audit NET-101, HLS-102). |
-| `VideoScan.swift` | `VideoScan`, `VideoFieldOrder`, `VideoDeinterlace` (AE#983): how the source picture is scanned and deinterlaced. |
-| `VideoStreamFormat.swift` | `VideoStreamFormat` / `DecodedVideoFormat` (AE#658): a picture's format in FFmpeg's vocabulary plus display labels, for a stats panel. |
+| `VideoStreamFormat.swift` | `VideoStreamFormat` / `DecodedVideoFormat` (AE#658) plus `VideoScan`, `VideoFieldOrder` and `VideoDeinterlace` (AE#983). |
 
 Notes:
 
@@ -92,11 +64,9 @@ Notes:
   - **Cue apply / prune and `closeOpenEndedCues`**, which takes a placeholder end from the next stored packet, or retires the cue at the reconstruction window when the store has none. Also the external track registry and unified selection routing (#88).
   - **VOD forward prefetcher.** It extends store coverage past the producer park to the 60 s drain lead, for host advance sync offsets (#151), plus a margin so the harvest leads the decode and the set at the window's edge can take its authored end from the store (#362).
   - **Side readers** yield the source link to the video path while it fetches or seeks (#240, `SideReaderLinkPolicy`).
-  - **Resolution state.** The drain tick states how far display-state determination has advanced on the absolute source axis, fenced by load and seek generation, so a host or conformance harness can tell "determined, and empty" from "not read yet" (#250, `AetherEngine+SubtitleResolution.swift`).
-- **`AetherEngine+SubtitleDelivery.swift`.** One line per change of what a drain tick did with the packets it found (`outcome=` noDecoder / empty / undecodable / held / duplicate / trimOnly / published), plus the counts behind it. It complements #250, which states how far determination reached: the drain cursor advances over packets that decode to nothing, so resolution can keep up with every seek landing while the overlay never changes. The two lines together tell those cases apart.
-- **`AetherEngine+SubtitleResolution.swift`.** One generation-fenced line stating the absolute source-time span over which display state has been decoded. Emitted at post-seek reconstruction, every 30 s, at prefetcher EOF, on any change of frontier source, and at the tick where determination first reaches the playhead (`reason=coverage`, #318). `retainedFrom=` also states the floor of the run retained across seeks, so "empty because nothing was ever authored before this point" is provable from one post-seek line (#276).
+  - **Delivery and resolution lines.** Emits one #357 delivery line per change of drain outcome (`outcome=` noDecoder / empty / undecodable / held / duplicate / trimOnly / published) alongside the #250 generation-fenced resolution line stating the absolute source-time span decoded so far (at post-seek reconstruction, every 30 s, at prefetcher EOF, on frontier-source change and at `reason=coverage`, #318; `retainedFrom=` records the floor kept across seeks, #276), so a host or conformance harness can tell "determined, and empty" from "not read yet".
 - **`PresentationAxisMap.swift`.** The history of producer shifts as a piecewise-constant map, plus an off-main mirror. Written by the shift-changed / rebased handlers; read by the clock fold, the live thumbnail path and hosts.
-- **`AetherEngine+LiveSubtitleRenditions.swift`.** Renditions get synthetic ids from 300000. Once one is selected it is fetched as WebVTT segments onto the host-overlay surface. Cues are placed by the playlist geometry the renditions share (`EXT-X-PROGRAM-DATE-TIME`), anchored at the playhead rather than at the head of a two-hour DVR playlist, and re-anchored when a producer seam moves the source axis.
+- **`AetherEngine+ClosedCaptions.swift` (live subtitle renditions).** Upstream master `EXT-X-MEDIA:TYPE=SUBTITLES` renditions get synthetic ids from 300000. Once one is selected it is fetched as WebVTT segments onto the host-overlay surface. Cues are placed by the playlist geometry the renditions share (`EXT-X-PROGRAM-DATE-TIME`), anchored at the playhead rather than at the head of a two-hour DVR playlist, and re-anchored when a producer seam moves the source axis.
 - **`StartupProgress.swift`.** Each value is recorded by the code that finishes the work it names, never by a timer, so a determinate loading bar holds through a slow stretch and jumps through a skipped one. A path that skips work is credited by the checkpoint it does reach, which is why the ladder is one ordered axis rather than a per-path set.
 
 ## `Audio/`
@@ -120,12 +90,7 @@ Notes:
 | File | What it does |
 | --- | --- |
 | `AudioShaping.swift` | `AudioShaping` (channel cap, dialogue lift, compressor, loudness target, LFE level in the fold, binaural) and `AudioShapingState`: the host's request and the published answer (AE#923). |
-| `AudioShapingMatrix.swift` | The cap, the centre lift and the LFE level as one libswresample remix matrix, and the wide pair libswresample's fold would drop. |
-| `AudioShapingStage.swift` | The matrix, graph and loudness normalizer as one object for `AudioBridge` and `AudioDecoder`: rebuilds the graph when the source layout, the rate or the dialogue route changes, and carries the loudness measurement and the held tail across (AUD-203, AUD-207). |
-| `AudioShapingGraph.swift` | The libavfilter graph after the remix: dialoguenhance + pan on stereo, acompressor, alimiter, aformat. Runs on its own sample counter so its latency never reaches the timeline. |
-| `BedShaper.swift` | AE#923: shaping on an Atmos speaker bed at its full width, heights included: the centre gain for the dialogue lift, then `AudioShapingGraph` at the bed's width. Used by `ShapedBedSink` and `SoftwareEAC3AtmosDecoder`. |
-| `LoudnessNormalizer.swift` | The loudness target (AE#1036): BS.1770 integrated loudness over what has played, and the bounded, latency-free gain toward the target, applied in front of the graph. |
-| `BinauralRenderer.swift` | The headphone render: an offline `AUSpatialMixer` (ambience bed, headphone output type, no head tracking) that turns a labelled multichannel bed into binaural stereo, and the FFmpeg-to-CoreAudio channel label map it places the bed by. |
+| `AudioShapingPipeline.swift` | Audio shaping execution pipeline (AE#923, AE#1036, AUD-203, AUD-207): `AudioShapingMatrix` (libswresample remix matrix), `LoudnessNormalizer` (BS.1770 integrated loudness gain), `AudioShapingGraph` (libavfilter dialoguenhance / compressor / limiter graph), `AudioShapingStage`, `BedShaper` (full-width Atmos speaker bed shaping) and `BinauralRenderer` (offline `AUSpatialMixer` headphone render). |
 
 ### `Audio/Normalization/`
 
@@ -137,26 +102,14 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `SpatialAudioBridge.swift` | TrueHD Atmos / DTS:X packets in, the layout's bed out as APAC or PCM packets on the source timeline (optional components). |
+| `SpatialAudioBridge.swift` | TrueHD Atmos / DTS:X packets in, the layout's bed out as APAC or PCM packets on the source timeline (optional components), plus `SoftwareAPACProducer` for the software audio renderer. |
 | `BedRegression.swift` | Builds every output from the stream's own bed, per band, steered by the elements' cross-spectra; never an element signal (W = R · A; DTS:X folds W = D + (R − D · F) · A). |
-| `ObjectAudioPlacement.swift` | Each element's gains towards the layout from its metadata: point sources, no ramps. Mixes no audio. |
-| `AllocentricPanner.swift` | Constant-power point-source gains in the allocentric room model, TS 103 448 speaker targets. |
-| `TrueHDObjectAudioDecoder.swift` | LibTrueHD: the channel presentation plus the object presentation, without matrix interpolation. |
-| `DTSXObjectAudioDecoder.swift` | FFmpeg `dca` with `x_heights`: the 7.1 bed as coded plus the four heights and their folds. |
+| `ObjectAudioDecoders.swift` | `TrueHDObjectAudioDecoder` (LibTrueHD channel and object presentations without matrix interpolation) and `DTSXObjectAudioDecoder` (FFmpeg `dca` with `x_heights`: 7.1 bed plus four heights and their folds). |
 | `SpatialBedOutput.swift` | `SpatialBedFormat` (PCM or APAC, and the route rule `.render` uses), the bed buffers and packets, `PCMBedPacker`, the 24-bit PCM sink next to `APACEncodePipeline`, `BinauralBedSink`, which renders the bed binaurally before packing it as stereo, and `ShapedBedSink`, which runs a `BedShaper` on the bed before the inner sink packs or encodes it (AE#923). |
-| `SoftwareAPACProducer.swift` | Software path: TrueHD Atmos / DTS:X rendered into a speaker bed through `SpatialAudioBridge` as APAC or PCM, handed to the audio renderer as sample buffers. |
+| `SpatialPrimitives.swift` | Shared spatial-audio types and helpers: `ObjectAudioActivity`, `TrueHDMajorSync`, `APACSampleEntry`, `APACConverterInput`, `PeakLimiter` (#731), `ObjectAudioDecoding`, `AllocentricPanner` (TS 103 448), `ObjectAudioPlacement`, `ObjectMetadataHold` and `BedLevelMeter`. |
 | `SpatialSpeakerLayout.swift` | `SpatialSpeakerLayout` / `SpatialSpeaker`: the public speaker beds object audio is rendered into. |
 | `ObjectAudioRendering.swift` | `ObjectAudioRendering`: the public choice of how TrueHD Atmos and DTS:X are delivered (decode, render, layout). |
-| `ObjectAudioActivity.swift` | `ObjectAudioActivity`: bed, declared, playing and overhead object counts, published as `LiveTelemetry.objectAudio`. |
-| `ObjectAudioDecoding.swift` | The protocol both object decoders implement, and the decoded block, bed and bed-fold values they return. |
-| `ObjectMetadataHold.swift` | Holds decoded blocks between a reset and the first object metadata, so a seek does not place every object nowhere. |
-| `TrueHDMajorSync.swift` | Reads Atmos from a TrueHD major sync in the packets, the same test mlpdec applies, for tracks the probe never decoded. |
-| `PeakLimiter.swift` | Keeps the rendered bed under full scale before the APAC encoder, which does not clip (#731). |
-| `BedLevelMeter.swift` | Per-channel bed levels for the session log and the object counts behind `ObjectAudioActivity`. |
-| `APACEncoder.swift` | Apple Positional Audio Codec encoder over `AVAudioConverter`: planar float bed in, packets for the fMP4 muxer out. |
-| `APACEncodePipeline.swift` | Runs the `APACEncoder` on its own serial queue so the next chunk decodes and renders while the previous one encodes. |
-| `APACConverterInput.swift` | One read-only borrow of the encoder's PCM storage for a single `convert` call. |
-| `APACSampleEntry.swift` | The `apac` sample entry and the init-segment rewrite that installs it in place of the stand-in ALAC entry movenc writes. |
+| `APACEncoder.swift` | Apple Positional Audio Codec encoder over `AVAudioConverter` (planar float bed in, packets for fMP4 out) and `APACEncodePipeline` (serial queue overlapping render with encode). |
 | `AtmosOutputActivator.swift` | Keeps a tvOS HDMI route in Dolby Atmos while a rendered bed or software-host E-AC-3 JOC plays. |
 
 ### `Audio/Tap/`
@@ -171,19 +124,13 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `A53ReorderBuffer.swift` | Decode-to-presentation reorder for SEI caption groups (#131). |
 | `A53SEIParser.swift` | A53/GA94 cc_data extraction from H.264/HEVC SEI NALs (#131). |
-| `DualLayerPictureAlignment.swift` | Software FEL path (`DualLayerDolbyVision` trait): pairs each EL picture with the base picture of the same display slot (POC), falling back to access-unit pairing (#702). |
-| `FrameSideDataRing.swift` | Software FEL path (`DualLayerDolbyVision` trait): fixed ring of per-frame RPU parameters and display metadata, keyed by timestamp (#702). |
-| `OrderedDelivery.swift` | Software FEL path (`DualLayerDolbyVision` trait): hands composed frames from the Metal completion queue to the renderer in decode order, with an epoch for seeks and a stall guard (#702). |
+| `OrderedDelivery.swift` | Software FEL path (`DualLayerDolbyVision` trait, #702): `OrderedDelivery` (decode-order handoff from Metal completion queue with seek epoch and stall guard), `FrameSideDataRing` (per-frame RPU / display metadata ring) and `DualLayerPictureAlignment` (POC / access-unit BL-EL pairing). |
 | `CCDataParser.swift` | Parses the bare cc_data triplet stream from a demuxable CEA-608 caption track (#77). |
-| `CEA608Decoder.swift` | In-house CEA-608 line-21 decoder (field 1 / CC1), checked against FFmpeg `ccaption_dec.c` (#77). |
-| `DeinterlaceFilter.swift` | Software path: persistent bwdif / yadif libavfilter graph; engages on the first interlaced frame. Under inverse telecine `fieldmatch` and `decimate` run around it (#853), on the GPU engine as their Metal ports after the upload, with the CPU filters before it as the fallback (AE#1108). |
-| `DeinterlaceTiming.swift` | Software path: `DeinterlaceTimingWindow`, the per-frame costs of the deinterlace graph on the decoder's thread (build, push, pull, copy out, decode), logged as `[Deinterlace] timing` every 240 input frames (AE#1112). |
-| `FFmpegDecoderContext.swift` | The one libavcodec decoder-context open (allocate, copy codecpar, configure, `max_pixels`, open, free on failure) behind the video, probe and subtitle decoders (audit DEC-R202). |
-| `SubtitleEventEnd.swift` | Resolves subtitle end times and drops ASS or SSA events with zero duration on both embedded and external tracks. |
-| `EmbeddedSubtitleDecoder.swift` | Inline subtitle decode from demuxed packets. Opens DVB teletext with libzvbi_teletextdec text-format options (#107). |
-| `DecryptionKeyCheck.swift` | Decodes the first samples a clear-key CENC source decrypts to, so a wrong key fails the load with `decryptionFailed` instead of playing noise (AE#1180). |
+| `CEA608Decoder.swift` | In-house CEA-608 line-21 decoder (field 1 / CC1, checked against FFmpeg `ccaption_dec.c`, #77) and `A53ReorderBuffer` (decode-to-presentation reorder for SEI caption groups, #131). |
+| `DeinterlaceFilter.swift` | Software path: persistent bwdif / yadif libavfilter graph with GPU or CPU `fieldmatch` / `decimate` under inverse telecine (#853, AE#1108), `DeinterlaceTimingWindow` (AE#1112) and `DeinterlaceHardwareWarmup` (see note). |
+| `FFmpegDecoderContext.swift` | The one libavcodec decoder-context open (allocate, copy codecpar, configure, `max_pixels`, open, free on failure) behind video, probe and subtitle decoders (audit DEC-R202), plus `DecryptionKeyCheck` (verifies clear-key CENC decryption on opening samples, AE#1180). |
+| `EmbeddedSubtitleDecoder.swift` | Inline subtitle decode from demuxed packets (including DVB teletext with libzvbi text-format options, #107), shared `SubtitleCodecSession` and `SubtitleEventEnd` (end-time resolution and zero-duration ASS/SSA drop). |
 | `InterlaceProbe.swift` | Decodes a sample and applies the deinterlacer's own engagement test, so a declared field order that no frame backs up (PsF) stops costing a software decode (#232). |
 | `TelecineCadenceProbe.swift` | The load-time inverse telecine sample (#853): which sources are sampled, the `fieldmatch` + `idet` sampler, the film / video decision over its samples, and the frame, packet and wall-clock budgets. |
 | `ParserInit.swift` | `parserInit(_:)`: calls `av_parser_init` with whichever parameter type the linked libavcodec declares (`int` in FFmpeg 8, `enum AVCodecID` from FFmpeg 9). |
@@ -195,28 +142,20 @@ Notes:
 | `AV1FilmGrain.swift` | The per-frame grain tables (templates, scaling functions, block offsets), computed on the CPU the way dav1d computes them. |
 | `AV1FilmGrainShaderSource.swift` | The Metal kernels: dav1d's per-pixel grain and the P010 write. |
 | `AV1GaussianSequence.swift` | AV1's Gaussian_Sequence (specification 7.18.3.3). |
-| `SidecarTextFetch.swift` | One plain whole-body GET for a text sidecar over HTTP, decoded from a temporary file, instead of the playback reader's ranged open and its 15 s + 25 s give-up (AE#984). |
-| `SubtitleDecoder.swift` | One-shot decode of a sidecar URL. Decodes several streams of one container in a single pass (#266); a bitmap stream is read into packets instead (#921). |
-| `VideoDecoderTypes.swift` | `DecodedFrameHandler` typealias and `VideoDecoderError`. |
-| `DeinterlaceHardwareWarmup.swift` | On-demand, process-wide prewarm of the deinterlace filter's hardware pipeline. See note. |
-| `PixelAspectPolicy.swift` | Whether a declared sample aspect ratio should be believed. See note. |
-| `VideoDecoderOpener.swift` | Opens the preferred video decoder and falls back atomically before the demux loop captures its pipeline. |
+| `SubtitleDecoder.swift` | One-shot decode of a sidecar URL (multi-stream single-pass decode, #266; bitmap streams read into packets, #921) and `SidecarTextFetch` (plain whole-body HTTP GET for text sidecars, AE#984). |
+| `VideoDecoderTypes.swift` | Shared video-decoder types and policies: `DecodedFrameHandler`, `VideoDecodingPipeline`, `VideoDecoderError`, `VideoDecoderOpener` (atomic open with fallback), `UpscalingFrameHandler` (#846, AE#957), `ColorAttachments` / `ColorDescription` (AE#499, AE#1103) and `PixelAspectPolicy` (see note). |
 | `VideoToolboxVideoFormat.swift` | Builds the Core Media format description `HardwareVideoDecoder` needs, synthesizing VP9's `vpcC` from probed parameters. |
 | `VideoToolboxOutputMetadataNormalizer.swift` | Adds codec-declared colour metadata to VideoToolbox output that lacks it, through a pixel-transfer pool rather than mutating the frame. |
-| `ColorDescription.swift` | A stream's colour description merged from bitstream (VUI) and container (AE#499), the host's reading of an untagged HDR stream (AE#1103) and the BT.601 reading of an untagged standard-definition stream. |
-| `HDR10StaticMetadataSEI.swift` | AE#957: the stream's HDR10 static metadata (container side data, `hvcC` / `av1C`, key-frame SEI or AV1 metadata OBUs, a decoded frame's side data) in Core Video's byte layout. |
-| `HDR10StaticMetadata.swift` | AE#957: builds and describes the two HDR10 attachments (mastering display, content light level) in Core Video's byte layout. |
-| `AlternativeTransferSEI.swift` | AE#839: reads the `alternative_transfer_characteristics` SEI that names HLG behind a backward-compatible VUI. |
+| `HDR10StaticMetadataSEI.swift` | AE#957 / AE#839: `HDR10StaticMetadata` (Core Video byte-layout attachments), `HDR10StaticMetadataSEI` (container, `hvcC` / `av1C`, key-frame SEI / AV1 OBU and frame side data) and `AlternativeTransferSEI` (HLG behind a backward-compatible VUI). |
 | `AV1DolbyVisionRPU.swift` | The Dolby Vision RPU from an AV1 T.35 metadata OBU (Profile 10), attached to decoded frames for the system's DV display management. |
 | `DualLayerRouteDecision.swift` | Whether a Profile 7 load takes the dual-layer route or stays native, and why. Pure, logged once per source. |
-| `UpscalingFrameHandler.swift` | Runs the upscale stage (#846), or the HDR10 pass-through probe (AE#957), on every decoded frame; a nil from the stage delivers the original. The picture processing stage (#957) is wrapped the same way in `SoftwarePlaybackHost`, which also hands it the frame's HDR10+ flag. |
 
 Notes:
 
 - **`VideoRoutingPolicy.swift`.** AV1 is gated on hardware support, which tvOS does not use (`usesHardwareAV1`, AE#1144). VP9 / VP8 / MPEG-4 / MPEG-2 / VC-1 always go software. Interlaced H.264 goes software so bwdif can deinterlace (#107; checked against decoded frames on VOD, #232), except while an AirPlay receiver that shows video holds the route (AE#1070). A second-stage gate routes H.264 High 4:2:2 / 4:4:4 / 10 and HEVC Rext to software where VideoToolbox has no hardware decoder (#2), and H.264 High 4:2:2 / 4:4:4 VOD on tvOS without the probe (`nativeRendersNon420H264`).
 - **`DualLayerVideoDecoder.swift`.** Two `HardwareVideoDecoder`s (a base layer, typically 4K, and an enhancement layer, typically 1080p), paired by HEVC picture order with the packet's RPU, composed on Metal by `DoviFelComposer`, and delivered in decode order with the Profile 8.1 RPU attached per frame. See [dolby-vision-fel.md](dolby-vision-fel.md).
-- **`DeinterlaceHardwareWarmup.swift`.** Only potentially interlaced `.auto` loads start and await it. Progressive sources and forced-software deinterlace skip it. Same-title reloads keep even a decoded progressive verdict. The background selection snapshot keeps that decision for a custom-reader reopen, while URL reloads probe again. Actual disc-title changes re-evaluate the reopened metadata. A source declared progressive that later supplies interlaced frames still deinterlaces on demand, paying the cold graph build at that first frame.
-- **`PixelAspectPolicy.swift`.** Two gates. A ratio-magnitude gate (#177, live TS carrying 1088:1), which admits precise or unreduced ratios such as 759:712. A display-aspect gate judged against the frame the SAR applies to, since 2:1 is right on 960x1080 and wrong on 1920x1080 (#290).
+- **`DeinterlaceFilter.swift` (`DeinterlaceHardwareWarmup`).** Only potentially interlaced `.auto` loads start and await it. Progressive sources and forced-software deinterlace skip it. Same-title reloads keep even a decoded progressive verdict. The background selection snapshot keeps that decision for a custom-reader reopen, while URL reloads probe again. Actual disc-title changes re-evaluate the reopened metadata. A source declared progressive that later supplies interlaced frames still deinterlaces on demand, paying the cold graph build at that first frame.
+- **`VideoDecoderTypes.swift` (`PixelAspectPolicy`).** Two gates. A ratio-magnitude gate (#177, live TS carrying 1088:1), which admits precise or unreduced ratios such as 759:712. A display-aspect gate judged against the frame the SAR applies to, since 2:1 is right on 960x1080 and wrong on 1920x1080 (#290).
 
 ## `Demuxer/`
 
@@ -228,6 +167,7 @@ Notes:
 | `HTTPTransferPrimitives.swift` | Shared HTTP delegate and transfer plumbing: `redirectPreservingHeaders`, `PersistentTransfer`, `EngineHTTPDelegate` (TLS trust, redirect header scrubbing, task metrics), `BoundedHTTPFetch` (bounded, clamped and header-only single requests) and `StreamingHTTPTransfer` (chunk-by-chunk streaming with `OriginRequestBudget` ticket release). |
 | `CustomIOReaderBridge.swift` | Bridges a host-supplied `IOReader` into `avio_alloc_context` read / seek callbacks, with the same read deadline and reversible read abort as `AVIOReader`, so bounded seeks also bound (and unwedge) disc-adapter sources. |
 | `FragmentedMP4RandomAccess.swift` | A fragmented MP4's video random-access points from its `mfra`, read before the open so the demuxer can index the file lazily, and the check that puts them on the index axis. |
+| `MP4BoxReader.swift` | Shared ISO-BMFF (MP4 / QuickTime) box reader, builder and binary encoder used by `FragmentedMP4RandomAccess`, `SourcePrewarmPlan`, `DASHVirtualMP4` and muxer helpers. |
 | `Demuxer.swift` | libavformat wrapper: seek, bounded seek, byte-estimate positioning fallback, per-open probe budgets. See note. |
 | `RedirectHeaderPolicy.swift` | Which headers are replayed on a redirect, for `AVIOReader` and every other engine session (audit NET-108, NET-109). See note. |
 | `SlowReadDiagnostics.swift` | One-shot explanation of a very slow `AVIOReader.read()` (detour fetch / connStall / reconnect / backoff / dropped-generation bytes), #93 restart latency. |
@@ -327,10 +267,8 @@ Notes:
 | --- | --- |
 | `AetherEngine+FrameExtractor.swift` | `makeFrameExtractor()` convenience for the currently loaded source (URL or custom reader, on the selected disc title), and `ExtractorYieldState`, the starvation gate every playback path arms (Sodalite#118). |
 | `DolbyVisionStillConverter.swift` | `DolbyVisionStillReshaping` trait. Applies the RPU-carried DV colour transform to a DV P5 / P10.0 base-layer frame (IPT-PQ-C2, not YCbCr), so scrub stills lose the green and magenta cast (#103). |
-| `FrameExtractor.swift` | Off-playback still extraction actor: serial decode queue, cancel-supersede, idle-close. `StillOutcome` / `StillSource` tell a yielded still from a failed one. |
+| `FrameExtractor.swift` | Off-playback still extraction actor (serial decode queue, cancel-supersede, idle-close), plus `FrameMode` (`.thumbnail` / `.preview` / `.snapshot`), `ScrubFrame`, `StillOutcome` / `StillSource` and `FrameCache` (bounded per-mode LRU). |
 | `FrameDecodeContext.swift` | Isolated FFmpeg demux + decode + sws_scale → `CGImage` (thumbnail / preview / snapshot). |
-| `FrameCache.swift` | Bounded LRU: stores isolated per mode, thumbnails bucketed by second. |
-| `FrameTypes.swift` | `FrameMode` (`.thumbnail` / `.preview` / `.snapshot`). |
 | `HDRToneMapper.swift` | zscale + tonemap libavfilter graph: HDR (PQ / HLG, BT.2020) stills → SDR BT.709. |
 
 ## `IO/`
@@ -359,18 +297,13 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | File | What it does |
 | --- | --- |
 | `HLSLiveIngestReader.swift` | Public forward-only `IOReader` that ingests a live HLS upstream (resolver, playlist poller, segment fetcher, companion audio-rendition reader). |
+| `HLSIngestCore.swift` | Shared HLS ingest primitives and seams: `LiveSubtitleRenditionInfo`, `LiveIngestSourceInfo`, `HLSSegmentDecryptor` (AES-128-CBC clear-key and head-only decrypt, AE#1089), `LiveSegmentFormat` / `PackedAudioID3` (raw ADTS packed audio), `TransportStreamAudioPresence` (PMT audio detection, AE#1221) and `MPEGTransportStreamCodecProbe`. |
 | `HLSPlaylist.swift` | Line-based parser for a subset of RFC 8216 (master / media playlists). |
-| `HLSPlaylistTracker.swift` | Pure segment cursor: duration-capped edge join (or a join at the playlist start or a resume sequence, AE#1090), window-slide rejoin, stall budget. |
-| `LiveBacklogPacer.swift` | Release schedule for a join behind the live edge: the join's burst at once, every later segment at 1x (AE#1090). |
-| `HLSSegmentDecryptor.swift` | AES-128-CBC clear-key segment decryption (key fetch and memo, PKCS7), plus head-only decryption for the carriage probe (AE#1089). |
-| `PackedAudioSegments.swift` | Packed-audio rendition support: `LiveSegmentFormat` classification and ID3 PRIV timestamp parser (raw ADTS segments). |
-| `TransportStreamAudioPresence.swift` | Reads a TS segment's PMT for an audio stream, so a demuxed audio rendition can step over a leading bumper without audio (AE#1221). |
+| `HLSPlaylistTracker.swift` | Pure segment cursor (duration-capped edge join, playlist start or resume sequence, AE#1090; window-slide rejoin, stall budget), `LiveBacklogPacer` (1x release schedule after join burst, AE#1090) and `LiveArrivalCadenceMeter` (measured upstream arrival cadence for LL-HLS shaping, AE#447). |
 | `ByteFIFO.swift` | Bounded blocking byte queue between the fetch loop and the demux thread. Empty writes do nothing, invalid read lengths return an error, and only a finished, drained queue returns EOF. |
 | `HLSIngestError.swift` | Typed terminal errors (encrypted, unsupported segment format, unreachable, invalid, stalled). |
-| `LiveIngestSourceInfo.swift` | Internal seam: upstream segment cadence (shapes TARGETDURATION and blocking-reload eligibility) and `DualSourceMergeOrder` for the dual-source DTS merge. |
 | `HLSVODIngestReader.swift` | Ingest reader for an ENDLIST playlist, or a growing `EVENT` playlist it re-reads until ENDLIST (AE#1249). Seeks restart the source at the segment before the requested playlist time, on an elapsed-media-time axis (the EXTINF sum) rather than the container's PTS. |
 | `HLSCarriageProbe.swift` | Reads a live source's video carriage from its playlist and the first segment's PMT, so the #168 verdict is available while the native mount is still in its watchdog grace, instead of seconds after (#293, #296). An AES-128 segment's head is decrypted for that read (AE#1089). |
-| `LiveArrivalCadenceMeter.swift` | Measures how often a live upstream really delivers new segments (interval between batches plus the currently open gap), the signal LL-HLS shaping trusts instead of a self-reported TARGETDURATION. Closed intervals are reported separately, because the seal may not be taken from a gap that the first-serve gate itself is holding open (AE#447). |
 | `BoundedPlaylistFetch.swift` | Reads a playlist body with its size cap enforced while it arrives (audit NET-10). |
 | `PersistentHTTP1Transport.swift` | AE#732: the HLS VOD ingest's transport under `heldSourceConnection`, one persistent HTTP/1.1 keep-alive connection. |
 
@@ -443,13 +376,11 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | File | What it does |
 | --- | --- |
 | `HLSLocalServer.swift` | Native path: local HTTP server for playlist and segments (all interfaces for AirPlay, every path behind a per-session token, loopback URLs handed to the local player). See note. |
+| `EngineTLS.swift` | Public host TLS trust policy (`serverTrustEvaluator`) for every engine session, the redirect-scrubbing session delegate and `TransportSecurityFailure` (tells a refused TLS handshake apart from an unreadable source, AE#495). |
+| `EngineNetwork.swift` | AE#1196: public host proxy list (`proxyConfigurations`) put on every engine session, which hosts it covers, `keepsFromAVPlayer` and the session rebuild holder. |
 | `URLRequest+ContentSniffing.swift` | `URLRequest(engineURL:)`, the one way the engine builds an origin request. It turns off CFNetwork's content sniffing, which otherwise holds back a `text/plain` or untyped response, refusals included, until 512 body bytes or the end of the connection (AE#986). |
-| `EngineTLS.swift` | Public host TLS trust policy (`serverTrustEvaluator`) for every engine session, plus the redirect-scrubbing session delegate. |
-| `EngineNetwork.swift` | AE#1196: public host proxy list (`proxyConfigurations`) put on every engine session, which hosts it covers, which URLs are kept from AVPlayer (`keepsFromAVPlayer`), and the holder that rebuilds a process-wide session when the list changes. |
 | `HTTPRequestAuthorization.swift` | Resolves current request headers for HLS, subtitles and bounded auxiliary downloads. |
-| `RelayTransferMeter.swift` | Times overlapping media responses and counts completed bursts for bandwidth recovery. |
-| `HLSOriginRelay.swift` | AE#495: fetches a remote HLS origin for AVPlayer through the local server, so the host's TLS policy applies. |
-| `TransportSecurityFailure.swift` | AE#495: tells a refused TLS handshake apart from an unreadable source. |
+| `HLSOriginRelay.swift` | AE#495: fetches a remote HLS origin for AVPlayer through the local server so the host's TLS policy applies, plus `RelayTransferMeter` (times overlapping media responses and completed bursts for bandwidth recovery). |
 
 Note on `HLSLocalServer.swift`: it writes the master, so it decides the audio rendition's attributes. `EXT-X-MEDIA:TYPE=AUDIO` carries `LANGUAGE` (AE#458) and `CHANNELS`. The segment provider answers `CHANNELS` (`"16/JOC"` for a stream-copied E-AC-3 JOC track, the served bed count otherwise), and it is omitted when the provider has no rendition to attribute. An untagged track has no rendition, unless it is a stream-copied JOC one, which gets one without `LANGUAGE` so it can carry `CHANNELS` (AE#726).
 
@@ -460,9 +391,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | File | What it does |
 | --- | --- |
 | `RecordingState.swift` | Public `RecordingState`, `RecordingProgress`, `RecordingEndReason`, `RecordingFailure`. |
-| `LiveRecordingSink.swift` | The sink and host protocols, and the per-stream descriptor a recording copies from. |
-| `LiveRecordingQueue.swift` | Bounded, non-blocking, byte-budgeted handoff from the demux thread to the writer. |
-| `LiveRecordingWriter.swift` | Stream-copies packets into MPEG-TS, so a file cut short by a crash still plays. |
+| `LiveRecordingWriter.swift` | Live recording sink and host protocols (`LiveRecordingSink`, `LiveRecordingHost`, `RecordingStreamDescriptor`), bounded non-blocking `LiveRecordingQueue`, and MPEG-TS stream-copy writer (so a file cut short by a crash still plays). |
 
 ## `Renderer/`
 
@@ -476,41 +405,22 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 
 | File | What it does |
 | --- | --- |
-| `ASSHeaderEvents.swift` | Lifts the `Dialogue:` lines a muxer left in an ASS track's CodecPrivate out of the header, as Matroska-block payloads the session decodes like packets (AE#1127). |
-| `ASSScriptBuilder.swift` | Rebuilds raw ASS event cues + `TrackInfo.assHeader` into a complete script for whole-file renderers. |
-| `ExternalSubtitleFillQueue.swift` | Runs the whole-file decodes of load-declared sidecars into their native stores, one at a time, the picked track first. Shared by the loopback session and the `nativeRemoteHLS` stand-in (AE#984). |
+| `ExternalSubtitleSupport.swift` | Load-declared and opt-in external sidecar support: `ExternalSubtitleFillQueue` (serial whole-file decode into native stores, picked track first, AE#984) and `PreparedExternalSubtitle` / `ExternalSubtitlePreparationPolicy` (ahead-of-selection single-use decode candidate). |
 | `ExternalSubtitleTrack.swift` | Host-facing descriptor for external subtitle files registered as first-class tracks (synthetic `TrackInfo` ids, #88; `sourceStreamIndex` addresses one stream of a container URL, #266). |
-| `Issue100PGSStaleArrival.swift` | Holdback (`PGSStaleArrivalGate`) for PGS cues that arrive behind the playhead (#100). See note. |
-| `MovTextSampleBuilder.swift` | Stateless ASS/SSA → plain-text cleaner for cue bodies, used by `WebVTTBuilder` when serving a native rendition. The name predates the in-band tx3g path, which did not conform to HLS and is gone. |
-| `NativeSubtitleCueStore.swift` | Owns the decoded-cue array behind a native WebVTT subtitle rendition and the overlay tap feed. Deduplicated; filled by the pump tap (embedded) or one whole-file decode (load-declared external, #88) (#55, Sodalite#32). |
-| `SidecarBitmapSource.swift` | A bitmap sidecar's packets in a store of their own, drained around the playhead like an embedded track (#921). |
-| `StableStartOrder.swift` | `sortedByStart`: sorts cues by start time with same-start cues kept in the order they were added, the tie broken by position because `sorted` isn't documented as stable. Used by the sidecar decode result and `NativeSubtitleCueStore`'s snapshots, so the `docs/api.md` order promise holds there too. |
-| `SubtitleRectText.swift` | Plain-text and raw ASS event-line extraction from subtitle rects, shared by the inline and sidecar decoders. |
-| `SubtitleTextCharset.swift` | Re-encodes a plain-text subtitle packet that is not UTF-8 from the Windows code page its language names (1252 or 1254 when none does) before libavcodec, which drops invalid UTF-8 text. `Reader` keeps one track's state. Used by the embedded and the sidecar decoder. |
-| `WebVTTBuilder.swift` | Builds a plain-text WebVTT body (ASS markup stripped) on the AVPlayer timeline for the separate HLS SUBTITLES rendition, so AVKit renders subtitles in PiP (#15, #55). |
-| `SubtitlePacketStore.swift` | Session-long store of compressed subtitle packets harvested from the owning host's demux pump (#112 rework). See note. |
-| `SubtitleHarvestCoverage.swift` | Which spans of the source the harvest runs actually read (#416). See note. |
-| `SoftwarePiPASSSubtitles.swift` | Converts primary ASS events to plain text for software PiP. |
-| `SubtitleCueInsertBatch.swift` | Merges ordered groups of subtitle cues into the overlay and removes duplicates. |
-| `SubtitleOverlayDrainer.swift` | Playhead-paced decode planning for the overlay (#112 rework). See note. |
+| `NativeSubtitleCueStore.swift` | Owns the decoded-cue store behind a native WebVTT subtitle rendition and overlay tap feed (deduplicated, sorted prefix-max storage with binary-search window queries and stable `sortedByStart` ordering; filled by the pump tap or external decode, #55, #88, Sodalite#32). |
+| `SubtitleFormats.swift` | Subtitle container and text format helpers: `ASSHeaderEvents` (AE#1127), `ASSScriptBuilder`, `SubtitleTextCharset` (Windows code-page re-encoding for non-UTF-8 plain-text packets), `WebVTTBuilder` (#15, #55), `WebVTTCueSettings` (#233) and `WebVTTSegmentParser` (live SUBTITLES WebVTT segment parsing with incremental index, #359). |
+| `SubtitleRectText.swift` | Single-pass UTF-8 plain-text and raw ASS event-line extraction from subtitle rects (shared by inline and sidecar decoders), plus `MovTextSampleBuilder` (ASS/SSA plain-text cleaner for WebVTT renditions) and `softwarePiPSubtitleCues` (primary ASS cues as plain text for software PiP). |
+| `SubtitlePacketStore.swift` | Session-long store of compressed subtitle packets harvested from the owning host's demux pump (#112 rework), plus `SubtitleHarvestCoverage` (#416), `SidecarBitmapSource` (#921) and `PQSubtitlePalette` (PQ-to-sRGB PGS palette conversion, #1006). See note. |
+| `SubtitleOverlayDrainer.swift` | Playhead-paced decode planning for the overlay (#112 rework), `SubtitleWakeupGate`, `PGSStaleArrivalGate` (#100), `SubtitleCueInsertBatch` and `SubtitleDrainStopReason` (#496). See note. |
 | `SubtitleCaptionStyle.swift` | The user's system caption style (font, size, colours, opacity, edge style) for the software host's text rendering, with `current()` and `observeChanges(_:)`. A field is set only where it differs from the system default. |
-| `SubtitleForwardPrefetcher.swift` | VOD-only subtitle side reader that fills the same store up to playhead + drain lead, past the producer's own forward park, so a host advance sync offset finds cues (#151). |
-| `SideReaderLoop.swift` | The read step (EOF told from a transport error) and the link-yield valve both subtitle side readers share (audit SUB-201, SUB-R201). |
-| `SideReaderLinkPolicy.swift` | Who gets the source link when the video path and a subtitle side reader both want it. On Matroska a "subtitle-only" reader still pulls every block off the wire, so the video path has priority, with a bounded grace and a yield ceiling (#240). |
-| `PQSubtitlePalette.swift` | Converts a PQ-coded PGS palette entry (UHD Blu-ray HDR) to sRGB against the BT.2408 graphics white, applied per display set on a PQ source (#1006). |
-| `SubtitleImageOCR.swift` | On-device recognition of bitmap subtitle images (PGS / DVB / DVD): plain-text cues for the native rendition, and the lines with confidence and box for the overlay's `recognizedText` (AE#1114). One process-wide recognition thread for both. Lossy by design; the fullscreen overlay keeps the pixel-accurate bitmaps. |
-| `SubtitleOCRPendingState.swift` | End resolution for pending compositions in the OCR worker, matching the sidecar rules: a composition still open at the next composition or clear event ends at that event's PTS. |
-| `WebVTTCueSettings.swift` | WebVTT cue settings (`line`, `position`, `align`) mapped onto `SubtitleTextPlacement`. libavcodec's decoder drops them from the ASS line it builds; the demuxer keeps them as packet side data (#233). |
-| `WebVTTSegmentParser.swift` | One parsed WebVTT segment of a live SUBTITLES rendition. Cue times are in the segment's own local clock (a counter providers run for days), and placement comes from the playlist geometry rather than the `X-TIMESTAMP-MAP` the spec offers (#359). |
-| `ExternalSubtitlePreparationPolicy.swift` | Bounds for opt-in preparation of a downloaded text sidecar. |
-| `PreparedExternalSubtitle.swift` | `prepareExternalSubtitle(...)`: decodes a sidecar ahead of selection into a single-use candidate. |
-| `SubtitleDrainStopReason.swift` | #496: why the overlay drainer and forward prefetcher were torn down, for the log. |
+| `SubtitleSideReader.swift` | Shared subtitle side-demuxer infrastructure: `SideReaderLinkPolicy` / `SideReaderLinkGate` / `SideReaderLinkArbiter` (yields the source link to video, #240), `SideReaderLoop` (audit SUB-201, SUB-R201), `SubtitleSideReader` (unified open / prewarm / reposition loop) and `SubtitleForwardPrefetcher` (VOD ahead-of-playhead prefetcher, #151). |
+| `SubtitleImageOCR.swift` | On-device recognition of bitmap subtitle images (PGS / DVB / DVD) on one persistent serial utility queue for both native text renditions and overlay `recognizedText` (AE#1114), plus `SubtitleOCRPendingState` (pending composition end resolution). Lossy by design; the fullscreen overlay keeps the pixel-accurate bitmaps. |
 
 Notes:
 
-- **`Issue100PGSStaleArrival.swift`.** Catch-up bursts resolve through their successor's trim instead of flashing open-ended placeholder windows on the overlay (#100). The hold and the reconstruction candidate belong to one position, so a reset tick drops them before arming the next pass (#357; otherwise the first trim after a seek republishes pre-seek history as the active line). A cue behind the playhead can be the landing's active line only where the harvest reports having read the ground between the two (`groundIsRead`, #416).
+- **`SubtitleOverlayDrainer.swift` (`PGSStaleArrivalGate`).** Catch-up bursts resolve through their successor's trim instead of flashing open-ended placeholder windows on the overlay (#100). The hold and the reconstruction candidate belong to one position, so a reset tick drops them before arming the next pass (#357; otherwise the first trim after a seek republishes pre-seek history as the active line). A cue behind the playhead can be the landing's active line only where the harvest reports having read the ground between the two (`groundIsRead`, #416).
 - **`SubtitlePacketStore.swift`.** Written on the pump thread, read by the MainActor drainer, all state lock-guarded. `firstPTS(streamIndex:after:)` is where an open bitmap set reads its authored end, since a display set is closed by whatever packet follows it (#362). `hasReadSpan(from:through:)` says whether anyone read a stretch, which every answer based on the store's silence depends on (#416).
-- **`SubtitleHarvestCoverage.swift`.** One span per run, anchored where a reader positioned and extended as it goes. A PGS set claims the landing when the store is empty between it and the playhead, but over ground nobody read that silence proves nothing, and the packets alone cannot tell the two apart (#416, the ledger #362 round 2 named and left unbuilt).
+- **`SubtitlePacketStore.swift` (`SubtitleHarvestCoverage`).** One span per run, anchored where a reader positioned and extended as it goes. A PGS set claims the landing when the store is empty between it and the playhead, but over ground nobody read that silence proves nothing, and the packets alone cannot tell the two apart (#416, the ledger #362 round 2 named and left unbuilt).
 - **`SubtitleOverlayDrainer.swift`.** Reads packets from the store near the playhead into the existing apply path, so the stale-arrival gate, trim state machine and retention stay relative to the playhead.
   - `harvestGapCut` stops a tick where the store's harvest order breaks, not where its gaps are widest, so a hole a restarted pump has not filled yet is waited on instead of skipped forever (#362).
   - It also stops where the coverage ledger says nobody read the span between two entries, the forward re-anchor's hole that order cannot show (#941). Where the ledger has heard from a reader it decides alone, so a re-harvest over ground the prefetch already read is not a hole (#1021); order is the rule only on a store with no ledger.
@@ -535,10 +445,10 @@ Notes:
 | `DoviRpuConverter+Probe.swift` | Diagnostic DV-conversion probe (`doviConvertProbe` / `DoviConvertProbeResult`); backs `aetherctl dovitest`. |
 | `HEVCPictureOrderCount.swift` | H.265 picture order count (8.3.1) of one layer from parameter sets and first slice headers, without decoding; nil for anything it cannot follow (#702). |
 | `DoviDisplayMetadata.swift` | Software FEL path (`DualLayerDolbyVision` trait): sets `DolbyVisionRPUData` (the Profile 8.1 RPU without its NAL header) and `DolbyCompatibilityID` (the CFString "1", never a number) on every emitted buffer, or clears both. tvOS consumes them in backboardd. |
-| `DoviDisplayMetadataDebug.swift` | DEBUG-only pin test (`DualLayerDolbyVision` trait): swaps in a captured RPU on a duty cycle, the on-device consumption test. |
+| `DoviDisplayMetadataDebug.swift` | DEBUG-only pin test (`DualLayerDolbyVision` trait): swaps in a captured RPU on a duty cycle and exposes the `@_spi(Diagnostics)` `armDolbyVisionPinTest` hook (`aetherctl play --dv-pin`). |
+| `DoviStreamWalker.swift` | Shared demux, keyframe-seek, HEVC parameter-set, RPU-guard and hardware-decode scaffolding for Dolby Vision diagnostic probes. |
 | `DoviRpuSurvey.swift` | L1 / L2 display-metadata survey over a title's RPUs (no decode, no GPU); backs `aetherctl dvsurvey`. |
 | `AetherEngine+FelProbe.swift` | `DualLayerDolbyVision` trait: FEL decode probe behind `aetherctl feltest`, and the `--cycle-el` residual switch. |
-| `AetherEngine+DolbyVisionTest.swift` | DEBUG-only, `DualLayerDolbyVision` trait: `@_spi(Diagnostics)` hook (not host API) that arms the pin test from a debug menu or `aetherctl play --dv-pin`. |
 | `Issue65LivelockBreakers.swift` | Pure backpressure-wedge detection (`BackpressureWedgeDetector`) that breaks the VOD HLS scrub-burst livelock (#65); `seekIsWedged` starvation check and `SeekResumeGuard` single-resume latch for the deadline-bounded seek. |
 | `ReviveBudget.swift` | Bounded revive count for a VOD producer rebuild (#99), with an explicit reset policy: never, or on progress for the read-error and credential arms (audit HLS-201), plus an optional wall-clock ceiling no progress lifts (the read-error arm, AE#1085). |
 | `SlowServeSignal.swift` | One-shot slow-serve timer that arms the server's early chunked header (keeps time-to-first-byte under AVPlayer's ~3.5 s -12889 window, #93 round 3). |
@@ -667,21 +577,16 @@ The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): a source 
 
 | File | What it does |
 | --- | --- |
-| `AirPlayTranscodeDecision.swift` | Pure decision: whether a load takes the route and to which codec (HEVC first, H.264 for an SDR source a receiver refused as HEVC), the reasons it does not, and whether a receiver started on what it was handed. |
+| `AirPlayTranscodeDecision.swift` | Pure decision (whether a load takes the route and to which codec: HEVC first, H.264 for an SDR source a receiver refused as HEVC), plus the `AetherEngine` receiver ladder watchdog that tracks clock progress and remembers refused codecs. |
 | `VideoTranscoder.swift` | One `VTCompressionSession` for a native session, hardware only, no frame reordering, keyframes where asked. Primes itself to learn its parameter sets, so `init.mp4` is written before a source frame is decoded. Bounds the frames in flight. |
 | `VideoTranscodeStage.swift` | The route's place in `HLSSegmentProducer`, between the Demuxer and the pump: decodes video with `SoftwareVideoDecoder` (deinterlacing to one frame a field), places a keyframe on every plan boundary with a copy of the producer's cutter, and holds the other packets back so the pump still reads in timestamp order. |
-| `AetherEngine+AirPlayTranscode.swift` | The receiver ladder: watches whether a receiver's clock runs on the transcode (counted since the last seek), remembers a refused codec for that receiver until it lapses or the receiver plays it, and has the route decided again. |
 
 ## `View/`
 
 | File | What it does |
 | --- | --- |
-| `AetherPlayerView.swift` | One view for both paths: hosts either `AVPlayerLayer` (native) or `AVSampleBufferDisplayLayer` (software). Applies the fill zoom as a sublayer transform. |
-| `ResizeFollow.swift` | Copies the backing layer's running resize animation onto the picture's sublayers, which UIKit does not animate in a rotation (AE#1167). |
-| `PictureFillGeometry.swift` | The zoom that makes a part of the picture cover or fit a view (`PictureScaling`), the plane rect after it, and the anchor / y-up adaptation (Sodalite#118). |
-| `AetherStillView.swift` | Public transparent surface a host using AVKit binds (`bindStillView(_:)`), so a picture can be held across an item swap. Also the tile a host passes to `holdOutgoingPicture(on:)`. |
-| `HeldStill.swift` | `HeldStillSurface` and the presenter that shows and clears a held picture on it (AE#711). On an `AetherStillView` each still gets an autoresizing subview of its own, so it follows the view's animated frame (AE#1113). |
-| `AetherScrubPreviewView.swift` | Public scrub preview surface for DV Profile 5 / AV1 10.0, played through its own muted `AVPlayer`. |
+| `AetherPlayerView.swift` | One view for both paths: hosts either `AVPlayerLayer` (native) or `AVSampleBufferDisplayLayer` (software), plus `PictureScaling` / `PictureFillGeometry` (Sodalite#118) and `ResizeFollow` (propagates running resize animations to sublayers on rotation, AE#1167). |
+| `HeldStill.swift` | `HeldStillSurface` and `HeldStillPresenter` (AE#711, AE#1113), `AetherStillView` (transparent still surface bound via `bindStillView(_:)` or `holdOutgoingPicture(on:)`) and `AetherScrubPreviewView` (muted `AVPlayer` scrub preview surface for DV Profile 5 / AV1 10.0). |
 | `PictureInPictureAreaTracker.swift` | macOS: follows the system PiP window's size for a software session so the display layer fits it (AE#810). |
 
 ## `Sources/AetherEngineSMB/`

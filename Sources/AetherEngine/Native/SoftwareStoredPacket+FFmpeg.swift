@@ -2,161 +2,124 @@ import Foundation
 import AetherLibavcodec
 import AetherLibavutil
 
-/// Holds one reference to an `AVBufferRef` and drops it when the last `Data` or packet using it
-/// goes. A ref-counted FFmpeg buffer is never written while another reference exists, so the bytes
-/// stay what they were when the reference was taken.
+/// Holds one reference to an `AVBufferRef` so payload bytes are shared instead of copied.
 final class PacketPayloadOwner: PacketPayloadBacking, @unchecked Sendable {
-    let buffer: UnsafeMutablePointer<AVBufferRef>
-    /// The buffer carries `AV_INPUT_BUFFER_PADDING_SIZE` zero bytes after the payload, which a
-    /// decoder may read past the end. Only buffers this file allocated make that promise.
-    let isDecoderPadded: Bool
-
+    let buffer: UnsafeMutablePointer<AVBufferRef>, isDecoderPadded: Bool
     init?(referencing source: UnsafeMutablePointer<AVBufferRef>, isDecoderPadded: Bool) {
         guard let buffer = av_buffer_ref(source) else { return nil }
-        self.buffer = buffer
-        self.isDecoderPadded = isDecoderPadded
+        self.buffer = buffer; self.isDecoderPadded = isDecoderPadded
     }
-
-    private init(adopting buffer: UnsafeMutablePointer<AVBufferRef>) {
-        self.buffer = buffer
-        self.isDecoderPadded = true
-    }
-
-    /// A new buffer of `count` bytes plus zeroed decoder padding, the layout `av_new_packet` makes.
+    private init(adopting buffer: UnsafeMutablePointer<AVBufferRef>) { self.buffer = buffer; isDecoderPadded = true }
     static func decoderBuffer(count: Int) -> PacketPayloadOwner? {
-        let padding = Int(AV_INPUT_BUFFER_PADDING_SIZE)
-        guard count >= 0, count <= Int(Int32.max) - padding,
-              let buffer = av_buffer_alloc(count + padding), let data = buffer.pointee.data else { return nil }
-        memset(data + count, 0, padding)
-        return PacketPayloadOwner(adopting: buffer)
+        let pad = Int(AV_INPUT_BUFFER_PADDING_SIZE)
+        guard count >= 0, count <= Int(Int32.max) - pad,
+              let buf = av_buffer_alloc(count + pad), let data = buf.pointee.data else { return nil }
+        memset(data + count, 0, pad); return PacketPayloadOwner(adopting: buf)
     }
-
     var data: UnsafeMutablePointer<UInt8>? { buffer.pointee.data }
-
-    /// `bytes` viewed in place. The deallocator keeps this owner alive for as long as any copy of
-    /// that `Data` exists, so the view never outlives the buffer.
     func view(_ start: UnsafeMutablePointer<UInt8>, count: Int) -> Data {
         Data(bytesNoCopy: UnsafeMutableRawPointer(start), count: count, deallocator: .custom { _, _ in withExtendedLifetime(self) {} })
     }
-
-    deinit {
-        var buffer: UnsafeMutablePointer<AVBufferRef>? = buffer
-        av_buffer_unref(&buffer)
-    }
+    deinit { var b: UnsafeMutablePointer<AVBufferRef>? = buffer; av_buffer_unref(&b) }
 }
 
 extension SoftwareStoredPacket {
     enum PacketError: Error { case invalidPacket, allocationFailed }
 
-    /// The payload is not copied when the packet is ref-counted: the envelope holds a reference to
-    /// the demuxer's buffer until the store has copied it into its record.
     init(copying packet: UnsafeMutablePointer<AVPacket>) throws {
         let p = packet.pointee
-        guard p.size >= 0, p.side_data_elems >= 0,
-              p.size == 0 || p.data != nil,
+        guard p.size >= 0, p.side_data_elems >= 0, p.size == 0 || p.data != nil,
               p.side_data_elems == 0 || p.side_data != nil else { throw PacketError.invalidPacket }
-        var sides: [SideData] = []
-        for index in 0..<Int(p.side_data_elems) {
-            let side = p.side_data[index]
-            guard side.size == 0 || side.data != nil else { throw PacketError.invalidPacket }
-            sides.append(SideData(type: side.type.rawValue,
-                                  bytes: side.size == 0 ? Data() : Data(bytes: side.data, count: side.size)))
+        var sides: [SideData] = []; sides.reserveCapacity(Int(p.side_data_elems))
+        for i in 0..<Int(p.side_data_elems) {
+            let s = p.side_data[i]; guard s.size == 0 || s.data != nil else { throw PacketError.invalidPacket }
+            sides.append(SideData(type: s.type.rawValue, bytes: s.size == 0 ? Data() : Data(bytes: s.data, count: s.size)))
         }
-        var bytes = Data()
-        var owner: PacketPayloadOwner?
+        var bytes = Data(), owner: PacketPayloadOwner?
         if p.size > 0, let data = p.data {
-            if let buf = p.buf, let base = buf.pointee.data,
-               data >= base, Int(p.size) <= buf.pointee.size - (data - base),
+            if let buf = p.buf, let base = buf.pointee.data, data >= base, Int(p.size) <= buf.pointee.size - (data - base),
                let held = PacketPayloadOwner(referencing: buf, isDecoderPadded: false) {
-                owner = held
-                bytes = held.view(data, count: Int(p.size))
-            } else {
-                bytes = Data(bytes: data, count: Int(p.size))
-            }
+                owner = held; bytes = held.view(data, count: Int(p.size))
+            } else { bytes = Data(bytes: data, count: Int(p.size)) }
         }
-        self.init(pts: p.pts, dts: p.dts, duration: p.duration, position: p.pos,
-                  streamIndex: p.stream_index, flags: p.flags,
-                  timeBaseNumerator: p.time_base.num, timeBaseDenominator: p.time_base.den,
+        self.init(pts: p.pts, dts: p.dts, duration: p.duration, position: p.pos, streamIndex: p.stream_index,
+                  flags: p.flags, timeBaseNumerator: p.time_base.num, timeBaseDenominator: p.time_base.den,
                   bytes: bytes, sideData: sides, payloadOwner: owner)
     }
 
-    /// Reads a record in place (the memory store hands its chunk) and copies the payload once, into
-    /// a padded FFmpeg buffer that `makeAVPacket` then references instead of copying again.
     static func decodeForDecoder(_ record: UnsafeRawBufferPointer) throws -> Self {
-        let layout = try Layout(record)
-        let sides = layout.copiedSideData(of: record)
-        let count = layout.payload.count
-        guard count > 0 else { return layout.packet(payload: Data(), sideData: sides) }
+        let l = try Layout(record), sides = l.copiedSideData(of: record), count = l.payload.count
+        guard count > 0 else { return l.header.packet(payload: Data(), sideData: sides) }
         guard let owner = PacketPayloadOwner.decoderBuffer(count: count), let data = owner.data,
-              let source = record.baseAddress else { throw PacketError.allocationFailed }
-        UnsafeMutableRawPointer(data).copyMemory(from: source + layout.payload.lowerBound, byteCount: count)
-        var packet = layout.packet(payload: owner.view(data, count: count), sideData: sides)
-        packet.payloadOwner = owner
-        return packet
+              let src = record.baseAddress else { throw PacketError.allocationFailed }
+        UnsafeMutableRawPointer(data).copyMemory(from: src + l.payload.lowerBound, byteCount: count)
+        return l.header.packet(payload: owner.view(data, count: count), sideData: sides, owner: owner)
     }
 
-    /// Ownership transfers to the existing demux-loop caller, which uses av_packet_free_safe.
-    func makeAVPacket() throws -> UnsafeMutablePointer<AVPacket> {
-        guard bytes.count <= Int(Int32.max), let packet = trackedPacketAlloc() else {
-            throw PacketError.allocationFailed
+    /// Reads directly from a backing store (e.g. disk `pread`) into a padded `AVBufferRef` with zero payload copy.
+    static func decodeForDecoder(recordLength: Int, readAt: (UnsafeMutableRawBufferPointer, Int) throws -> Void) throws -> Self {
+        guard recordLength >= Self.headerBytes else { throw EnvelopeError.truncated }
+        let header: Header = try withUnsafeTemporaryAllocation(byteCount: Self.headerBytes, alignment: 1) { buf in
+            try readAt(buf, 0); var r = Reader(UnsafeRawBufferPointer(buf)); return try Header(&r)
         }
+        guard header.payloadCount <= UInt64(recordLength - Self.headerBytes) else { throw EnvelopeError.truncated }
+        let count = Int(header.payloadCount)
+        var bytes = Data(), owner: PacketPayloadOwner?
+        if count > 0 {
+            guard let bufOwner = PacketPayloadOwner.decoderBuffer(count: count), let data = bufOwner.data else { throw PacketError.allocationFailed }
+            try readAt(UnsafeMutableRawBufferPointer(start: data, count: count), Self.headerBytes)
+            owner = bufOwner; bytes = bufOwner.view(data, count: count)
+        }
+        let tailOff = Self.headerBytes + count, tailLen = recordLength - tailOff
+        let sides: [SideData]
+        if header.sideDataCount == 0 {
+            guard tailLen == 0 else { throw EnvelopeError.trailingBytes(tailLen) }
+            sides = []
+        } else {
+            guard tailLen > 0 else { throw EnvelopeError.truncated }
+            var tail = Data(count: tailLen)
+            sides = try tail.withUnsafeMutableBytes { try readAt($0, tailOff); return try Self.decodeSideData(from: UnsafeRawBufferPointer($0), count: header.sideDataCount) }
+        }
+        return header.packet(payload: bytes, sideData: sides, owner: owner)
+    }
+
+    func makeAVPacket() throws -> UnsafeMutablePointer<AVPacket> {
+        guard bytes.count <= Int(Int32.max), let packet = trackedPacketAlloc() else { throw PacketError.allocationFailed }
         do {
             if let owner = payloadOwner as? PacketPayloadOwner, owner.isDecoderPadded, let data = owner.data, !bytes.isEmpty,
                bytes.withUnsafeBytes({ $0.baseAddress == UnsafeRawPointer(data) }) {
-                // The payload already sits in a padded FFmpeg buffer: share it.
                 guard let ref = av_buffer_ref(owner.buffer) else { throw PacketError.allocationFailed }
-                packet.pointee.buf = ref
-                packet.pointee.data = data
-                packet.pointee.size = Int32(bytes.count)
+                packet.pointee.buf = ref; packet.pointee.data = data; packet.pointee.size = Int32(bytes.count)
             } else {
                 guard av_new_packet(packet, Int32(bytes.count)) >= 0 else { throw PacketError.allocationFailed }
                 if !bytes.isEmpty { bytes.copyBytes(to: packet.pointee.data, count: bytes.count) }
             }
-            packet.pointee.pts = pts
-            packet.pointee.dts = dts
-            packet.pointee.duration = duration
-            packet.pointee.pos = position
-            packet.pointee.stream_index = streamIndex
-            packet.pointee.flags = flags
+            packet.pointee.pts = pts; packet.pointee.dts = dts; packet.pointee.duration = duration; packet.pointee.pos = position
+            packet.pointee.stream_index = streamIndex; packet.pointee.flags = flags
             packet.pointee.time_base = AVRational(num: timeBaseNumerator, den: timeBaseDenominator)
-            for side in sideData {
-                guard let target = av_packet_new_side_data(
-                    packet, AVPacketSideDataType(rawValue: side.type), side.bytes.count) else {
-                    throw PacketError.allocationFailed
-                }
-                side.bytes.copyBytes(to: target, count: side.bytes.count)
+            for s in sideData {
+                guard let target = av_packet_new_side_data(packet, AVPacketSideDataType(rawValue: s.type), s.bytes.count) else { throw PacketError.allocationFailed }
+                s.bytes.copyBytes(to: target, count: s.bytes.count)
             }
-            if let cacheTimingEpoch {
-                SoftwarePacketCacheIdentity.attach(epoch: cacheTimingEpoch, position: position, to: packet)
-            }
+            if let cacheTimingEpoch { SoftwarePacketCacheIdentity.attach(epoch: cacheTimingEpoch, position: position, to: packet) }
             return packet
-        } catch {
-            av_packet_unref(packet)
-            av_packet_free_safe(packet)
-            throw error
-        }
+        } catch { av_packet_unref(packet); av_packet_free_safe(packet); throw error }
     }
 }
 
-/// The (source epoch, packet position) a stored video packet carries through the decoder for
-/// `SoftwarePacketCacheTiming`. Ref-counted private observation metadata, never serialized and never
-/// used to schedule frames. Kept apart from the timing class so this file still compiles on its own
-/// (`Scripts/test-software-stored-packet.sh`).
+/// Ref-counted private (epoch, position) tag carried through the decoder for `SoftwarePacketCacheTiming`.
 enum SoftwarePacketCacheIdentity {
+    private static let magic: UInt64 = 0x434143484554494d
     static func attach(epoch: UInt64, position: Int64, to packet: UnsafeMutablePointer<AVPacket>) {
-        guard packet.pointee.opaque_ref == nil, let buffer = av_buffer_alloc(24),
-              let data = buffer.pointee.data else { return }
-        var values = [UInt64(0x434143484554494d), epoch, UInt64(bitPattern: position)]
+        guard packet.pointee.opaque_ref == nil, let buf = av_buffer_alloc(24), let data = buf.pointee.data else { return }
+        var values = [magic, epoch, UInt64(bitPattern: position)]
         values.withUnsafeMutableBytes { data.update(from: $0.baseAddress!.assumingMemoryBound(to: UInt8.self), count: 24) }
-        packet.pointee.opaque_ref = buffer
+        packet.pointee.opaque_ref = buf
     }
-
     static func identity(_ frame: UnsafeMutablePointer<AVFrame>) -> (UInt64, Int64)? {
-        guard let buffer = frame.pointee.opaque_ref, buffer.pointee.size == 24,
-              let data = buffer.pointee.data else { return nil }
+        guard let buf = frame.pointee.opaque_ref, buf.pointee.size == 24, let data = buf.pointee.data else { return nil }
         let raw = UnsafeRawPointer(data)
-        guard raw.loadUnaligned(as: UInt64.self) == 0x434143484554494d else { return nil }
-        return (raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self),
-                Int64(bitPattern: raw.loadUnaligned(fromByteOffset: 16, as: UInt64.self)))
+        guard raw.loadUnaligned(as: UInt64.self) == magic else { return nil }
+        return (raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self), Int64(bitPattern: raw.loadUnaligned(fromByteOffset: 16, as: UInt64.self)))
     }
 }

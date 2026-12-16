@@ -1,18 +1,9 @@
 import Foundation
 
-/// A file entry discovered in an ISO9660 directory.
-struct DiscFile: Equatable, Sendable {
-    let name: String      // version suffix (";1") and "." / ".." stripped
-    let startSector: Int  // logical block address
-    let length: Int       // bytes
-}
+struct DiscFile: Equatable, Sendable { let name: String; let startSector: Int; let length: Int }
 
 enum DiscError: Error, Equatable, CustomStringConvertible, LocalizedError {
-    case notISO9660
-    case notUDF
-    case directoryNotFound(String)
-    case malformed(String)
-
+    case notISO9660, notUDF, directoryNotFound(String), malformed(String)
     var description: String {
         switch self {
         case .notISO9660: "Disc: not an ISO9660 filesystem"
@@ -21,78 +12,54 @@ enum DiscError: Error, Equatable, CustomStringConvertible, LocalizedError {
         case .malformed(let reason): "Disc: malformed structure (\(reason))"
         }
     }
-
     var errorDescription: String? { description }
 }
 
 /// Read-only ISO9660 (ECMA-119) reader for the DVD-Video bridge filesystem.
-/// Parses PVD and walks one directory level. Random-access via seekable IOReader.
 final class ISO9660Reader {
     private let reader: IOReader
     let sectorSize: Int
-    private let rootLBA: Int
-    private let rootLength: Int
+    private let rootLBA: Int, rootLength: Int
+    private static let maxExtentBytes = 8 * 1024 * 1024 // audit NET-5
 
     init(reader: IOReader) throws {
         self.reader = reader
-        // PVD is the 17th sector (index 16); always 2048 bytes regardless of logical block size.
-        let pvd = try ISO9660Reader.readBytes(reader, at: 16 * 2048, count: 2048)
-        guard pvd.count >= 190,
-              pvd[1] == 0x43, pvd[2] == 0x44, pvd[3] == 0x30,   // "CD0"
-              pvd[4] == 0x30, pvd[5] == 0x31 else {              // "01"
-            throw DiscError.notISO9660
-        }
+        let pvd = try Self.readBytes(reader, at: 16 * 2048, count: 2048)
+        guard pvd.count >= 190, Array(pvd[1..<6]) == Array("CD001".utf8) else { throw DiscError.notISO9660 }
         let bs = Int(pvd[128]) | (Int(pvd[129]) << 8)
         self.sectorSize = bs > 0 ? bs : 2048
-        // Root directory record at PVD offset 156.
-        guard let rootLBA = ISO9660Reader.le32(pvd, 156 + 2),
-              let rootLength = ISO9660Reader.le32(pvd, 156 + 10) else {
+        guard let rootLBA = Self.le32(pvd, 158), let rootLength = Self.le32(pvd, 166) else {
             throw DiscError.malformed("truncated root directory record")
         }
-        self.rootLBA = rootLBA
-        self.rootLength = rootLength
         guard rootLength > 0 else { throw DiscError.malformed("empty root directory") }
+        self.rootLBA = rootLBA; self.rootLength = rootLength
     }
 
     func list(directory: String) throws -> [DiscFile] {
-        let root = try readExtent(lba: rootLBA, length: rootLength)
-        let entries = parseRecords(root)
-        guard let dir = entries.first(where: { $0.isDir && $0.name == directory }) else {
-            throw DiscError.directoryNotFound(directory)
-        }
-        let dirData = try readExtent(lba: dir.lba, length: dir.length)
-        return parseRecords(dirData)
-            .filter { !$0.isDir }
-            .map { DiscFile(name: $0.name, startSector: $0.lba, length: $0.length) }
+        let root = parseRecords(try readExtent(lba: rootLBA, length: rootLength))
+        guard let dir = root.first(where: { $0.isDir && $0.name == directory }) else { throw DiscError.directoryNotFound(directory) }
+        return parseRecords(try readExtent(lba: dir.lba, length: dir.length))
+            .filter { !$0.isDir }.map { DiscFile(name: $0.name, startSector: $0.lba, length: $0.length) }
     }
-
-    // MARK: - Record parsing
 
     private struct Record { let name: String; let isDir: Bool; let lba: Int; let length: Int }
 
     private func parseRecords(_ data: [UInt8]) -> [Record] {
-        var out: [Record] = []
-        var pos = 0
+        var out: [Record] = [], pos = 0
         while pos < data.count {
             let recLen = Int(data[pos])
             if recLen == 0 {
-                // Zero length: rest of this 2048-block is padding. Jump to the
-                // next block boundary; stop if that runs off the end.
                 let next = ((pos / 2048) + 1) * 2048
-                if next >= data.count { break }
-                pos = next
-                continue
+                if next >= data.count { break }; pos = next; continue
             }
             guard pos + recLen <= data.count, recLen >= 34 else { break }
-            let lenFI = Int(data[pos + 32])  // safe: recLen >= 34
+            let lenFI = Int(data[pos + 32])
             guard pos + 33 + lenFI <= data.count,
-                  let lba = ISO9660Reader.le32(data, pos + 2),
-                  let length = ISO9660Reader.le32(data, pos + 10) else { break }
-            let flags = data[pos + 25]
-            let isDir = (flags & 0x02) != 0
+                  let lba = Self.le32(data, pos + 2), let length = Self.le32(data, pos + 10) else { break }
+            let isDir = (data[pos + 25] & 0x02) != 0
             let idBytes = Array(data[(pos + 33)..<(pos + 33 + lenFI)])
             pos += recLen
-            if lenFI == 1, idBytes[0] <= 1 { continue }  // skip "." (0x00) and ".." (0x01)
+            if lenFI == 1, idBytes[0] <= 1 { continue }
             var name = String(decoding: idBytes, as: UTF8.self)
             if let semi = name.firstIndex(of: ";") { name = String(name[..<semi]) }
             out.append(Record(name: name, isDir: isDir, lba: lba, length: length))
@@ -100,35 +67,20 @@ final class ISO9660Reader {
         return out
     }
 
-    // MARK: - Raw IO
-
-    /// Matches `UDFReader.readDirectory`'s directory cap. `length` is an unchecked on-disc u32
-    /// (root record or a subdirectory record); unclamped, a crafted `0xFFFFFFFF` zero-fills up to
-    /// 4 GB (jetsam on tvOS/iOS) and `Int32(count - got)` traps for anything past `Int32.max`
-    /// (audit NET-5).
-    private static let maxExtentBytes = 8 * 1024 * 1024
-
     private func readExtent(lba: Int, length: Int) throws -> [UInt8] {
         guard length >= 0, length <= Self.maxExtentBytes else {
             throw DiscError.malformed("extent length \(length) exceeds \(Self.maxExtentBytes) bytes")
         }
-        return try ISO9660Reader.readBytes(reader, at: lba * sectorSize, count: length)
+        return try Self.readBytes(reader, at: lba * sectorSize, count: length)
     }
 
     private static func readBytes(_ reader: IOReader, at offset: Int, count: Int) throws -> [UInt8] {
-        guard reader.seek(offset: Int64(offset), whence: SEEK_SET) >= 0 else {
-            throw DiscError.malformed("seek failed at \(offset)")
-        }
-        var buf = [UInt8](repeating: 0, count: count)
-        var got = 0
+        guard reader.seek(offset: Int64(offset), whence: SEEK_SET) >= 0 else { throw DiscError.malformed("seek failed at \(offset)") }
+        var buf = [UInt8](repeating: 0, count: count), got = 0
         try buf.withUnsafeMutableBufferPointer { ptr in
             while got < count {
-                // Clamped so `Int32(...)` is always a checked, in-range conversion, whatever `count`
-                // a future caller passes (audit NET-5: `Int32(count - got)` used to trap directly).
-                let chunk = min(count - got, 1 << 20)
-                let n = reader.read(ptr.baseAddress!.advanced(by: got), size: Int32(chunk))
-                if n == 0 { break }            // EOF
-                if n < 0 { throw DiscError.malformed("read error at \(offset + got)") }
+                let n = reader.read(ptr.baseAddress!.advanced(by: got), size: Int32(min(count - got, 1 << 20)))
+                if n == 0 { break }; if n < 0 { throw DiscError.malformed("read error at \(offset + got)") }
                 got += Int(n)
             }
         }

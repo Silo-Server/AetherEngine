@@ -1,22 +1,25 @@
 import Foundation
 
-/// Route that owns buffering for the current session. Only `loopbackFMP4` uses Aether's
-/// session-scoped `SegmentCache`; native remote HLS remains AVPlayer/server managed.
+/// Storage for seekable software VOD compressed packets; native HLS segment caching is unchanged.
+public enum SoftwarePacketCacheStorage: String, Sendable, Equatable, CaseIterable {
+    case automatic
+    case disk
+    case memory
+}
+
+/// Route owning buffering for the current session.
 public enum SessionCacheRoute: String, Sendable, Equatable {
     case none
     case loopbackFMP4 = "loopback_fmp4"
     case nativeRemoteHLS = "native_remote_hls"
 }
 
-/// Whether the active route can apply Aether's session-cache byte policy.
+/// Whether the active route supports Aether's session-cache byte policy.
 public enum SessionCacheCapability: String, Sendable, Equatable {
-    case inactive
-    case active
-    case unsupported
+    case inactive, active, unsupported
 }
 
-/// Why a session cache directory was closed. Values describe lifecycle, not persistence: every
-/// successful close deletes the entire UUID directory and no later session reuses it.
+/// Lifecycle reason why a session cache directory was closed.
 public enum SessionCacheCleanupReason: String, Sendable, Equatable {
     case sessionStopped = "session_stopped"
     case sourceChanged = "source_changed"
@@ -39,11 +42,6 @@ public enum SessionCacheFailureReason: String, Sendable, Equatable {
 }
 
 /// Route-aware snapshot of Aether's ephemeral fMP4 segment cache.
-///
-/// `baseEffectiveBudgetBytes` is the caller request after the tmp-volume safety clamp.
-/// `playbackSafeFloorBytes` is the actual resident hard window that cannot be evicted without
-/// risking AVPlayer starvation. `effectiveBudgetBytes` is the larger of those two values, so a
-/// high-bitrate hard window is reported honestly rather than silently violating the requested cap.
 public struct SessionCacheStatus: Sendable, Equatable {
     public let route: SessionCacheRoute
     public let capability: SessionCacheCapability
@@ -61,9 +59,7 @@ public struct SessionCacheStatus: Sendable, Equatable {
     public let currentForwardBytes: Int
     public let forwardWindowSegments: Int
     public let backwardWindowSegments: Int
-    /// The producer is waiting for the forward fetch window (not for disk admission).
     public let producerParked: Bool
-    /// A staging writer is waiting for consumer advancement to make disk space admissible.
     public let diskAdmissionWaiting: Bool
     public let evictionCount: Int
     public let hardWindowFloorExceeded: Bool
@@ -72,72 +68,44 @@ public struct SessionCacheStatus: Sendable, Equatable {
     public let lastFailure: SessionCacheFailureReason?
 
     public init(
-        route: SessionCacheRoute,
-        capability: SessionCacheCapability,
-        requestedBudgetBytes: Int?,
-        volumeSafetyLimitBytes: Int?,
-        baseEffectiveBudgetBytes: Int,
-        playbackSafeFloorBytes: Int,
-        effectiveBudgetBytes: Int,
-        currentResidentBytes: Int,
-        currentForwardBytes: Int,
-        forwardWindowSegments: Int,
-        backwardWindowSegments: Int,
-        producerParked: Bool,
-        evictionCount: Int,
-        hardWindowFloorExceeded: Bool,
-        cleanupReason: SessionCacheCleanupReason?,
-        cleanupResult: SessionCacheCleanupResult,
+        route: SessionCacheRoute, capability: SessionCacheCapability,
+        requestedBudgetBytes: Int?, volumeSafetyLimitBytes: Int?,
+        baseEffectiveBudgetBytes: Int, playbackSafeFloorBytes: Int, effectiveBudgetBytes: Int,
+        currentResidentBytes: Int, currentForwardBytes: Int,
+        forwardWindowSegments: Int, backwardWindowSegments: Int,
+        producerParked: Bool, evictionCount: Int, hardWindowFloorExceeded: Bool,
+        cleanupReason: SessionCacheCleanupReason?, cleanupResult: SessionCacheCleanupResult,
         lastFailure: SessionCacheFailureReason?,
-        hardLimitBytes: Int? = nil,
-        stagingBytes: Int = 0,
-        freeDiskReserveBytes: Int = 0,
-        rejectedDiskWrites: Int = 0,
-        diskAdmissionWaiting: Bool = false
+        hardLimitBytes: Int? = nil, stagingBytes: Int = 0, freeDiskReserveBytes: Int = 0,
+        rejectedDiskWrites: Int = 0, diskAdmissionWaiting: Bool = false
     ) {
-        self.hardLimitBytes = hardLimitBytes
-        self.stagingBytes = stagingBytes
-        self.freeDiskReserveBytes = freeDiskReserveBytes
-        self.rejectedDiskWrites = rejectedDiskWrites
-        self.route = route
-        self.capability = capability
-        self.requestedBudgetBytes = requestedBudgetBytes
-        self.volumeSafetyLimitBytes = volumeSafetyLimitBytes
-        self.baseEffectiveBudgetBytes = baseEffectiveBudgetBytes
-        self.playbackSafeFloorBytes = playbackSafeFloorBytes
-        self.effectiveBudgetBytes = effectiveBudgetBytes
-        self.currentResidentBytes = currentResidentBytes
-        self.currentForwardBytes = currentForwardBytes
-        self.forwardWindowSegments = forwardWindowSegments
-        self.backwardWindowSegments = backwardWindowSegments
-        self.producerParked = producerParked
-        self.diskAdmissionWaiting = diskAdmissionWaiting
-        self.evictionCount = evictionCount
-        self.hardWindowFloorExceeded = hardWindowFloorExceeded
-        self.cleanupReason = cleanupReason
-        self.cleanupResult = cleanupResult
-        self.lastFailure = lastFailure
+        self.hardLimitBytes = hardLimitBytes; self.stagingBytes = stagingBytes
+        self.freeDiskReserveBytes = freeDiskReserveBytes; self.rejectedDiskWrites = rejectedDiskWrites
+        self.route = route; self.capability = capability
+        self.requestedBudgetBytes = requestedBudgetBytes; self.volumeSafetyLimitBytes = volumeSafetyLimitBytes
+        self.baseEffectiveBudgetBytes = baseEffectiveBudgetBytes; self.playbackSafeFloorBytes = playbackSafeFloorBytes
+        self.effectiveBudgetBytes = effectiveBudgetBytes; self.currentResidentBytes = currentResidentBytes
+        self.currentForwardBytes = currentForwardBytes; self.forwardWindowSegments = forwardWindowSegments
+        self.backwardWindowSegments = backwardWindowSegments; self.producerParked = producerParked
+        self.diskAdmissionWaiting = diskAdmissionWaiting; self.evictionCount = evictionCount
+        self.hardWindowFloorExceeded = hardWindowFloorExceeded; self.cleanupReason = cleanupReason
+        self.cleanupResult = cleanupResult; self.lastFailure = lastFailure
     }
 
     public static let inactive = SessionCacheStatus(
-        route: .none, capability: .inactive, requestedBudgetBytes: nil,
-        volumeSafetyLimitBytes: nil, baseEffectiveBudgetBytes: 0,
-        playbackSafeFloorBytes: 0, effectiveBudgetBytes: 0, currentResidentBytes: 0,
-        currentForwardBytes: 0, forwardWindowSegments: 0, backwardWindowSegments: 0,
+        route: .none, capability: .inactive, requestedBudgetBytes: nil, volumeSafetyLimitBytes: nil,
+        baseEffectiveBudgetBytes: 0, playbackSafeFloorBytes: 0, effectiveBudgetBytes: 0,
+        currentResidentBytes: 0, currentForwardBytes: 0, forwardWindowSegments: 0, backwardWindowSegments: 0,
         producerParked: false, evictionCount: 0, hardWindowFloorExceeded: false,
-        cleanupReason: nil, cleanupResult: .notRun, lastFailure: nil
-    )
+        cleanupReason: nil, cleanupResult: .notRun, lastFailure: nil)
 
     public static func nativeRemoteHLS(requestedBudgetBytes: Int?) -> SessionCacheStatus {
         SessionCacheStatus(
             route: .nativeRemoteHLS, capability: .unsupported,
             requestedBudgetBytes: requestedBudgetBytes, volumeSafetyLimitBytes: nil,
-            baseEffectiveBudgetBytes: 0, playbackSafeFloorBytes: 0,
-            effectiveBudgetBytes: 0, currentResidentBytes: 0, currentForwardBytes: 0,
-            forwardWindowSegments: 0, backwardWindowSegments: 0, producerParked: false,
-            evictionCount: 0, hardWindowFloorExceeded: false, cleanupReason: nil,
-            cleanupResult: .notRun, lastFailure: nil
-        )
+            baseEffectiveBudgetBytes: 0, playbackSafeFloorBytes: 0, effectiveBudgetBytes: 0,
+            currentResidentBytes: 0, currentForwardBytes: 0, forwardWindowSegments: 0, backwardWindowSegments: 0,
+            producerParked: false, evictionCount: 0, hardWindowFloorExceeded: false,
+            cleanupReason: nil, cleanupResult: .notRun, lastFailure: nil)
     }
 }
-

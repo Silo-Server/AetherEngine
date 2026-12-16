@@ -1548,6 +1548,8 @@ DVB teletext subtitles (live broadcast) decode through libzvbi (`libzvbi_teletex
 
 #### Bitmap codecs
 
+The playback probe skips PGS tracks, DVB and DVD subtitles with neither a width nor codec data, and WebVTT with no codec data. It restores the tracks after probing so a long wait for the first cue does not delay startup.
+
 PGS / HDMV PGS / DVB / DVD produce `.image(SubtitleImage)`. The indexed pixel plane is walked through its palette, premultiplied against alpha, and wrapped as a `CGImage`.
 
 - **Colour (#1006).** The image is always sRGB. On a PQ source (HDR10, Dolby Vision with a PQ base) a PGS palette is PQ-coded per the UHD Blu-ray spec, so each entry is converted first: to BT.2020, through the PQ EOTF against the BT.2408 graphics white of 203 nits, to BT.709, and clipped to SDR. The disc's ~294-nit text white lands on 255.

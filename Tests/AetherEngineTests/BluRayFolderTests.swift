@@ -381,6 +381,21 @@ struct BluRayFolderTests {
 
     // MARK: - Over HTTP, and through the engine
 
+    @Test("A playlist can span many short HTTP 206 responses", .timeLimit(.minutes(3)))
+    func playlistAcrossShortRanges() throws {
+        let bytes = (0..<(256 * 1024)).map { UInt8(truncatingIfNeeded: $0 >> 10) }
+        let origin = try #require(KeepAliveRangeOrigin(data: Data(bytes), rangeLimit: 16 * 1024))
+        defer { origin.stop() }
+        let path = "BDMV/PLAYLIST/00001.mpls"
+        let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/\(path)"))
+        let size = Int64(bytes.count)
+        let folder = HTTPDiscDirectoryReader(files: [.init(path: path, size: size, url: url)])
+        defer { folder.close() }
+        let contents = folder.readSmallFile(path: path, size: size)
+        try #require(contents.count == bytes.count)
+        #expect(contents == bytes)
+    }
+
     @Test("an HTTP folder plays the same bytes, with an independent reader of its own", .timeLimit(.minutes(3)))
     func httpFolder() throws {
         let (memory, stream) = Self.tinyStreamFolder()

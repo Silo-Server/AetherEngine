@@ -1,339 +1,304 @@
 import Foundation
+import os
 import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// Stream-copies live source packets into an MPEG-TS file (AE#560).
-///
-/// MPEG-TS rather than fragmented MP4 because the stated requirement is that a file cut short by a
-/// crash or a kill is still playable: TS is a continuous run of 188 byte packets with periodic
-/// PAT/PMT, so a truncated file plays up to the truncation with no repair. It also carries the
-/// source codecs without a mapping step.
-///
-/// The writer never decodes and never encodes. Packets arrive already demuxed, from a tap that sits
-/// before the audio bridge, so the file keeps the source's own video and audio codecs even while
-/// playback is listening to a bridged FLAC rendition.
-final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
+/// One source stream a recording copies; `codecParameters` is borrowed and copied at writer init.
+struct RecordingStreamDescriptor {
+    let sourceStreamIndex: Int32, timeBaseNum: Int32, timeBaseDen: Int32
+    let codecParameters: UnsafeMutablePointer<AVCodecParameters>?, isVideo: Bool
+}
 
-    /// source stream index -> output stream index plus the two time bases the rescale needs.
-    private struct StreamMapping {
-        let out: Int32
-        let inTb: AVRational
-        var outTb: AVRational
+/// Non-blocking demux-thread tap contract for live recording.
+protocol LiveRecordingSink: AnyObject, Sendable {
+    func accept(packetBytes: UnsafeRawBufferPointer, sourceStreamIndex: Int32,
+                pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool)
+    func accept(packet: UnsafePointer<AVPacket>)
+}
+
+extension LiveRecordingSink {
+    func accept(packet: UnsafePointer<AVPacket>) {
+        guard let data = packet.pointee.data, packet.pointee.size > 0 else { return }
+        accept(packetBytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
+               sourceStreamIndex: packet.pointee.stream_index, pts: packet.pointee.pts,
+               dts: packet.pointee.dts, duration: packet.pointee.duration,
+               isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0)
+    }
+}
+
+/// Route-level live recording seam implemented by `HLSSegmentProducer` and `SoftwarePlaybackHost`.
+@MainActor protocol LiveRecordingHost: AnyObject {
+    func recordingStreamDescriptors() -> [RecordingStreamDescriptor]
+    func setRecordingSink(_ sink: LiveRecordingSink?)
+}
+
+/// Byte-bounded, non-blocking handoff from the demux thread to the serial recording writer queue.
+final class LiveRecordingQueue: @unchecked Sendable {
+    struct QueuedPacket: @unchecked Sendable {
+        var bytes: Data, sourceStreamIndex: Int32, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool
+        fileprivate var avBuffer: UnsafeMutablePointer<AVBufferRef>?, avData: UnsafeMutablePointer<UInt8>?
+        fileprivate var clonedPacket: UnsafeMutablePointer<AVPacket>?
+        fileprivate let byteCount: Int
+
+        init(bytes: Data, sourceStreamIndex: Int32, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool) {
+            self.init(bytes: bytes, sourceStreamIndex: sourceStreamIndex, pts: pts, dts: dts,
+                      duration: duration, isKeyframe: isKeyframe, byteCount: bytes.count)
+        }
+
+        fileprivate init(
+            bytes: Data = Data(), sourceStreamIndex: Int32, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool,
+            avBuffer: UnsafeMutablePointer<AVBufferRef>? = nil, avData: UnsafeMutablePointer<UInt8>? = nil,
+            clonedPacket: UnsafeMutablePointer<AVPacket>? = nil, byteCount: Int
+        ) {
+            self.bytes = bytes; self.sourceStreamIndex = sourceStreamIndex
+            self.pts = pts; self.dts = dts; self.duration = duration; self.isKeyframe = isKeyframe
+            self.avBuffer = avBuffer; self.avData = avData; self.clonedPacket = clonedPacket; self.byteCount = byteCount
+        }
+
+        fileprivate mutating func releaseOwnedBuffers() {
+            if avBuffer != nil { av_buffer_unref(&avBuffer) }
+            if clonedPacket != nil { av_packet_free(&clonedPacket) }
+        }
     }
 
-    private let ctxLock = NSLock()
-    private var ctx: UnsafeMutablePointer<AVFormatContext>?
-    private var mapping: [Int32: StreamMapping] = [:]
-    private var _bytesWritten: Int64 = 0
-    private var closed = false
-    private var sawFirstKeyframe = false
-    /// The source stream index the arming keyframe must come from, or nil for an audio-only source.
-    private var videoSourceStreamIndex: Int32?
-    private var reportedFailure = false
-    private var teardownScheduled = false
-    /// The failure a scheduled teardown is ending the recording with, kept so whoever else ends the
-    /// recording meanwhile (a stop, a zap) can report it instead of calling the file cleanly ended.
-    private var pendingFailure: RecordingFailure?
-    /// Entered when a teardown is scheduled, left when it has run: `finish(reason:)` joins it.
-    private let teardownGroup = DispatchGroup()
+    private struct State {
+        var pending: [QueuedPacket] = [], pendingBytes = 0, droppedBytes: Int64 = 0, draining = false, finished = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State()), ceilingBytes: Int, drain: (QueuedPacket) -> Void
+    private let queue = DispatchQueue(label: "de.superuser404.aether.recording.write", qos: .utility)
+    var droppedBytes: Int64 { state.withLockUnchecked { $0.droppedBytes } }
 
+    init(ceilingBytes: Int, drain: @escaping (QueuedPacket) -> Void) { self.ceilingBytes = ceilingBytes; self.drain = drain }
+
+    deinit {
+        var leftovers = state.withLockUnchecked { s -> [QueuedPacket] in var o: [QueuedPacket] = []; swap(&o, &s.pending); return o }
+        for i in leftovers.indices { leftovers[i].releaseOwnedBuffers() }
+    }
+
+    @discardableResult
+    func offer(_ item: QueuedPacket) -> Bool {
+        let (accepted, needsPump) = state.withLockUnchecked { s -> (Bool, Bool) in
+            if s.finished { return (false, false) }
+            if s.pendingBytes + item.byteCount > ceilingBytes { s.droppedBytes += Int64(item.byteCount); return (false, false) }
+            s.pending.append(item); s.pendingBytes += item.byteCount
+            let wake = !s.draining; if wake { s.draining = true }
+            return (true, wake)
+        }
+        if !accepted { var rejected = item; rejected.releaseOwnedBuffers(); return false }
+        if needsPump { queue.async { [weak self] in self?.pump() } }
+        return true
+    }
+
+    func finish() { state.withLockUnchecked { $0.finished = true }; queue.sync { pump() } }
+
+    /// Audit REC-1: swaps whole backlog batches to avoid O(N^2) removeFirst while decrementing pendingBytes per write.
+    private func pump() {
+        while true {
+            let batch = state.withLockUnchecked { s -> [QueuedPacket] in
+                guard !s.pending.isEmpty else { s.draining = false; return [] }
+                var o: [QueuedPacket] = []; swap(&o, &s.pending); return o
+            }
+            guard !batch.isEmpty else { return }
+            for item in batch { drain(item); state.withLockUnchecked { $0.pendingBytes -= item.byteCount } }
+        }
+    }
+}
+
+/// Stream-copies live source packets into a crash-safe MPEG-TS file (AE#560).
+/// Uses zero-copy `av_buffer_ref`/`av_packet_clone` on `accept(packet:)`, single-copy padded
+/// `AVBufferRef` on `accept(packetBytes:)`, and a persistent reusable `AVPacket` on the writer queue.
+final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
+    private struct StreamMapping { let out: Int32; let inTb: AVRational; var outTb: AVRational }
+    private struct State {
+        var ctx: UnsafeMutablePointer<AVFormatContext>?
+        var bytesWritten: Int64 = 0, closed = false, sawFirstKeyframe = false
+        var reportedFailure = false, teardownScheduled = false, pendingFailure: RecordingFailure? = nil
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+    private let mapping: [Int32: StreamMapping], videoSourceStreamIndex: Int32?, teardownGroup = DispatchGroup()
     private var queue: LiveRecordingQueue!
-
-    /// SUB-202: the mpegts muxer is not AVFMT_TS_NONSTRICT, so a packet whose dts does not rise
-    /// past the stream's last one returns EINVAL. Touched only by `write`, which runs on the drain
-    /// queue, so it needs no lock.
-    private var lastOutDts: [Int32: Int64] = [:]
-    private var repairedDtsCount = 0
-    private var droppedPacketCount = 0
-    private var consecutiveRejections = 0
-    /// A run of rejected packets this long is a broken muxer, not a bad timestamp.
+    // Writer-queue-only state (no lock required).
+    private var writePacket: UnsafeMutablePointer<AVPacket>?, lastOutDts: [Int32: Int64] = [:]
+    private var repairedDtsCount = 0, droppedPacketCount = 0, consecutiveRejections = 0
     private static let maxConsecutiveRejections = 64
+    private let url: URL, onFailure: @Sendable (RecordingFailure) -> Void
 
-    private let url: URL
-    private let onFailure: @Sendable (RecordingFailure) -> Void
-
-    var bytesWritten: Int64 { ctxLock.lock(); defer { ctxLock.unlock() }; return _bytesWritten }
-    var isClosed: Bool { ctxLock.lock(); defer { ctxLock.unlock() }; return closed }
-
+    var bytesWritten: Int64 { state.withLockUnchecked { $0.bytesWritten } }
+    var isClosed: Bool { state.withLockUnchecked { $0.closed } }
+    var droppedBytes: Int64 { queue.droppedBytes }
     #if DEBUG
-    /// Test-only: runs on the drain queue before each write, so a test can hold the drain and make a
-    /// teardown take as long as a slow disk would.
     nonisolated(unsafe) var beforeWriteForTesting: (@Sendable () -> Void)?
     #endif
-    var droppedBytes: Int64 { queue.droppedBytes }
 
-    init(url: URL,
-         streams: [RecordingStreamDescriptor],
-         ceilingBytes: Int,
+    init(url: URL, streams: [RecordingStreamDescriptor], ceilingBytes: Int,
          onFailure: @escaping @Sendable (RecordingFailure) -> Void) throws {
-        self.url = url
-        self.onFailure = onFailure
-
+        self.url = url; self.onFailure = onFailure
         let copyable = streams.filter { $0.codecParameters != nil }
         guard !copyable.isEmpty else { throw RecordingFailure.noStreamsToCopy }
 
         var allocated: UnsafeMutablePointer<AVFormatContext>?
         let path = url.path
-        guard avformat_alloc_output_context2(&allocated, nil, "mpegts", path) >= 0,
-              let context = allocated else {
-            throw RecordingFailure.cannotCreateFile("could not allocate an mpegts output context")
+        func fail(_ m: String) -> RecordingFailure { .cannotCreateFile(m) }
+        guard avformat_alloc_output_context2(&allocated, nil, "mpegts", path) >= 0, let context = allocated else {
+            throw fail("could not allocate an mpegts output context")
         }
-
-        // Every failure past this point must free the context, so the whole build runs inside one
-        // do/catch with a single cleanup rather than a free at each return.
+        var builtMapping: [Int32: StreamMapping] = [:], videoIndex: Int32?, reusablePkt: UnsafeMutablePointer<AVPacket>?
         do {
-            for descriptor in copyable {
-                guard let outStream = avformat_new_stream(context, nil) else {
-                    throw RecordingFailure.cannotCreateFile("could not allocate an output stream")
-                }
-                guard avcodec_parameters_copy(outStream.pointee.codecpar,
-                                              descriptor.codecParameters) >= 0 else {
-                    throw RecordingFailure.cannotCreateFile("could not copy codec parameters")
-                }
-                // Let the TS muxer pick the tag for the codec. A source container's tag means
-                // nothing here, and a stale one makes the muxer refuse the stream.
+            guard let pkt = av_packet_alloc() else { throw fail("could not allocate a writer packet") }
+            reusablePkt = pkt
+            for d in copyable {
+                guard let outStream = avformat_new_stream(context, nil) else { throw fail("could not allocate an output stream") }
+                guard avcodec_parameters_copy(outStream.pointee.codecpar, d.codecParameters) >= 0 else { throw fail("could not copy codec parameters") }
                 outStream.pointee.codecpar.pointee.codec_tag = 0
-                if descriptor.isVideo { videoSourceStreamIndex = descriptor.sourceStreamIndex }
-                mapping[descriptor.sourceStreamIndex] = StreamMapping(
-                    out: outStream.pointee.index,
-                    inTb: AVRational(num: descriptor.timeBaseNum, den: descriptor.timeBaseDen),
-                    outTb: outStream.pointee.time_base
-                )
+                if d.isVideo { videoIndex = d.sourceStreamIndex }
+                builtMapping[d.sourceStreamIndex] = StreamMapping(
+                    out: outStream.pointee.index, inTb: AVRational(num: d.timeBaseNum, den: d.timeBaseDen), outTb: outStream.pointee.time_base)
             }
-
-            guard avio_open(&context.pointee.pb, path, AVIO_FLAG_WRITE) >= 0 else {
-                throw RecordingFailure.cannotCreateFile("could not open \(path) for writing")
-            }
-            // The file starts at zero, not where the broadcast happened to be.
-            //
-            // A live source's timestamps are whatever its clock had reached, six or seven hours in
-            // on a channel that has been up since morning, and copying them verbatim produces a
-            // file whose first presentation timestamp lies hours past its own beginning: a
-            // duration probe then reports the offset rather than the length (#560, #574).
-            //
-            // `make_zero` is the muxer's own rebase, and it is the reason this is an option
-            // rather than arithmetic on every packet. It peeks into the interleaving queue for
-            // the LOWEST timestamp across every stream, latches one offset from it and applies
-            // that same offset to all streams for the rest of the file.
-            //
-            // Taking the origin here instead would take it from the first packet WRITTEN, which
-            // is the arming video keyframe, and a TS interleaves the audio that belongs with that
-            // picture ahead of it. Those frames are then earlier than the origin, and a negative
-            // timestamp has to be clamped: measured on a source whose audio led by 100 ms, four
-            // AC-3 frames came out stamped at instant zero while the picture also sat at zero, so
-            // the head of the recording lost the very offset this is supposed to preserve.
-            var options: OpaquePointer?
+            guard avio_open(&context.pointee.pb, path, AVIO_FLAG_WRITE) >= 0 else { throw fail("could not open \(path) for writing") }
+            // #560/#574: `make_zero` rebases from the earliest interleaved packet across streams.
+            var options: OpaquePointer?; defer { av_dict_free(&options) }
             av_dict_set(&options, "avoid_negative_ts", "make_zero", 0)
-            defer { av_dict_free(&options) }
-            guard avformat_write_header(context, &options) >= 0 else {
-                avio_closep(&context.pointee.pb)
-                throw RecordingFailure.cannotCreateFile("could not write the mpegts header")
-            }
+            guard avformat_write_header(context, &options) >= 0 else { avio_closep(&context.pointee.pb); throw fail("could not write the mpegts header") }
         } catch {
-            avformat_free_context(context)
-            throw error
+            if reusablePkt != nil { av_packet_free(&reusablePkt) }
+            avformat_free_context(context); throw error
         }
-
-        // The muxer may have adjusted the output time bases while writing the header, so the
-        // rescale has to read them back rather than trust what the stream carried before.
-        for (source, existing) in mapping {
-            guard let stream = context.pointee.streams[Int(existing.out)] else { continue }
-            mapping[source] = StreamMapping(out: existing.out,
-                                            inTb: existing.inTb,
-                                            outTb: stream.pointee.time_base)
+        for (src, m) in builtMapping {
+            if let s = context.pointee.streams[Int(m.out)] { builtMapping[src] = StreamMapping(out: m.out, inTb: m.inTb, outTb: s.pointee.time_base) }
         }
+        self.mapping = builtMapping; self.videoSourceStreamIndex = videoIndex; self.writePacket = reusablePkt
+        self.state = OSAllocatedUnfairLock(uncheckedState: State(ctx: context))
+        self.queue = LiveRecordingQueue(ceilingBytes: ceilingBytes) { [weak self] item in self?.write(item) }
+    }
 
-        self.ctx = context
-        self.queue = LiveRecordingQueue(ceilingBytes: ceilingBytes) { [weak self] item in
-            self?.write(item)
+    deinit {
+        if writePacket != nil { av_packet_free(&writePacket) }
+        state.withLockUnchecked { s in
+            if let c = s.ctx { avio_closep(&c.pointee.pb); avformat_free_context(c); s.ctx = nil }
         }
     }
 
-    // MARK: - LiveRecordingSink (demux thread, must not block)
+    private func shouldAccept(sourceStreamIndex: Int32, isKeyframe: Bool) -> Bool {
+        guard mapping[sourceStreamIndex] != nil else { return false }
+        let arms = isKeyframe && (videoSourceStreamIndex == nil || sourceStreamIndex == videoSourceStreamIndex)
+        return state.withLockUnchecked { s -> Bool in if arms { s.sawFirstKeyframe = true }; return !s.closed && s.sawFirstKeyframe }
+    }
 
-    func accept(packetBytes: UnsafeRawBufferPointer,
-                sourceStreamIndex: Int32,
-                pts: Int64, dts: Int64, duration: Int64,
-                isKeyframe: Bool) {
-        ctxLock.lock()
-        let known = mapping[sourceStreamIndex] != nil
-        let isClosed = closed
-        // Open the file on a decodable picture: everything before the first VIDEO keyframe is
-        // dropped so the recording does not start mid-GOP. The stream matters, it is not enough to
-        // take a keyframe from anywhere: every AAC packet is flagged as one, so an any-stream gate
-        // is armed by the first audio packet and the head of the file then references parameter
-        // sets that were never written.
-        //
-        // An audio-only live source has no video keyframe to wait for and arms immediately.
-        if isKeyframe, videoSourceStreamIndex == nil || sourceStreamIndex == videoSourceStreamIndex {
-            sawFirstKeyframe = true
+    func accept(packet: UnsafePointer<AVPacket>) {
+        let p = packet.pointee, isKey = (p.flags & AV_PKT_FLAG_KEY) != 0, size = Int(p.size)
+        guard shouldAccept(sourceStreamIndex: p.stream_index, isKeyframe: isKey), size > 0, let data = p.data else { return }
+        if let buf = p.buf {
+            if p.side_data_elems == 0, let ref = av_buffer_ref(buf) {
+                enqueue(.init(sourceStreamIndex: p.stream_index, pts: p.pts, dts: p.dts, duration: p.duration,
+                              isKeyframe: isKey, avBuffer: ref, avData: data, byteCount: size)); return
+            }
+            if let cloned = av_packet_clone(packet) {
+                enqueue(.init(sourceStreamIndex: p.stream_index, pts: p.pts, dts: p.dts, duration: p.duration,
+                              isKeyframe: isKey, clonedPacket: cloned, byteCount: size)); return
+            }
         }
-        let armed = sawFirstKeyframe
-        ctxLock.unlock()
+        enqueueCopied(UnsafeRawBufferPointer(start: data, count: size),
+                      sourceStreamIndex: p.stream_index, pts: p.pts, dts: p.dts, duration: p.duration, isKeyframe: isKey)
+    }
 
-        guard known, !isClosed, armed, packetBytes.count > 0 else { return }
+    func accept(packetBytes: UnsafeRawBufferPointer, sourceStreamIndex: Int32,
+                pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool) {
+        guard shouldAccept(sourceStreamIndex: sourceStreamIndex, isKeyframe: isKeyframe), packetBytes.count > 0 else { return }
+        enqueueCopied(packetBytes, sourceStreamIndex: sourceStreamIndex, pts: pts, dts: dts, duration: duration, isKeyframe: isKeyframe)
+    }
 
-        let item = LiveRecordingQueue.QueuedPacket(
-            bytes: Data(packetBytes),
-            sourceStreamIndex: sourceStreamIndex,
-            pts: pts, dts: dts, duration: duration, isKeyframe: isKeyframe
-        )
+    private func enqueueCopied(_ packetBytes: UnsafeRawBufferPointer, sourceStreamIndex: Int32,
+                               pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool) {
+        guard let (ref, dst) = PacketNALPass.allocPaddedBuffer(total: packetBytes.count) else { return }
+        if let src = packetBytes.baseAddress { memcpy(dst, src, packetBytes.count) }
+        enqueue(.init(sourceStreamIndex: sourceStreamIndex, pts: pts, dts: dts, duration: duration,
+                      isKeyframe: isKeyframe, avBuffer: ref, avData: dst, byteCount: packetBytes.count))
+    }
+
+    private func enqueue(_ item: LiveRecordingQueue.QueuedPacket) {
         if !queue.offer(item) {
-            // Refused: the drain cannot keep up. Dropping the recording is the deliberate trade;
-            // parking this thread would stall the picture, which is the one outcome this whole
-            // design exists to prevent. So the teardown is SCHEDULED, never run here: `finish`
-            // blocks on the drain, and this is the demux thread.
-            scheduleTeardown(failure: .writeTooSlow(bytesWritten: bytesWritten,
-                                                    queuedBytesDropped: queue.droppedBytes))
+            scheduleTeardown(failure: .writeTooSlow(bytesWritten: bytesWritten, queuedBytesDropped: queue.droppedBytes))
         }
     }
-
-    // MARK: - Writer queue
 
     private func write(_ item: LiveRecordingQueue.QueuedPacket) {
+        var owned = item; defer { owned.releaseOwnedBuffers() }
         #if DEBUG
         beforeWriteForTesting?()
         #endif
-        ctxLock.lock()
-        // Deliberately NOT gated on `closed`. `finish` stops ACCEPTING first and drains second, so
-        // gating the write here would discard everything still queued at the moment of a stop, up
-        // to the full ceiling. The context staying alive until after the drain is what makes the
-        // tail of a recording survive.
-        guard let context = ctx, let map = mapping[item.sourceStreamIndex] else {
-            ctxLock.unlock()
-            return
-        }
-        ctxLock.unlock()
+        guard let map = mapping[owned.sourceStreamIndex], let context = state.withLockUnchecked({ $0.ctx }) else { return }
 
-        guard let pkt = av_packet_alloc() else { return }
-        defer {
-            var p: UnsafeMutablePointer<AVPacket>? = pkt
-            av_packet_free(&p)
+        let pkt: UnsafeMutablePointer<AVPacket>
+        var freeAfterWrite: UnsafeMutablePointer<AVPacket>? = nil
+        if let cloned = owned.clonedPacket {
+            owned.clonedPacket = nil; freeAfterWrite = cloned; pkt = cloned
+        } else {
+            guard let reusable = writePacket, let buf = owned.avBuffer, let data = owned.avData else { return }
+            owned.avBuffer = nil; pkt = reusable
+            pkt.pointee.buf = buf; pkt.pointee.data = data; pkt.pointee.size = Int32(owned.byteCount)
         }
+        defer { av_packet_unref(pkt); if freeAfterWrite != nil { av_packet_free(&freeAfterWrite) } }
 
-        guard av_new_packet(pkt, Int32(item.bytes.count)) >= 0 else { return }
-        item.bytes.withUnsafeBytes { source in
-            if let base = source.baseAddress, let destination = pkt.pointee.data {
-                destination.update(from: base.assumingMemoryBound(to: UInt8.self),
-                                   count: item.bytes.count)
-            }
-        }
-        pkt.pointee.stream_index = map.out
-        pkt.pointee.pts = item.pts
-        pkt.pointee.dts = item.dts
-        pkt.pointee.duration = item.duration
-        if item.isKeyframe { pkt.pointee.flags |= AV_PKT_FLAG_KEY }
+        pkt.pointee.stream_index = map.out; pkt.pointee.pts = owned.pts; pkt.pointee.dts = owned.dts
+        pkt.pointee.duration = owned.duration; pkt.pointee.pos = -1
+        if owned.isKeyframe { pkt.pointee.flags |= AV_PKT_FLAG_KEY }
         av_packet_rescale_ts(pkt, map.inTb, map.outTb)
         repairNonMonotonicDts(pkt, outStream: map.out)
 
         let rc = av_interleaved_write_frame(context, pkt)
         if rc == -EINVAL, consecutiveRejections < Self.maxConsecutiveRejections {
-            // The muxer refused this one packet and is not corrupted by it. Losing a frame beats
-            // ending a multi-hour recording.
-            consecutiveRejections += 1
-            droppedPacketCount += 1
+            consecutiveRejections += 1; droppedPacketCount += 1
             if droppedPacketCount == 1 {
-                EngineLog.emitLazy("[Recording] muxer rejected a packet (EINVAL), dropped; the recording "
-                               + "continues (logged once, url=\(url.lastPathComponent))",
-                               category: .session)
+                EngineLog.emitLazy("[Recording] muxer rejected a packet (EINVAL), dropped; the recording continues (logged once, url=\(url.lastPathComponent))", category: .session)
             }
             return
         }
-        if rc < 0 {
-            let failure: RecordingFailure = rc == -ENOSPC
-                ? .diskFull(bytesWritten: bytesWritten)
-                : .writeFailed("av_interleaved_write_frame: \(rc)")
-            // This runs ON the drain queue, and `finish` waits for that queue, so calling it here
-            // would deadlock against itself. Schedule it elsewhere.
-            scheduleTeardown(failure: failure)
+        guard rc >= 0 else {
+            scheduleTeardown(failure: rc == -ENOSPC ? .diskFull(bytesWritten: bytesWritten) : .writeFailed("av_interleaved_write_frame: \(rc)"))
             return
         }
-        consecutiveRejections = 0
-        ctxLock.lock()
-        _bytesWritten += Int64(item.bytes.count)
-        ctxLock.unlock()
+        consecutiveRejections = 0; state.withLockUnchecked { $0.bytesWritten += Int64(owned.byteCount) }
     }
 
-    /// Lifts a dts that does not rise past the stream's previous one to `previous + 1`, and keeps
-    /// pts at or above dts. The first repair is logged, the rest are counted.
     private func repairNonMonotonicDts(_ pkt: UnsafeMutablePointer<AVPacket>, outStream: Int32) {
-        let dts = pkt.pointee.dts
-        guard dts != Int64.min else { return }
+        let dts = pkt.pointee.dts; guard dts != Int64.min else { return }
         if let last = lastOutDts[outStream], dts <= last {
             pkt.pointee.dts = last + 1
-            if pkt.pointee.pts != Int64.min, pkt.pointee.pts < pkt.pointee.dts {
-                pkt.pointee.pts = pkt.pointee.dts
-            }
+            if pkt.pointee.pts != Int64.min, pkt.pointee.pts < pkt.pointee.dts { pkt.pointee.pts = pkt.pointee.dts }
             repairedDtsCount += 1
             if repairedDtsCount == 1 {
-                EngineLog.emitLazy("[Recording] non-increasing dts on output stream \(outStream) "
-                               + "(\(dts) after \(last)), repaired; later ones are not logged "
-                               + "(url=\(url.lastPathComponent))",
-                               category: .session)
+                EngineLog.emitLazy("[Recording] non-increasing dts on output stream \(outStream) (\(dts) after \(last)), repaired; later ones are not logged (url=\(url.lastPathComponent))", category: .session)
             }
         }
         lastOutDts[outStream] = pkt.pointee.dts
     }
 
-    // MARK: - Teardown
-
-    /// Closes the recording and returns the failure it ended with, if any (audit FEA-105). A stop that
-    /// lands while a scheduled teardown is already draining used to see `closed`, return at once, and let
-    /// the caller publish `.ended` for a file that was still being written; it now joins that teardown
-    /// and hands back the failure the teardown recorded, which its own report can no longer deliver
-    /// because the recording has been released by then.
     @discardableResult
     func finish(reason: RecordingEndReason) -> RecordingFailure? {
-        finish(reason: reason, failure: nil)
-        teardownGroup.wait()
-        ctxLock.lock()
-        defer { ctxLock.unlock() }
-        return pendingFailure
+        finish(reason: reason, failure: nil); teardownGroup.wait()
+        return state.withLockUnchecked { $0.pendingFailure }
     }
 
-    /// Tears the writer down from somewhere that must not block: the demux thread (a refused
-    /// offer) or the drain queue itself (a write error). Runs at most once.
     private func scheduleTeardown(failure: RecordingFailure) {
-        ctxLock.lock()
-        guard !closed, !teardownScheduled else { ctxLock.unlock(); return }
-        teardownScheduled = true
-        pendingFailure = failure
-        teardownGroup.enter()
-        ctxLock.unlock()
-
-        // Strong self: the group is entered, and a group released while entered is a libdispatch trap.
-        DispatchQueue.global(qos: .utility).async {
-            self.finish(reason: .stoppedByHost, failure: failure)
-            self.teardownGroup.leave()
-        }
+        guard state.withLockUnchecked({ s -> Bool in
+            guard !s.closed, !s.teardownScheduled else { return false }
+            s.teardownScheduled = true; s.pendingFailure = failure; teardownGroup.enter(); return true
+        }) else { return }
+        DispatchQueue.global(qos: .utility).async { self.finish(reason: .stoppedByHost, failure: failure); self.teardownGroup.leave() }
     }
 
     private func finish(reason: RecordingEndReason, failure: RecordingFailure?) {
-        ctxLock.lock()
-        guard !closed else { ctxLock.unlock(); return }
-        closed = true
-        ctxLock.unlock()
-
+        guard state.withLockUnchecked({ s -> Bool in guard !s.closed else { return false }; s.closed = true; return true }) else { return }
         queue.finish()
-
-        ctxLock.lock()
-        if let context = ctx {
-            av_write_trailer(context)
-            avio_closep(&context.pointee.pb)
-            avformat_free_context(context)
-            ctx = nil
+        let (written, shouldReport) = state.withLockUnchecked { s -> (Int64, Bool) in
+            if let c = s.ctx { av_write_trailer(c); avio_closep(&c.pointee.pb); avformat_free_context(c); s.ctx = nil }
+            let report = failure != nil && !s.reportedFailure; if report { s.reportedFailure = true }
+            return (s.bytesWritten, report)
         }
-        let written = _bytesWritten
-        let shouldReport = failure != nil && !reportedFailure
-        if shouldReport { reportedFailure = true }
-        ctxLock.unlock()
-
-        EngineLog.emitLazy(
-            "[Recording] finished reason=\(reason) bytes=\(written) "
-            + "dropped=\(queue.droppedBytes) url=\(url.lastPathComponent)",
-            category: .session
-        )
+        EngineLog.emitLazy("[Recording] finished reason=\(reason) bytes=\(written) "
+            + "dropped=\(queue.droppedBytes) url=\(url.lastPathComponent)", category: .session)
         if shouldReport, let failure { onFailure(failure) }
     }
 }

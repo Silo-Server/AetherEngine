@@ -81,6 +81,7 @@ final class BoundedHTTPFetch: EngineHTTPDelegate, URLSessionDataDelegate, @unche
     }
     private let limitPolicy: LimitPolicy, forceCopyChunks: Bool
     private let onResponse: ((URLSessionDataTask, URLResponse) -> ResponseAction)?
+    private let stopAtPrefix: ((Data) -> Bool)?
     private let onMetrics: ((URLSessionTask, URLSessionTaskMetrics) -> Void)?
     private var buffer = Data(), response: URLResponse?, activeClampLimit: Int?, cancelAtClampLimit = false
     private var truncated = false, exceeded = false, refused = false, cancelledInResponse = false
@@ -91,9 +92,11 @@ final class BoundedHTTPFetch: EngineHTTPDelegate, URLSessionDataDelegate, @unche
         diagnosticContext: SourceNetworkDiagnostics.Context? = nil, extraHeaders: [String: String]? = nil,
         forceCopyChunks: Bool = false, useEngineTLS: Bool = true, mergesIsolatedCookieJar: Bool = false,
         onResponse: ((URLSessionDataTask, URLResponse) -> ResponseAction)? = nil,
+        stopAtPrefix: ((Data) -> Bool)? = nil,
         onMetrics: ((URLSessionTask, URLSessionTaskMetrics) -> Void)? = nil
     ) {
         self.limitPolicy = limitPolicy; self.forceCopyChunks = forceCopyChunks
+        self.stopAtPrefix = stopAtPrefix
         self.onResponse = onResponse; self.onMetrics = onMetrics
         super.init(role: role, diagnosticContext: diagnosticContext, extraHeaders: extraHeaders,
                    useEngineTLS: useEngineTLS, mergesIsolatedCookieJar: mergesIsolatedCookieJar)
@@ -173,7 +176,7 @@ final class BoundedHTTPFetch: EngineHTTPDelegate, URLSessionDataDelegate, @unche
         }
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !exceeded, !refused, !cancelledInResponse else { return }
+        guard !truncated, !exceeded, !refused, !cancelledInResponse else { return }
         switch limitPolicy {
         case .headerOnly: return
         case .reject(let limit):
@@ -183,7 +186,7 @@ final class BoundedHTTPFetch: EngineHTTPDelegate, URLSessionDataDelegate, @unche
             let eff = activeClampLimit ?? limit, room = eff - buffer.count, overshoot = data.count > room
             let take = overshoot ? max(0, room) : data.count
             if take > 0 { appendChunk(data, count: take) }
-            if (overshoot && cancelOnOvershoot) || (cancelAtClampLimit && buffer.count >= eff) {
+            if stopAtPrefix?(buffer) == true || (overshoot && cancelOnOvershoot) || (cancelAtClampLimit && buffer.count >= eff) {
                 truncated = true; dataTask.cancel()
             }
         case .unbounded: appendChunk(data, count: data.count)
