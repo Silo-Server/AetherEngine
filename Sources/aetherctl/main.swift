@@ -174,7 +174,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.pictureOrigin = cli.double("--picture-origin") ?? 0
     cfg.options.externalSubtitles = (cli.string("--sidecar") ?? "").split(separator: ",").map { entry -> ExternalSubtitleTrack in
         let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
-        let (lang, path) = parts.count == 2 ? (parts[0], parts[1]) : (nil, parts[0]); let u = parseSourceURL(path)
+        let (lang, path): (String?, String) = parts.count == 2 ? (parts[0], parts[1]) : (nil, parts[0]); let u = parseSourceURL(path)
         return ExternalSubtitleTrack(url: u, name: lang.map { $0.uppercased() } ?? u.deletingPathExtension().lastPathComponent, language: lang)
     }
     func parseTimed<T: Sendable>(_ spec: String, defaultMs: Int, err: String, parse: (String) -> T?) -> TimedRequest<T> {

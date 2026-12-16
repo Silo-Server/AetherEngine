@@ -585,8 +585,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     duration: duration, discontinuous: segments[i].discontinuous, initVersionID: currentInitID))
             }
         }
-        let outage = (isLive && retiredEnd == nil) ? evaluateLiveOutageEndlistLocked(consumerTarget: cacheInputs.targetIndex, ingestCadence: ingestCadence, buffered: buffered) : (false, [])
-        let delivery = isLive ? evaluateLiveDeliveryStalledLocked() : (false, nil)
+        let outage: (endlist: Bool, logs: [String]) = (isLive && retiredEnd == nil)
+            ? evaluateLiveOutageEndlistLocked(consumerTarget: cacheInputs.targetIndex, ingestCadence: ingestCadence, buffered: buffered)
+            : (endlist: false, logs: [])
+        let delivery: (stalled: Bool, log: String?) = isLive ? evaluateLiveDeliveryStalledLocked() : (stalled: false, log: nil)
         let blockingReload = Self.resolveLiveBlockingReload(
             halted: _liveProductionHalted, deliveryStalled: delivery.stalled,
             override: blockingReloadOverride, policy: liveCadencePolicy)
@@ -1141,7 +1143,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         let highWater = cache.highestStoredIndex, parkedSinceStore = cache.parkedSinceLastStore, restartIndex = lastRestartIndex
-        let (estimate, lastStore, budget) = withState { () -> (MarchRateTracker.Estimate?, MarchRateTracker.Sample?, Double) in
+        let (estimate, lastStore, budget): ((rate: Double, source: MarchRateTracker.Source)?, MarchRateTracker.Sample?, Double) = withState {
             (_marchTracker.estimate(activeAnchor: restartIndex), _marchTracker.lastSample, _lastRestartCostSeconds ?? Self.marchRateDefaultBudgetSeconds)
         }
         guard let estimate else {
@@ -1149,7 +1151,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             return .unmeasured
         }
         let writing = highWater >= restartIndex ? highWater + 1 : restartIndex
-        let sinceStore = parkedSinceStore ? 0 : lastStore.map { $0.index == writing - 1 ? now - $0.time : 0 } ?? 0
+        let sinceStore: Double
+        if !parkedSinceStore, let lastStore, lastStore.index == writing - 1 {
+            sinceStore = now - lastStore.time
+        } else {
+            sinceStore = 0
+        }
         let decision = Self.marchRateRestarts(distance: index - writing, rate: estimate.rate, secondsSinceLastStore: sinceStore, budgetSeconds: budget)
         guard decision.restart || logsWait else { return .wait }
         EngineLog.emit("[HLSVideoEngine] seg\(index): march-rate \(decision.restart ? "restart" : "wait") (front=\(front) writing=\(writing) d=\(index - front) rate=\(String(format: "%.3f", estimate.rate))/s src=\(estimate.source.rawValue) eta=\(String(format: "%.1f", decision.eta))s budget=\(String(format: "%.2f", budget))s) branch=\(branch)", category: .session)
