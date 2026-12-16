@@ -311,38 +311,20 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 
 | File | What it does |
 | --- | --- |
-| `AudioLookahead.swift` | Software live feeder: audio look-ahead pump policy and cursor state. Audio lead independent of video decode speed, live-edge underrun rebuffer (#107), the clock rule and source wait of live without DVR (AE#1121), the hold's progress toward its resume (AE#1168). |
-| `ItemFailureDisposition.swift` | AE#1151: the public `ItemFailureDisposition` / `ItemFailureEvent` and the host's internal `ItemFailureRoute`, the one verdict per item that the host's handler and the public query share. |
-| `Issue93ItemDeathRevive.swift` | Bounded revive budget (`ItemDeathReviveGate`) for items killed by accumulated -12889 media timeouts (`failedToPlayToEndTime`, #93 round 3). |
-| `MasterFallbackDecision.swift` | Pure master → media playlist fallback decision (#98, #130). Maps a master-rejection item failure (-11868 external SDR, -11848 HDR on SDR, -1002 all variants filtered at parse) to a reactive re-serve. |
 | `NativeAVPlayerHost.swift` | Native path: AVPlayer host bound to the loopback HLS-fMP4 URL. Awaits the real seek landing (deadline-bounded, first resume wins, #129) and hides the stale clock during a seek. |
-| `SoftwarePathEscalation.swift` | Native path, last rung: a CoreMedia-domain failure (AVPlayer refusing the media, not the source) is offered to the engine's own decoder once per session instead of ending it, since every recovery above reloads the same bytes (AE#561). |
-| `RemoteHLSMediaSelection.swift` | Remote-HLS bypass (#154): pure loopback→bypass reroute decision for non-live m3u8 sources (FFmpeg has no network), and legible `AVMediaSelectionGroup` → `subtitleTracks` mapping (synthetic ids from 200000). |
-| `SoftwareReadGateBudget.swift` | How far the software VOD demux loop reads ahead (audio lead target and parked-video packet cap), sized from a DASH source's subsegment interleave (AE#1079). The bounds of a VOD read past the cap (AE#1152) sit on `SoftwarePlaybackHost`. |
+| `NativePlaybackPolicies.swift` | Consolidated native-path and shared session policies: `AirPlayPlaylistDecision` (#86, #227, AE#1150), `MasterFallbackDecision` (#98, #130), `StartupReadinessGate`, `ItemFailureDisposition` / `ItemFailureEvent` / `ItemFailureRoute` (AE#1151), `NativeSubtitleSelectionState` (AE#1141), `AudibleSelectionReadback` (AE#458), `SeekWindow` (AE#491), `SeekResumeIntent` (#292), `LiveAudioSelection` (AE#1100), `TimelineGapObserver`, `ItemDeathReviveGate` (#93), `OneShotSlot` (AE#595, AE#1153) and `RerouteVerdictMemory` (#199). |
+| `NativeLegibleDeselectPin.swift` | Stops AVKit's ready-time legible auto-select from turning on a rendition the host never asked for (Sodalite#38), and publishes the caption requests the system makes itself as `systemCaptionRequest`, with the engine's track id and the BCP 47 language (Sodalite#65, AE#1141). |
+| `RemoteHLSPolicies.swift` | Remote-HLS bypass policies (#154, #168, #334): `RemoteHLSFormatDetection` (dynamic-range read-back), `RemoteHLSIngestFallback` / `RemoteHLSReadinessDeadline` (TS fallback and readiness budget, AE#1123), `RemoteHLSMediaSelection` (bypass reroute and legible rendition mapping) and `RemoteHLSStreamDescription` (delivered video and audio format read-back). |
+| `RemoteHLSPlaylistTransforms.swift` | Remote-HLS HTTP and playlist helpers: `RemoteHLSHTTP`, `RemoteHLSMasterRewrite` (declares sidecar subtitles on the bypass master, #316, AE#1122), `RemoteHLSTimelineGap` (`#EXT-X-GAP` prefix for `LoadOptions.timelineOrigin`) and `RemoteHLSTimestampAnchor` (measures the requested segment timestamp to map WebVTT cues). |
+| `RemoteHLSSubtitleProxy.swift` | Puts a loopback origin in front of a remote master (#316, AE#1122), plus `RemoteHLSSubtitleProvider` (serves rewritten playlists and WebVTT renditions while media stays on origin) and `RemoteHLSResumeWarm` (warms the resume segment before serving the variant). |
+| `RemoteHLSCueClock.swift` | AE#616: `RemoteHLSCueClock` (offset between AVPlayer's item time and presented media time on the bypass) and `RemoteHLSCueClockObserver` (feeds it from a non-suppressing legible output on the bypass item). |
 | `SoftwarePlaybackHost.swift` | Software path: runs the demux loop, decoders, renderer and synchronizer. |
 | `SoftwarePlaybackHost+AudioProducer.swift` | Software path: picks and builds the audio producer for the session's track. Every unavailable Atmos route falls back to the PCM decode (logged). |
-| `VideoSessionRetryPolicy.swift` | Software path: when to retry a refused video-session rebuild while the picture is on screen. Four quick attempts at keyframes, then one every 30 s, never a terminal error. |
-| `SoftwareFlushRecovery.swift` | Software path: pure rules for putting a flushed or failed video/audio output queue back to work (triggers; seek versus wait for the next keyframe). |
-| `AirPlayPlaylistDecision.swift` | Pure decisions for the wireless-AirPlay loopback rewrite: whether a receiver gets the master or the media playlist, and whether a route change rebuilds the session or swaps its item (an on-demand session going onto a receiver, a sequential origin, a forward-only live source), and whether a receiver handed a master started, refused it or needs more time. Kept separate and testable offline like `MasterFallbackDecision` (#86, #227, #526, AE#1150). |
-| `NativeSubtitleSelectionState.swift` | The published state of a native subtitle select (`idle`, `preparing`, `selected`, `refused`), so a host following AVKit's menu can tell the engine's own empty selection from Off (AE#1141). |
-| `NativeLegibleDeselectPin.swift` | Stops AVKit's ready-time legible auto-select from turning on a rendition the host never asked for (Sodalite#38), and publishes the caption requests the system makes itself as `systemCaptionRequest`, with the engine's track id and the BCP 47 language (Sodalite#65, AE#1141). |
-| `RemoteHLSFormatDetection.swift` | Dynamic-range classification for the `nativeRemoteHLS` bypass, read from AVPlayer's own track format instead of a second origin probe, which that path exists to avoid (#168). |
-| `RemoteHLSStreamDescription.swift` | The rest of that read-back for stats panels: delivered dimensions, colour description and avcC/hvcC profile as a `VideoStreamFormat`, and the item's audio tracks as `TrackInfo` (codec, channels, rate, dec3 JOC). |
-| `RemoteHLSIngestFallback.swift` | Moves a bypass session onto the live-ingest loopback when the master advertises HEVC / DV / AV1 but delivers MPEG-TS, a carriage AVFoundation builds no video track for (#168). |
-| `RemoteHLSMasterRewrite.swift` | Declares host-supplied sidecar subtitles as legible renditions on the bypass by rewriting the origin master, since media selection on an HLS asset comes only from the playlist (#316). |
-| `RemoteHLSSubtitleProxy.swift` | Puts a loopback origin in front of that remote master: two playlist GETs, a rewrite and a socket. Anything that does not line up keeps the plain origin URL (#316). |
-| `RemoteHLSSubtitleProvider.swift` | Serves only what the proxy wrote (`/master.m3u8`, `/subs_N.m3u8`, `/subs_N_0.vtt`, and `/origin_variant.m3u8`, the variant the proxy already fetched, AE#1122). Segments and init still come from the origin, so no media byte moves off it (#316). |
-| `RemoteHLSResumeWarm.swift` | On a resume, asks the origin for the resume segment before the served variant goes out, with the requester's User-Agent, so a transcoding server starts its job once, at the resume point (AE#1122). |
-| `RemoteHLSReadinessDeadline.swift` | The terminal state the bypass never had: an origin that answers everything while AVFoundation can build no track from it, which no failure signal reports (#334). Its budget comes from `LoadOptions.nativeRemoteHLSReadinessBudgetSeconds` (AE#1123). |
-| `RerouteVerdictMemory.swift` | Bounded, expiring memory of master URLs whose carriage watchdog fired, so a retune after an ingest death lands on the working path instead of paying for a full mount plus grace again (#199). |
-| `SWClockAnchorPolicy.swift` | Where the software demux loop anchors the synchronizer clock on the first decoded sample: as-is for files and resumes (the intrinsic A/V lead-in survives), at the sample for a source joined mid-stream (#107). A sample behind the anchor is resume preroll and never moves it (AE#724). |
-| `SWKeyframeSnap.swift` | Where a seek on the software host's AV1 through dav1d lands: the keyframe nearest its target, within 10 s and never across the playhead, from the packet cache's retained keyframes and the container's index. Exact when neither reaches the target (Matroska Cues arrive only with a demuxer reposition). `AetherEngine.snapsAV1SeeksToKeyframes` turns it off for comparisons. |
-| `SeekResumeIntent.swift` | Whether a seek on a demuxer-driven host re-arms the clock at `lastRate` or parks it at 0, for the second seek issued inside the window its predecessor cleared (#292). |
-| `SoftwareBufferFrontier.swift` | How far ahead of the clock the software path really holds decoded video, and how that folds into the `bufferedPosition` a host reads (#303). |
+| `SoftwarePlaybackPolicies.swift` | Consolidated software-path policies and state: `FlushRecoveryPolicy` / `SWKeyframeLedger`, `SoftwareLiveJoinPolicy` / `SoftwareLiveHoldback`, `AudioLookaheadPolicy` / `AudioLookaheadState` (#107, AE#1121, AE#1168), `SoftwarePathEscalation` (AE#561), `SWClockAnchorPolicy` (#107, AE#724), `SWKeyframeSnap`, `PausedFirstFrame` (Sodalite#104), `PausedFrameGate`, `SoftwareEndOfMediaClock` (AE#374), `SoftwareReadGateBudget` (AE#1079), `VideoSessionRetryPolicy`, `SoftwareBufferFrontier` (#303) and `DirectLiveAudioReadAhead`. |
+| `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset. |
 | `SoftwarePiPSource.swift` | Everything a host needs to build an `AVPictureInPictureController` content source around the software path without AVKit entering the engine: the layer plus the four transport answers behind the sample-buffer delegate. |
 | `SoftwareNowPlaying.swift` | The Now-Playing publisher every engine-owned route uses: state-to-card mapping, remote-command routing (track commands included) and the sink, behind small protocols for the info and command centers so tests run on fakes. Undoes only its own changes at stop. |
 | `NowPlayingArbiter.swift` | Which engine in the process holds the shared Now-Playing centers: the last one to claim (start playing, or `claimNowPlaying()`); waiting engines take over in claim order. |
-| `StartupReadinessGate.swift` | Outcome of one startup-readiness attempt: the reloaded item became playable, died, or ran out the settle window without doing either. |
 | `SoftwarePacketReadAhead.swift` | Software VOD: compressed packet prefetch decoupled from renderer pacing; cached seeks move only the consumer cursor. See [Software VOD compressed packet cache](architecture-software.md#software-vod-compressed-packet-cache). |
 | `SoftwarePacketStore.swift` | The store protocol the read-ahead uses, implemented by the disk and memory FIFOs. |
 | `SoftwarePacketDiskFIFO.swift` | Session-owned, disk-backed FIFO of compressed-packet records. |
@@ -354,21 +336,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `SoftwareAudioPacketCoverage.swift` | Audio coverage from exact decoded sample geometry where the codec allows it. |
 | `SoftwarePacketCacheTiming.swift` | A separate presentation axis for packets whose PTS the AVI MPEG-4 repair withholds, qualified against the decoder's own frames. |
 | `SoftwareReadAdmission.swift` | Read generations: packets, EOF and errors of a superseded seek or stop are rejected. |
-| `SoftwareEndOfMediaClock.swift` | AE#374: stops the software master clock at end of media so `currentTime` does not walk past `duration`. Also decides when the end stops waiting for a parked video tail that lies behind the clock. |
-| `LiveAudioSelection.swift` | AE#1100: the audio track the software live feeder plays, swapped in place by an audio pick; also which other tracks the reader stores in the ring. |
-| `SoftwareLiveJoinPolicy.swift` | Where a software live session starts playing once the connect burst has landed, and the holdback behind the edge. |
-| `DirectLiveAudioReadAhead.swift` | Software live without a DVR feeder: a forward-only read-ahead on the one existing source connection. |
 | `SoftwareStillExtractor.swift` | #544: decodes one still from the software live path's packet window with a real `SoftwareVideoDecoder`. |
-| `PausedFrameGate.swift` | Accepts one frame at or after a paused seek target for the current generation. |
-| `PausedFirstFrame.swift` | Sodalite#104: a pause before the first frame still decodes and shows that frame instead of black. |
-| `SeekWindow.swift` | AE#491: the stretch between a seek's request and its completion, and what reads mean inside it. |
-| `OneShotSlot.swift` | AE#595: a value built at most once on first use and never retried after a failure. `release()` lets a built value be rebuilt after a close (AE#1153). |
-| `AudibleSelectionReadback.swift` | AE#458: what AVFoundation resolved from the served audio, as one log line. |
-| `RemoteHLSTimestampAnchor.swift` | Measures the timestamp at the requested HLS segment and maps external WebVTT cues to the media clock. |
-| `RemoteHLSCueClock.swift` | AE#616: the offset between AVPlayer's item time and presented media time on the bypass, from the engine's own renditions. |
-| `RemoteHLSCueClockObserver.swift` | AE#616: feeds `RemoteHLSCueClock` from a non-suppressing legible output on the bypass item. |
-| `RemoteHLSTimelineGap.swift` | `LoadOptions.timelineOrigin`: puts `#EXT-X-GAP` entries covering `0..<origin` in front of a media playlist the relay serves, so AVPlayer counts a stream that starts mid-item on the item's timeline. |
-| `TimelineGapObserver.swift` | `LoadOptions.timelineOrigin`: reports a jump into that gap the engine did not make (AVKit, Control Center), once per settled scrub, on `timelineGapSeek`. |
 | `DualLayerOutputRoute.swift` | `DualLayerDolbyVision` trait: the second FEL route. Composes AVPlayer's decoded base layer with the tapped enhancement layer into a display layer on the item's clock. |
 
 ## `Network/`
@@ -451,61 +419,42 @@ Notes:
 | `AetherEngine+FelProbe.swift` | `DualLayerDolbyVision` trait: FEL decode probe behind `aetherctl feltest`, and the `--cycle-el` residual switch. |
 | `Issue65LivelockBreakers.swift` | Pure backpressure-wedge detection (`BackpressureWedgeDetector`) that breaks the VOD HLS scrub-burst livelock (#65); `seekIsWedged` starvation check and `SeekResumeGuard` single-resume latch for the deadline-bounded seek. |
 | `ReviveBudget.swift` | Bounded revive count for a VOD producer rebuild (#99), with an explicit reset policy: never, or on progress for the read-error and credential arms (audit HLS-201), plus an optional wall-clock ceiling no progress lifts (the read-error arm, AE#1085). |
-| `SlowServeSignal.swift` | One-shot slow-serve timer that arms the server's early chunked header (keeps time-to-first-byte under AVPlayer's ~3.5 s -12889 window, #93 round 3). |
 | `VideoSegmentProvider.swift` | Native path: segment provider facing the playlist (live sliding window, restart heuristics, sparse-hole waits gated on producer coverage, #129). |
-| `MarchRateTracker.swift` | Native path: the producer's march rate from segment completions, cut at restarts and backpressure parks. Feeds the provider's wait-or-restart decision for a short forward jump (#932). |
 | `HLSSegmentProducer.swift` | Native path: pump loop that reads from the Demuxer, feeds `MP4SegmentMuxer`, and cuts fragments keyframe-gated in decode order so the IRAP opens its segment (#92). Also SSAI program-switch detection and the no-cut watchdog. |
 | `HLSSegmentProducer+LiveReplay.swift` | The producer's live replay buffer: commit, rollback, forward and free of buffered packets, and the replay sample. |
 | `HLSSegmentProducer+MoovPrime.swift` | AE#222 audio moov prime: the bounded forward scan and seek hunt for one audio frame on the `.muxerFailed` exit. |
-| `VODSegmentCutter.swift` | Native path: decode-order, keyframe-gated VOD segment cutter (the IRAP opens its segment, #92). |
-| `PlanBoundaryAxis.swift` | Which axis a container stamps its index entries on, and so which packet timestamp the cutter gate may compare with a plan boundary: decode for a mov/mp4 sample table, presentation for a Matroska Cue (#358, AE#561). |
 | `VideoConfigRecord.swift` | The `hvcC` / `avcC` config record and the framing question that hangs off it (#365). See note. |
 | `AC3FrameLayout.swift` | The AC-3 / E-AC-3 header fields the fMP4 `dac3` / `dec3` box is built from (sample rate, bsid, `acmod`, LFE, substreams), so a live layout change on the same PID gets a new init. |
 | `H264SPS.swift` | Hand-written H.264 SPS parser (SSAI ad-creative coded dimensions / codec config, and the slice context `H264FieldPairJoiner` reads field headers with). |
 | `H264FieldPairJoiner.swift` | AE#1070: joins the two fields of a field-coded (PAFF) H.264 frame into one packet between the Demuxer and `HLSSegmentProducer`, so the native route muxes one sample per frame. |
-| `H264CompositionOffsetRepair.swift` | Rebuilds the presentation axis of an MP4 whose writer dropped `ctts` while the bitstream still reorders pictures (#409, HEVC #699). See note. |
-| `OutputTimestampSanitizer.swift` | Last-stage DTS/PTS monotonicity guard before the fMP4 mux (SSAI splices, program restarts). |
-| `CFRFrameGrid.swift` | Exact frame grid for a constant-rate VOD track on a coarse time base: the muxer's video time base and the slot each on-grid PTS/DTS lands on (AE#886). |
-| `PulldownCadenceRetimer.swift` | Puts 24p film carrying 2:3 pulldown timestamps onto the frame grid, one slot a frame, while the recent cadence is film (Sodalite#236) |
-| `SourceFrameRateMeasurement.swift` | Fits the frame rate to the head packets when the declared one is not a standard rate (Sodalite#236) |
+| `H264CompositionOffsetRepair.swift` | Rebuilds the presentation axis of an MP4 whose writer dropped `ctts` while the bitstream still reorders pictures (#409, HEVC #699), plus `H264MatroskaSlotPermutation` (#511: Matroska H.264 timestamp-slot repair) and the shared `H264TimestampRepairSession` protocol. See note. |
+| `CFRFrameGrid.swift` | Exact frame grid for a constant-rate VOD track on a coarse time base (AE#886), plus `PulldownCadenceRetimer` / `PulldownCadenceLatch` (puts 24p film carrying 2:3 pulldown timestamps onto the frame grid, Sodalite#236). |
+| `SourceFrameRateMeasurement.swift` | Fits the frame rate to the head packets when the declared one is not a standard rate (Sodalite#236). |
 | `RestartCoalescer.swift` | Merges a burst of producer-restart requests into one in-flight and one settled target (rapid seeking, AetherEngine#35). |
-| `LiveWindow.swift` | Live path: session-relative DVR timeline (seconds since the first frame), shared by the native and software live paths. |
+| `LiveWindow.swift` | Live path: session-relative DVR timeline (shared by native and software live paths), `LiveCadencePolicy` (observed arrival cadence to LL-HLS TARGETDURATION and blocking-reload decisions) and `LiveReadHead` (open live segment read-ahead for fastZap grace, AE#936). |
 | `MP4SegmentMuxer.swift` | Native path: session-long fragmented-MP4 muxer (`+empty_moov+default_base_moof+frag_custom+delay_moov`). |
-| `AACPrimingEditList.swift` | Native path: the fixed "trim nothing" `elst` an AAC track gets in the init when its source states its priming, so CoreMedia does not take 2112 samples off a second time and play the audio early (Sodalite#267). |
-| `InitSegmentBoxes.swift` | The box walk and size-keeping splice the init rewrites share (`APACSampleEntry`, `AACPrimingEditList`). |
+| `InitSegmentBoxes.swift` | Init-segment and fMP4 muxer framing helpers: `InitSegmentBoxes` (box walk and size-keeping splice shared by `APACSampleEntry` and `AACPrimingEditList`), `AACPrimingEditList` (Sodalite#267), `FragmentSplitter` (splits muxer avio output into `init.mp4` and moof+mdat segments) and `OutputTimestampSanitizer` (last-stage DTS/PTS monotonicity guard). |
 | `NALUnitChain.swift` | Unified packet NAL walker and rewriters: `PacketNALPass` / `VideoNALUnits` (framing-agnostic unit spans and single-pass inspection), `AnnexBSampleConverter` (Annex-B HEVC to length-prefixed NALs keeping in-band VPS/SPS/PPS, PR #703) and `NALUnitChain` (truncation guard, AE#561, and incomplete one-byte HEVC header removal, #960). |
 | `AudioLanguageMap.swift` | Native path: the ISO 639-2/T code an audio track is declared with in the master's `EXT-X-MEDIA:TYPE=AUDIO` rendition and written into its `mdhd` (AE#458). See note. |
-| `FragmentSplitter.swift` | Native path: splits the mp4 muxer's avio output into `init.mp4` (ftyp+moov) and per-segment moof+mdat files. |
-| `PacketRingBuffer.swift` | Live path: keyframe-indexed, disk-spooled packet ring behind the software DVR rewind. Append-only chunk files, a 24-byte index record per packet, eviction by time and by the session retention budget, evict-and-retry when the volume or quota is full. |
+| `PacketRingBuffer.swift` | Live path: keyframe-indexed, disk-spooled packet ring behind the software DVR rewind, plus `LiveDVRLimits` / `LiveDVRRetentionPolicy` and `SoftwareDVRRetentionOptions`. |
 | `SessionDirectoryLiveness.swift` | The flock marker a session directory under `aether-segments/` holds while its owner lives, so the stale-session sweep spares a live `SegmentCache` or DVR ring (AE#451, SEG-105). Also the one stale-session sweep (1 h age, held marker spares a live owner) that the software packet spool shares (NAT-201). |
-| `SessionDirectorySweepAtLoad.swift` | AE#1148: the stale-session sweep that engine creation and every `load()` schedule off their path (at most once per ten minutes), for both segment cache and packet spool directories, so a route that builds neither still clears a killed session's directories. Kept out of `SessionDirectoryLiveness.swift`, which the standalone spool checks compile without `SegmentCache`. |
-| `ParkedSegmentSession.swift` | AE#1095: a stopped session's segments kept for the next load of the same source, its match key, and the one-slot process-wide store. |
+| `ParkedSegmentSession.swift` | AE#1095: stopped-session segment retention store (`ParkedSegmentSession` / `ParkedSegmentSessionStore`), `PrefetchDiskBudget` (#207), `RetentionClaims` (process-wide disk allowance ledger, #687) and load-time stale session directory sweep (AE#1148). |
 | `SegmentCache.swift` | Native path: producer/consumer segment store with backpressure, scrub-aware eviction, and byte-budgeted VOD backward retention (back-seeks without restarts). |
 | `VTCapabilityProbe.swift` | AV1 system-decode probe, `av1HardwareUsable` (the probe minus tvOS, AE#1144, which every AV1 routing and decoder decision reads) and per-format `canHardwareDecode` check for H.264 / HEVC profiles (Intel Macs, older chips, #2). Gates codec routing; VP9 / VP8 / MPEG-4 Part 2 / MPEG-2 / VC-1 and interlaced H.264 always route software (see `VideoRoutingPolicy`). |
-| `LiveCadencePolicy.swift` | Turns the observed arrival cadence into the two LL-HLS decisions (served TARGETDURATION, blocking-reload eligibility), re-evaluated on every manifest render instead of trusting a bursty origin's own number. |
-| `PrefetchDiskBudget.swift` | Disk bound for an opt-in whole-source prefetch. The hard window is never evicted, so the budget only bounds what lives outside it (#207). |
-| `RetentionClaims.swift` | Process-wide ledger of the running sessions' disk allowances. A new session is sized from the free space minus what the others may still write, so concurrent engines cannot each claim a quarter of the same space (#687). |
 | `HLSVideoEngine+SpatialAudio.swift` | Native path: whether a source is rendered as object audio, into which bed, and building the spatial producer. |
 | `HLSVideoEngine+JOCBed.swift` | Native path, AE#923: E-AC-3 JOC under a shaping that runs on the bed goes through `EAC3JOCBedBridge` instead of stream copy, so its objects and heights stay. |
-| `SourceTimestampBounds.swift` | Audit SEG-1: implausible demuxed timestamps become `AV_NOPTS_VALUE` at the source so the tick math cannot overflow. |
+| `SourceTimestampBounds.swift` | Audit SEG-1: clamps implausible demuxed timestamps to `AV_NOPTS_VALUE`, plus `VODSegmentCutter` (decode-order, keyframe-gated VOD segment cutter, #92) and `PlanBoundaryAxis` (container index timestamp axis, #358, AE#561). |
 | `EpochAxisTable.swift` | Per-segment-index record of what an epoch opening left behind, in both quantities a later reading asks for. |
 | `H264ConfigurationTracker.swift` | Pump-local evidence that an AVC access unit no longer matches its sample description. |
-| `H264MatroskaSlotPermutation.swift` | #511: Matroska H.264 timestamp-slot repair, and the `H264TimestampRepairSession` protocol both repairs share. |
 | `H264PartialCompositionRepair.swift` | A mixed MP4 whose later IDR sequences lose their ctts: restores display ownership of the original timestamp slots. |
 | `H264PartialCompositionRepairSession.swift` | The per-session state of that repair, zero-hold for healthy packets. |
 | `VideoConfigRecord+InBand.swift` | Rebuilds an `hvcC` with empty arrays from in-band parameter sets for consumers that need them in the record. |
-| `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
-| `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
-| `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset. |
-| `LiveReadHead.swift` | AE#936: how far and how fast the cutter reads into the open live segment, for the fastZap grace. |
-| `LiveDVRLimits.swift` | `LiveDVRLimits`: caller-selected DVR retention (window, bytes, free-space floor), and its policy. |
-| `SoftwareDVRRetentionOptions.swift` | `SoftwareDVRRetentionOptions`: opt-in storage bounds for a software live spool. |
-| `NoCutStallWatchdog.swift` | AE#406: the live no-cut stall decision, held off the read thread it judges. |
-| `PumpRelaxationRateProbe.swift` | AE#850: whether the pump keeps up with real time at the relaxed QoS. |
+| `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect (matched on timestamps and payload), plus `LiveReplayPacketReader` (demux-thread admission before clock folding, recording and DVR storage). |
+| `NoCutStallWatchdog.swift` | Producer runtime monitors: `NoCutStallWatchdog` (live no-cut stall decision, AE#406), `PumpRelaxationRateProbe` (relaxed-QoS rate check, AE#850), `MarchRateTracker` (segment completion march rate for short forward jumps, #932) and `SlowServeSignal` (early chunked header timer for AVPlayer's -12889 window, #93 round 3). |
 | `RefusingSourceReviveBudget.swift` | #377: how long a session keeps trying a source that refuses it, as one number. |
 | `StereoVideoSignal.swift` | `StereoPresentation` (`LoadOptions.stereoPresentation`), `VideoStereoLayout` (what the source declares, `sourceVideoStereoLayout`) and how the native path signals frame-packed 3D in the served HLS. |
 | `HDR10PlusDetectionProbe.swift` | `probe(url:detecting:)`: the opt-in HDR10+ / HDR Vivid pre-playback scan, its bounds and `ProbeDetail`. |
-| `VideoPacketMetadata.swift` | `VideoPacketMetadata` and its observer: each muxed packet's Dolby Vision RPU unit and HDR10+ T.35 payload, read by the producer before the packet is changed. |
+| `VideoPacketMetadata.swift` | `VideoPacketMetadata` and observer (per-packet Dolby Vision RPU and HDR10+ T.35 payload), plus `VideoPacketTap` (copies source packets before Profile 7 EL strip) and `VideoPacketHistory` (bounded on-disk history ring for the EL output route). |
 | `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ (ST 2094-40) and HDR Vivid (`HDRVividMetadataScan`, #699) confirmation from T.35 SEI / OBU or Matroska side data, plus `HDR10PlusHandling` and in-place `stripHDR10Plus` removal behind `LoadOptions.hdr10PlusHandling = .strip`. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |
 | `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims, plus `ForcedDolbyVisionHDR10Plus` (Sodalite#245: head HDR10+ scan and when the forced Dolby Vision route steps aside for it). |
@@ -514,8 +463,6 @@ Notes:
 | `DoviDmPassthroughProbe.swift` | `DualLayerDolbyVision` trait: checks that composed frames keep the source RPU's display metadata (`aetherctl dmpass`). |
 | `DoviFrameDump.swift` | `DualLayerDolbyVision` trait: one FEL frame composed with and without its residual (`aetherctl elframe`). |
 | `DoviResidualSurvey.swift` | `DualLayerDolbyVision` trait: what a title's enhancement layer does to luma at sampled frames (`aetherctl elsurvey`). |
-| `VideoPacketTap.swift` | Copies source video packets before the Profile 7 conversion strips the EL, with the time the served stream shows them. |
-| `VideoPacketHistory.swift` | Bounded on-disk history of tapped packets, so the EL route can follow AVPlayer to any cached position. |
 | `CompositorPreviewBuilder.swift` | Turns a resident segment into a video-only fMP4 a second AVPlayer shows, the only way DV P5 / 10.0 scrub previews get their colour. |
 | `IFrameRendition.swift` | AE#682: the I-frame rendition the segment provider serves for AVKit's scrubber, and its format. `prefetch(at:buildsFragment:)` is the still ladder's way in. `IFrameRequestGate` picks the next read: the newest request, a prefetch only when none waits. |
 | `IFrameRenditionEligibility.swift` | AE#682: whether a session serves the I-frame rendition, all or nothing. |
@@ -608,38 +555,16 @@ Every subcommand is listed with its flags in [docs/cli.md](cli.md#subcommands-at
 | File | What it does |
 | --- | --- |
 | `main.swift` | Entry point: global flags, subcommand dispatch, usage text. |
-| `ArgParsing.swift` | Shared flag helpers (`--key value`, booleans, stray-flag rejection). |
-| `DebugOutput.swift` | The private per-user debug directory under the temp dir (audit OPS-3, OPS-107). |
-| `Probe.swift` | `probe`. |
-| `PktDump.swift` | `pktdump`. |
-| `DiscInspect.swift` | `disc-inspect`. |
-| `Serve.swift` | `serve` (and the bare-URL alias) and `validate`. |
-| `SegVerify.swift` | `segverify`. |
-| `PlaybackCmd.swift` | `play`, including host-call drills, telemetry and verdicts. |
-| `PictureProbe.swift` | `play --picture-probe` (AE#418): which source frame AVPlayer presents at an item time. |
-| `SWDecode.swift` | `swdecode`. |
-| `BenchCmd.swift` | `bench`: prints a benchmark report, saves it, compares two. |
-| `SeekTest.swift` | `seektest`. |
-| `Extract.swift` | `extract`. |
-| `ScrubPreviewCmd.swift` | `scrubpreview`. |
-| `DualSubs.swift` | `dualsubs`. |
-| `AudioCmd.swift` | `audio`. |
-| `AudioTapCmd.swift` | `audiotap`. |
-| `BackgroundAudioCmd.swift` | `bgaudio`. |
-| `CustomIO.swift` | `customio`. |
-| `LiveSpoolIO.swift` | `customio --live` (AE#445): a host-owned live spool behind `MediaSource.custom`; `--vod-sequential` loads it as a closed recording (AE#1117). |
-| `SMBTestCommand.swift` | `smbtest`. |
-| `LiveCmd.swift` | `live`, plus its high-bitrate seed generation. |
+| `CLIArgs.swift` | Shared flag helpers (`CLIArgs`), value parsers, private per-user debug output directory (audit OPS-3, OPS-107), PNG, stdin and memory utilities. |
+| `CLISessionRunner.swift` | Shared CLI session lifecycle helpers: RunLoop / MainActor / blocking / subprocess bridges, `EngineLog` capture, engine session runner and tick loop. |
+| `FixtureHTTPServer.swift` | Local HTTP fixture server shared by CLI test harnesses. |
+| `InspectCommands.swift` | `probe`, `pktdump`, `disc-inspect`, `serve` (and bare-URL alias), `validate` and `segverify`. |
+| `PlaybackCmd.swift` | `play`, including host-call drills, telemetry, verdicts and `--picture-probe` (`PictureProbe`, AE#418). |
+| `DecodeAndBenchCommands.swift` | `swdecode`, `bench`, `extract` and `scrubpreview`. |
+| `SeekAndDVRCommands.swift` | `seektest` and `dvr`. |
+| `AudioAndSubsCommands.swift` | `audio`, `audiotap`, `bgaudio` (DEBUG-only), `dualsubs` and `smbtest`. |
+| `CustomIO.swift` | `customio`, `customio --live` (AE#445, AE#460: host-owned live spool behind `MediaSource.custom`) and `--vod-sequential` (AE#1117). |
+| `LiveCmd.swift` | `live`, plus its high-bitrate seed generation, freeze and rewind-hold drills. |
 | `LiveFixture.swift` | The synthetic, never-ending MPEG-TS source behind `live`. |
-| `DVRCmd.swift` | `dvr`. |
-| `HLSFixture.swift` | `hlsfixture`. |
-| `HLSLiveRepro.swift` | `hlslive`. |
-| `DoviTest.swift` | `dovitest`. |
-| `FelTest.swift` | `feltest`. |
-| `DvSurvey.swift` | `dvsurvey`. |
-| `ElType.swift` | `eltype`. |
-| `ElSurvey.swift` | `elsurvey`. |
-| `ElFrame.swift` | `elframe`. |
-| `FelCurves.swift` | `felcurves`. |
-| `FelCheck.swift` | `felcheck`. |
-| `DmPass.swift` | `dmpass`. |
+| `HLSFixture.swift` | `hlsfixture` and `hlslive` (SSAI discontinuity repro), plus segment loading and HTTP fixture server. |
+| `DolbyVisionCommands.swift` | `dovitest`, `dvsurvey`, `eltype`, `feltest`, `dmpass`, `elsurvey`, `elframe`, `felcurves` and `felcheck`. |
