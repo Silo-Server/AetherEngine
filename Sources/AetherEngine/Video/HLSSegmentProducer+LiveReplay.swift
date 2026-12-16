@@ -3,7 +3,7 @@ import AetherLibavcodec
 import AetherLibavformat
 import AetherLibavutil
 
-// The live replay buffer: packet lifetimes across its commit, rollback, forward and free paths.
+// Live replay buffer packet lifetimes across commit, rollback, forward, and free paths.
 extension HLSSegmentProducer {
     func commitReplayCandidate() {
         let boundary = LivePacketReplayGuard.videoBoundarySummary(replayPending.map {
@@ -12,8 +12,6 @@ extension HLSSegmentProducer {
         })
         EngineLog.emit("[ReplayVideoBoundary] route=native damaged=\(boundary.damaged) replaced=\(boundary.replaced) unreplaced=\(boundary.unreplaced) retained=\(boundary.retained) keyframes=\(boundary.keyframes) superseded=\(boundary.superseded) untimed=\(replayPending.filter { $0.untimedBoundaryVideo }.count)", category: .session)
         for entry in replayPending {
-            // Once both tracks prove the overlap, discard its damaged boundary packets too.
-            // A truncated PES can carry valid timestamps beyond the retained audio frontier.
             let damaged = damagedLivePacketStream(entry.packet, origin: entry.origin) != nil
             if entry.isDuplicate || damaged || entry.untimedBoundaryVideo {
                 if damaged { logDamagedLivePacket(entry.packet, origin: entry.origin, action: .discarded) }
@@ -39,19 +37,21 @@ extension HLSSegmentProducer {
     }
 
     func rollbackReplayCandidate(reason: String,
-                                         divergentStream: LivePacketReplayGuard.Stream? = nil) throws {
+                                 divergentStream: LivePacketReplayGuard.Stream? = nil) throws {
         if liveReplayGuard.isHoldingDamagedBoundary {
             forwardUnverifiedDamagedBoundary()
             return
         }
         if let evidence = liveReplayGuard.confirmedPrefix {
-            let code: String = switch reason {
-            case let value where value.hasPrefix("track diverged"): "track_diverged"
-            case "source read failed before overlap was confirmed": "read_failed"
-            case "source ended before overlap was confirmed": "source_ended"
-            case "bounded overlap check reached its limit": "bounded_limit"
-            default: "unknown"
-            }
+            let code: String = {
+                switch reason {
+                case let value where value.hasPrefix("track diverged"): return "track_diverged"
+                case "source read failed before overlap was confirmed": return "read_failed"
+                case "source ended before overlap was confirmed": return "source_ended"
+                case "bounded overlap check reached its limit": return "bounded_limit"
+                default: return "unknown"
+                }
+            }()
             let stream = divergentStream.map { $0 == .video ? "video" : "audio" } ?? "none"
             EngineLog.emit(
                 "[HLSSegmentProducer] verified live replay interrupted: reason=\(code) stream=\(stream) "
@@ -85,25 +85,10 @@ extension HLSSegmentProducer {
         EngineLog.emit("[HLSSegmentProducer] live damaged boundary unconfirmed: forwarding retained packets without resetting source history", category: .session)
     }
 
-    /// AE#996 round 3: a timeline rebase starts the replay history over, and the packets a held
-    /// damaged boundary retained belong to that history. The guard stops holding on reset, but the
-    /// pump does not: with retained packets and an idle guard it read every later packet as part of
-    /// an overlap and buffered it, so nothing was cut until the 10 s watchdog retuned (Kim's
-    /// Convenience, at every seam whose outgoing PES was truncated). The seam is the evidence the
-    /// boundary was not a replay, so its packets go out first, as an unconfirmed boundary does.
-    ///
-    /// Only an audio seam can forward them. A held boundary retains video alone, and a new picture
-    /// passes it only from below the boundary's timestamp, so a VIDEO seam reached while holding
-    /// leaves nothing in the buffer but the outgoing programme's last pictures. Behind the first
-    /// picture of the new one they would only rebase the stream back; they are dropped, as the
-    /// damaged packets of a confirmed overlap are.
     func resetLiveReplayGuardAtSeam(isVideoSeam: Bool) {
         if liveReplayGuard.isHoldingDamagedBoundary, !replayPending.isEmpty {
             if isVideoSeam {
-                EngineLog.emit(
-                    "[HLSSegmentProducer] live damaged boundary superseded by a video seam: "
-                    + "dropping \(replayPending.count) retained outgoing packet(s)",
-                    category: .session)
+                EngineLog.emit("[HLSSegmentProducer] live damaged boundary superseded by a video seam: dropping \(replayPending.count) retained outgoing packet(s)", category: .session)
                 for entry in replayPending {
                     var packet: UnsafeMutablePointer<AVPacket>? = entry.packet
                     trackedPacketFree(&packet)
@@ -131,10 +116,7 @@ extension HLSSegmentProducer {
         noCutWatchdog?.setReplayChecking(false, at: Date())
     }
 
-    func liveReplaySample(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)
-        -> LiveReplaySample? {
-        // Only the single-demuxer stream-copy path has one source timeline for both tracks.
-        // Side audio and bridged audio have independent clocks; the existing rebase owns them.
+    func liveReplaySample(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin) -> LiveReplaySample? {
         guard isLive, sideAudioDemuxer == nil, audioConfig?.bridge == nil,
               packet.pointee.dts != Int64.min, packet.pointee.pts != Int64.min,
               packet.pointee.size > 0, let bytes = packet.pointee.data else { return nil }
@@ -143,9 +125,7 @@ extension HLSSegmentProducer {
         if origin == .main, packet.pointee.stream_index == videoStreamIndex {
             stream = .video
             timeBaseSeconds = sourceVideoTbSeconds
-        } else if let audio = audioConfig,
-                  packet.pointee.stream_index == audio.sourceStreamIndex,
-                  origin == .main {
+        } else if let audio = audioConfig, packet.pointee.stream_index == audio.sourceStreamIndex, origin == .main {
             stream = .audio
             timeBaseSeconds = audioSourceTbSeconds
         } else {
@@ -155,8 +135,7 @@ extension HLSSegmentProducer {
         let signature = LivePacketReplayGuard.Signature(
             stream: stream, dts: packet.pointee.dts, pts: packet.pointee.pts,
             payload: UnsafeRawBufferPointer(start: bytes, count: Int(packet.pointee.size)))
-        return LiveReplaySample(signature: signature,
-                                seconds: Double(packet.pointee.dts) * timeBaseSeconds,
+        return LiveReplaySample(signature: signature, seconds: Double(packet.pointee.dts) * timeBaseSeconds,
                                 timeBaseSeconds: timeBaseSeconds)
     }
 }
