@@ -4,6 +4,22 @@ import Testing
 
 @Suite("Source failure diagnostics", .serialized)
 struct SourceFailureDiagnosticsTests {
+    @Test("Releasing a frequently read handler fits on a URLSession worker stack", .timeLimit(.minutes(3)))
+    func boundedHandlerRelease() async {
+        let previous = SourceNetworkDiagnostics.handler
+        defer { SourceNetworkDiagnostics.handler = previous }
+        await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+            let worker = Thread {
+                SourceNetworkDiagnostics.handler = { _ in }
+                for _ in 0..<12_000 { _ = SourceNetworkDiagnostics.handler }
+                SourceNetworkDiagnostics.handler = nil
+                finished.resume()
+            }
+            worker.stackSize = 544 * 1024
+            worker.start()
+        }
+    }
+
     private final class CorrelationEvents: @unchecked Sendable {
         private let lock = NSLock()
         private var values: [SourceNetworkDiagnostics.Event] = []

@@ -40,9 +40,9 @@ enum FFmpegLogBridge {
         }
         guard action.emit else { return }
         if action.count > 0, let prev = action.previous {
-            EngineLog.emit("Last message repeated \(action.count) times: \(prev)", category: .ffmpeg)
+            EngineLog.emitLazy("Last message repeated \(action.count) times: \(prev)", category: .ffmpeg)
         }
-        EngineLog.emit(formatted, category: .ffmpeg)
+        EngineLog.emitLazy(formatted, category: .ffmpeg)
     }
 }
 
@@ -96,7 +96,7 @@ enum FFmpegRuntimeCheck {
     }
 
     static func logOnce() { _ = hasLogged }
-    private static let hasLogged: Bool = { EngineLog.emit("[FFmpeg] \(verdictLine)", category: .engine); return true }()
+    private static let hasLogged: Bool = { EngineLog.emitLazy("[FFmpeg] \(verdictLine)", category: .engine); return true }()
 }
 
 /// Render a FourCC ('hvc1', 'dvh1', 'mp4a', ...) as printable ASCII; non-printable bytes become '.'.

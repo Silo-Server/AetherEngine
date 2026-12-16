@@ -277,7 +277,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     }
     static func nextRefreshURL(after failures: Int, current: URL, sessionURL: URL, loadedURL: URL, canReresolve: Bool) -> URL {
         guard canReresolve, current == sessionURL, failures >= sessionURLRefusalsBeforeReresolve else { return current }
-        EngineLog.emit("[HLSIngest] session URL refused \(failures) times; asking the loaded URL for a fresh one", category: .engine)
+        EngineLog.emitLazy("[HLSIngest] session URL refused \(failures) times; asking the loaded URL for a fresh one", category: .engine)
         return loadedURL
     }
     static func isGoneStatus(_ status: Int) -> Bool { (400..<500).contains(status) && status != 429 && status != 408 }
@@ -336,7 +336,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 if let invalidMap = media.invalidMap { throw invalidMap }
                 if media.isEncrypted, !loggedEncrypted {
                     loggedEncrypted = true
-                    EngineLog.emit("[HLSIngest] AES-128 clear-key stream: decrypting segments inline (direct play)", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] AES-128 clear-key stream: decrypting segments inline (direct play)", category: .engine)
                 }
                 let servedSegment = media.segments.last?.duration ?? media.targetDuration
                 refreshInterval = min(6, max(1, min(servedSegment, media.targetDuration) / 2))
@@ -344,7 +344,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {
                     pacer = nil
-                    EngineLog.emit("[HLSIngest] AE#1090: the playlist dropped the segments behind the delayed position; rejoined at the live edge, backlog pacing off", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] AE#1090: the playlist dropped the segments behind the delayed position; rejoined at the live edge, backlog pacing off", category: .engine)
                 }
                 var joinBurst: Int?
                 if isJoin, !fresh.isEmpty, joinPoint != .liveEdge {
@@ -366,10 +366,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     let backlog = fresh.reduce(0.0) { $0 + $1.duration }, pdt = fresh.first?.programDateTime.map { "\($0)" } ?? "nil"
                     if let joinBurst, let pacer {
                         state.withLockUnchecked { $0.joinBacklogSeconds = pacer.leadSeconds }
-                        EngineLog.emit("[HLSIngest] AE#1090: joined at the \(joinPoint == .playlistStart ? "playlist start" : "resume point"): \(fresh.count) segment(s), ~\(String(format: "%.0f", backlog))s behind the live edge; first \(joinBurst) (~\(String(format: "%.0f", pacer.leadSeconds))s) at once, the rest at 1x pdt=\(pdt)", category: .engine)
+                        EngineLog.emitLazy("[HLSIngest] AE#1090: joined at the \(joinPoint == .playlistStart ? "playlist start" : "resume point"): \(fresh.count) segment(s), ~\(String(format: "%.0f", backlog))s behind the live edge; first \(joinBurst) (~\(String(format: "%.0f", pacer.leadSeconds))s) at once, the rest at 1x pdt=\(pdt)", category: .engine)
                     } else {
                         state.withLockUnchecked { $0.joinBacklogSeconds = backlog }
-                        EngineLog.emit("[HLSIngest] joined \(fresh.count) segment(s), ~\(String(format: "%.0f", backlog))s behind the live edge pdt=\(pdt)", category: .engine)
+                        EngineLog.emitLazy("[HLSIngest] joined \(fresh.count) segment(s), ~\(String(format: "%.0f", backlog))s behind the live edge pdt=\(pdt)", category: .engine)
                     }
                 }
                 if !fresh.isEmpty {
@@ -392,7 +392,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     case .closed: return
                     case .carriageSeam(let index):
                         let seam = firstSeq.map { $0 + index }; state.withLockUnchecked { $0.carriageSeamSequence = seam }
-                        EngineLog.emit("[HLSIngest] init section changed at segment \(fresh[index].uri) (sequence \(seam.map(String.init) ?? "unknown")); ending this stream there so a fresh demuxer opens on the new init" + (role == .companionAudio ? " (demuxed audio rendition)" : ""), category: .engine)
+                        EngineLog.emitLazy("[HLSIngest] init section changed at segment \(fresh[index].uri) (sequence \(seam.map(String.init) ?? "unknown")); ending this stream there so a fresh demuxer opens on the new init" + (role == .companionAudio ? " (demuxed audio rendition)" : ""), category: .engine)
                         fifo.finish(); return
                     }
                     if isJoin { state.withLockUnchecked { $0.joinBatchCommitted = true } }
@@ -409,7 +409,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     }
     private func recordTerminalFailure(_ error: Error, log: String) {
         let companion = state.withLockUnchecked { s -> HLSLiveIngestReader? in s.terminalFailure = error; return s.companionAudioReader }
-        EngineLog.emit(log, category: .engine); companion?.close(); fifo.cancel()
+        EngineLog.emitLazy(log, category: .engine); companion?.close(); fifo.cancel()
     }
 
     // MARK: - Batch Prefetch & First-Segment Classification
@@ -469,13 +469,13 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     let segment = resolved[nextToCommit].segment
                     if !head.isEmpty, let section = segment.initSection, initBytes[section] == nil { break }
                     ready[nextToCommit] = nil; nextToCommit += 1
-                    if segment.discontinuityBefore { EngineLog.emit("[HLSIngest] discontinuity seam before segment \(segment.uri)", category: .engine) }
+                    if segment.discontinuityBefore { EngineLog.emitLazy("[HLSIngest] discontinuity seam before segment \(segment.uri)", category: .engine) }
                     if head.isEmpty { onDelivered(nextToCommit - 1); continue }
                     if !sniffedFirstSegment, role == .companionAudio, segment.initSection == nil,
                        skippedSilentLeadingSegments < Self.maxSilentLeadingSegments,
                        TransportStreamAudioPresence.classify(head) == .noAudio {
                         skippedSilentLeadingSegments += 1
-                        EngineLog.emit("[HLSIngest] demuxed audio rendition: leading segment \(segment.uri) declares no audio stream (a bumper?); skipping it (\(skippedSilentLeadingSegments)/\(Self.maxSilentLeadingSegments))", category: .engine)
+                        EngineLog.emitLazy("[HLSIngest] demuxed audio rendition: leading segment \(segment.uri) declares no audio stream (a bumper?); skipping it (\(skippedSilentLeadingSegments)/\(Self.maxSilentLeadingSegments))", category: .engine)
                         onDelivered(nextToCommit - 1); continue
                     }
                     let initToWrite: Data?
@@ -488,7 +488,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     } else if segment.initSection != streamInitSection?.section {
                         guard let section = segment.initSection, let current = streamInitSection, initBytes[section] == current.bytes else {
                             if let section = segment.initSection, let failure = initFailures.withLockUnchecked({ $0[section] }) {
-                                EngineLog.emit("[HLSIngest] init section \(section.uri) failed (\(failure)); ending the stream at its segment for a fresh reader to retry", category: .engine)
+                                EngineLog.emitLazy("[HLSIngest] init section \(section.uri) failed (\(failure)); ending the stream at its segment for a fresh reader to retry", category: .engine)
                             }
                             group.cancelAll(); return .carriageSeam(index: nextToCommit - 1)
                         }
@@ -501,7 +501,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 spawnDue()
             }
             guard nextToCommit == resolved.count else {
-                EngineLog.emit("[HLSIngest] batch ended with \(resolved.count - nextToCommit) segment(s) not delivered", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] batch ended with \(resolved.count - nextToCommit) segment(s) not delivered", category: .engine)
                 throw HLSIngestError.ingestStalled
             }
             return .committed
@@ -541,23 +541,23 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         if LiveSegmentFormat.isFragmentedMP4(fetched) { return fetched }
         if let crypt = section.crypt {
             guard crypt.iv.count == kCCBlockSizeAES128 else {
-                EngineLog.emit("[HLSIngest] EXT-X-MAP init section is encrypted and its key has no IV; failing fast for host fallback", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] EXT-X-MAP init section is encrypted and its key has no IV; failing fast for host fallback", category: .engine)
                 throw HLSIngestError.encryptedNotSupported
             }
             guard let keyURL = HLSPlaylistParser.resolve(uri: crypt.keyURI, against: mediaURL) else { throw HLSIngestError.segmentDecryptFailed(reason: "unresolvable key URI") }
             let clear = try decryptSegment(fetched, key: try await fetchKeyForSegment(keyURL), crypt: crypt)
             if LiveSegmentFormat.isFragmentedMP4(clear) { return clear }
         }
-        EngineLog.emit("[HLSIngest] EXT-X-MAP init section is not fMP4 (\(fetched.count) B); failing fast for host fallback", category: .engine)
+        EngineLog.emitLazy("[HLSIngest] EXT-X-MAP init section is not fMP4 (\(fetched.count) B); failing fast for host fallback", category: .engine)
         throw HLSIngestError.unsupportedSegmentFormat
     }
     private func classifyFirstSegment(_ bytes: Data, initSection: Data?) throws {
         if initSection != nil {
             guard LiveSegmentFormat.isFragmentedMP4(bytes) else {
-                EngineLog.emit("[HLSIngest] EXT-X-MAP playlist whose first segment is not fMP4; failing fast for host fallback", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] EXT-X-MAP playlist whose first segment is not fMP4; failing fast for host fallback", category: .engine)
                 throw HLSIngestError.unsupportedSegmentFormat
             }
-            EngineLog.emit("[HLSIngest] fMP4 segments (EXT-X-MAP): init section + fragments to the mp4 demuxer", category: .engine)
+            EngineLog.emitLazy("[HLSIngest] fMP4 segments (EXT-X-MAP): init section + fragments to the mp4 demuxer", category: .engine)
             publishSegmentFormat(hint: "mp4", packedOffset90k: nil); return
         }
         let format = LiveSegmentFormat.classify(bytes)
@@ -570,13 +570,13 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             case .mpegts: publishSegmentFormat(hint: "mpegts", packedOffset90k: nil)
             case .id3PackedAudio:
                 guard let offset = PackedAudioID3.transportStreamTimestamp90k(in: bytes) else {
-                    EngineLog.emit("[HLSIngest] packed-audio companion: first segment has no parsable \"\(PackedAudioID3.appleTimestampOwner)\" PRIV timestamp; failing fast for host fallback", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] packed-audio companion: first segment has no parsable \"\(PackedAudioID3.appleTimestampOwner)\" PRIV timestamp; failing fast for host fallback", category: .engine)
                     throw HLSIngestError.demuxedAudioNotSupported
                 }
-                EngineLog.emit("[HLSIngest] packed-audio companion: ADTS AAC with ID3 PRIV timestamp \(offset) (90 kHz, \(String(format: "%.3f", Double(offset) / 90000.0))s)", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] packed-audio companion: ADTS AAC with ID3 PRIV timestamp \(offset) (90 kHz, \(String(format: "%.3f", Double(offset) / 90000.0))s)", category: .engine)
                 publishSegmentFormat(hint: "aac", packedOffset90k: offset)
             case .adtsAAC:
-                EngineLog.emit("[HLSIngest] packed-audio companion: raw ADTS first segment without leading ID3 tag; failing fast for host fallback", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] packed-audio companion: raw ADTS first segment without leading ID3 tag; failing fast for host fallback", category: .engine)
                 throw HLSIngestError.demuxedAudioNotSupported
             case nil: throw HLSIngestError.unsupportedSegmentFormat
             }
@@ -601,10 +601,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let renditions = master.audioRenditions.filter { $0.groupID == group }
                 guard let rendition = renditions.first(where: { $0.isDefault }) ?? renditions.first,
                       let audioURL = HLSPlaylistParser.resolve(uri: rendition.uri, against: finalURL) else {
-                    EngineLog.emit("[HLSIngest] variant audio is a separate rendition (group \"\(group)\") but its URI is unresolvable; failing fast for host fallback", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] variant audio is a separate rendition (group \"\(group)\") but its URI is unresolvable; failing fast for host fallback", category: .engine)
                     throw HLSIngestError.demuxedAudioNotSupported
                 }
-                EngineLog.emit("[HLSIngest] demuxed audio rendition (group \"\(group)\", default=\(rendition.isDefault)): starting companion reader on \(audioURL.lastPathComponent)", category: .engine)
+                EngineLog.emitLazy("[HLSIngest] demuxed audio rendition (group \"\(group)\", default=\(rendition.isDefault)): starting companion reader on \(audioURL.lastPathComponent)", category: .engine)
                 let coordination = PartnerCoordination()
                 coordination.markStarted(role: .mainVideo)
                 coordination.record([credentialOrigin, playlistURL, finalURL, url], for: .mainVideo)
@@ -624,10 +624,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     }
                 }
                 state.withLockUnchecked { $0.subtitleRenditions = resolved }
-                EngineLog.emit("[HLSIngest] subtitle renditions in group \"\(group)\": \(resolved.count)"
+                EngineLog.emitLazy("[HLSIngest] subtitle renditions in group \"\(group)\": \(resolved.count)"
                     + (resolved.isEmpty ? "" : " (" + resolved.map { $0.language ?? "und" }.joined(separator: ", ") + ")"), category: .engine)
             }
-            EngineLog.emit("[HLSIngest] master playlist: picked variant bandwidth=\(best.bandwidth)", category: .engine)
+            EngineLog.emitLazy("[HLSIngest] master playlist: picked variant bandwidth=\(best.bandwidth)", category: .engine)
             return (url, nil)
         }
     }
@@ -657,7 +657,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             quickBackoff: false, slotWaitOverride: { self.budgetSlotWaitSecondsForTesting }, afterDelivery: { self.hasDeliveredSegment },
             onRetry: { attempts, delay, err in
                 if attempts <= Self.loggedRetries || attempts % Self.retryLogStride == 0 {
-                    EngineLog.emit("[HLSIngest] playlist refresh failed (attempt \(attempts): \(EngineLog.summary(of: err))); retrying in \(String(format: "%.1f", delay))s", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] playlist refresh failed (attempt \(attempts): \(EngineLog.summary(of: err))); retrying in \(String(format: "%.1f", delay))s", category: .engine)
                 }
             }
         ) { overcommit, pos, attempts, elapsed in
@@ -667,7 +667,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let (playlist, finalURL) = try await self.fetchPlaylist(url, allowLeafOvercommit: overcommit, position: pos)
                 guard case .media(let media) = playlist else { throw HLSIngestError.playlistInvalid(reason: "expected media playlist on refresh") }
                 if attempts > 0 || url != mediaURL {
-                    EngineLog.emit("[HLSIngest] playlist refresh recovered after \(attempts) failed attempt(s) in \(String(format: "%.1f", elapsed))s" + (url != mediaURL ? " through the loaded URL" : ""), category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] playlist refresh recovered after \(attempts) failed attempt(s) in \(String(format: "%.1f", elapsed))s" + (url != mediaURL ? " through the loaded URL" : ""), category: .engine)
                 }
                 return (media, finalURL)
             } catch let e as HLSIngestCore.BudgetAdmissionTimeoutError { throw e }
@@ -676,7 +676,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 guard case .playlistUnreachable(let s) = e else { throw e }
                 if Self.isGoneStatus(s) {
                     guard canReresolve, url == mediaURL else { throw e }
-                    EngineLog.emit("[HLSIngest] media playlist answered \(s); asking the loaded URL for a fresh one", category: .engine)
+                    EngineLog.emitLazy("[HLSIngest] media playlist answered \(s); asking the loaded URL for a fresh one", category: .engine)
                     url = self.playlistURL; throw HLSIngestCore.RetryDirective.immediate
                 }
                 throw HLSIngestCore.RetryDirective.retry(.init(error: e, status: s, retryAfter: self.state.withLockUnchecked { $0.playlistRetryAfter }))
@@ -823,7 +823,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     // MARK: - AES-128 Key Cache & Coalescing
     private func decryptSegment(_ ciphertext: Data, key: Data, crypt: HLSSegmentCrypt) throws -> Data {
         guard let pt = HLSSegmentDecryptor.decryptAES128CBC(ciphertext, key: key, iv: crypt.iv) else {
-            EngineLog.emit("[HLSIngest] AES-128-CBC decrypt failed (key=\(key.count)B iv=\(crypt.iv.count)B ct=\(ciphertext.count)B)", category: .engine)
+            EngineLog.emitLazy("[HLSIngest] AES-128-CBC decrypt failed (key=\(key.count)B iv=\(crypt.iv.count)B ct=\(ciphertext.count)B)", category: .engine)
             throw HLSIngestError.segmentDecryptFailed(reason: "AES-128-CBC failed")
         }
         return pt

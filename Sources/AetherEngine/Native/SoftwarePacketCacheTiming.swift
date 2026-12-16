@@ -168,6 +168,6 @@ final class SoftwarePacketCacheTiming: SoftwarePacketCacheTimingSource, @uncheck
     }
     private func emitCalibrated(_ log: (delta: Int64, pairs: Int)?) {
         guard let log else { return }
-        EngineLog.emit("[SWCacheClock] calibrated=1 offsetTicks=\(log.delta) pairs=\(log.pairs)", category: .swPlayback)
+        EngineLog.emitLazy("[SWCacheClock] calibrated=1 offsetTicks=\(log.delta) pairs=\(log.pairs)", category: .swPlayback)
     }
 }

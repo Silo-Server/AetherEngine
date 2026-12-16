@@ -805,7 +805,7 @@ let player = try AetherEngine()
 | Symbol | What it is |
 | --- | --- |
 | `AetherEngine()` | `public init() throws`, `@MainActor`, an `ObservableObject`. Use one engine per playback surface. See note 1. |
-| `AetherPlayerSurface(engine:)` | SwiftUI view. Drop it in the tree; it mounts and binds an `AetherPlayerView` for you. |
+| `AetherPlayerSurface(engine:)` | SwiftUI view. It mounts and binds an `AetherPlayerView` on the main actor. The initializer retains Swift 5 concurrency compatibility. |
 | `AetherPlayerView` | UIKit / AppKit view (`PlatformBaseView` is `UIView` or `NSView`). Hosts the engine's layer. On iOS the picture follows the view's animated resize, a rotation included (AE#1167). |
 | `bind(view:)` | Attach a view. The engine swaps the hosted `CALayer` per session (`AVPlayerLayer` or `AVSampleBufferDisplayLayer`), so a bound host needs no per-route branch. See note 2. |
 | `unbind(view:)` | Detach. The engine holds its views weakly, so this is for hosts that reuse one engine across surfaces. Unbinding the view the layer is on moves the layer to the most recently bound view still alive. |
@@ -2607,7 +2607,7 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 | `EngineLog.subsystem`, `EngineLog.Category` | `de.superuser404.AetherEngine`, one category per subsystem: `engine`, `ffmpeg`, `session`, `muxer`, `demux`, `hls.server`, `audio.bridge`, `sw.playback`, `scrub`. These are the raw values Console.app filters on. In Swift, three cases are spelled differently: `.hlsServer`, `.audioBridge`, `.swPlayback`. |
 | `EngineLog.Level` | `.info` reaches os_log and the host handler. `.verbose` is a per-segment trace and reaches os_log's debug level **only**, never the handler, so a mirrored stream stays readable. Read the verbose lines with `log stream --level debug`. |
 | `EngineLog.registerSecret(_:)`, `EngineLog.unregisterSecret(_:)`, `EngineLog.redacted(_:)` | Name a value that must never be logged. See [Log redaction](#log-redaction). |
-| `EngineLog.emit(_:category:level:)` | Emit a host line into the same stream, for a host that wants its own events interleaved with the engine's. |
+| `EngineLog.emit(_:category:level:)` | Emit a host line into the same stream, for a host that wants its own events interleaved with the engine's. All three overloads take a `String`, so a host can pass `EngineLog.emit` as a callback. The engine defers formatting its own messages until a sink needs them. |
 | `segmentCacheDiskBytes`, `softwareHostFramesEnqueued` | Point reads for a stats overlay. |
 | `activeProducerShiftSeconds`, `frameAhead`, `clockLeadSeconds` | Divergence diagnostics for tracing a clock that disagrees with the picture. Not for production playback logic. |
 | `nativeItemReading()` -> `NativeItemReading?` | AE#509. The native item's own account of itself. See below. |
@@ -2725,6 +2725,7 @@ A failed live start keeps `PlaybackErrorKind.liveSourceUnavailable`, with its or
 ### Source network events
 
 `SourceNetworkDiagnostics.handler` optionally observes real source-request events.
+A handler installed during a request receives its original context and elapsed time. The engine snapshots the handler for each callback. Replacing or clearing it does not wait for a callback already in progress.
 
 - It is a process-wide observer and runs on the thread that emits the event, so a host callback must be thread-safe and non-blocking.
 - Events from players running at the same time can interleave. Filter by captured context or request identity, not by arrival order.
@@ -3062,7 +3063,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | Option | Default | What it does |
 | --- | --- | --- |
 | `preferredDecodePath` | `.automatic` | A `DecodePath`. `.software` serves this source through `SoftwarePlaybackHost`, whatever the routing concluded. One-way: there is no `.native`. See the note below and [Overriding the decode path](#overriding-the-decode-path). |
-| `softwarePathHardwareDecode` | false | H.264 and HEVC on the software path decode through libavcodec's VideoToolbox hwaccel instead of on the CPU. See [Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc). |
+| `softwarePathHardwareDecode` | false | Prefer VideoToolbox for H.264 and HEVC on the software path. Even when false, eligible progressive 8-bit H.264 can use VideoToolbox for upscaling or picture processing. See [Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc). |
 | `transcodesVideoForAirPlayReceiver` | `false` | iOS: while a video receiver holds the wireless AirPlay route, a source it cannot be handed as it is (what the software host would draw, and AV1) is decoded here, encoded by the hardware encoder and served on the native route, so the receiver shows it. See [AirPlay and the software host](#airplay-and-the-software-host). |
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
@@ -3721,7 +3722,7 @@ Which scaler the upscale stage runs while `upscalesLowResolutionVideo` is on (AE
 | `.lineArt` | A 2x line-art network, then a bilinear resample to the display box where 2x does not land on it | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 | `.lanczos` | Lanczos-3 straight to the display box, on the Y'CbCr planes (see [`upscalesFullHDVideo`](#upscalesfullhdvideo)) | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 
-**What `.lineArt` is.** [Anime4K](https://github.com/bloc97/Anime4K)'s "mode A" in its small size (MIT licence), as native Metal compute kernels in half precision. The kernels are `LineArtShaderSource`, generated from the original GLSL by `Scripts/generate-line-art-shader.py` with the weights unchanged. The passes are Clamp_Highlights, Restore CNN (S), then Upscale CNN x2 (S).
+**What `.lineArt` is.** [Anime4K](https://github.com/bloc97/Anime4K)'s "mode A" in its small size (MIT licence), as native Metal compute kernels in half precision. The tiled kernels live in `LineArtShaderSource`. Run `python3 -I Scripts/generate-line-art-shader.py <Anime4K checkout>/glsl` to refresh just the packed half precision weights from the original GLSL. The passes are Clamp_Highlights, Restore CNN (S), then Upscale CNN x2 (S).
 
 - The restore pass cleans up compression traces and blur and darkens the lines before the upscale. The clamp keeps the result from overshooting at bright edges.
 - It is made for drawn content and suits nothing else, so a host sets it per title (from the genre, or a per-show switch).

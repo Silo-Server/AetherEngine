@@ -62,7 +62,7 @@ final class AtmosDecoderPrimer {
             else if item.status == .failed { Self.transition(to: .itemSettled(ready: false, startedUptimeNs: startNs)) }
         }
         player = AVPlayer(playerItem: item)
-        EngineLog.emit("[AtmosPrimer] creating the registration player", category: .swPlayback)
+        EngineLog.emitLazy("[AtmosPrimer] creating the registration player", category: .swPlayback)
     }
 
     func ensurePrimed() async {
@@ -75,7 +75,7 @@ final class AtmosDecoderPrimer {
         if !finished {
             finished = true; statusObservation?.invalidate(); statusObservation = nil; player = nil
             Self.transition(to: .finished)
-            EngineLog.emit("[AtmosPrimer] Atmos decoder registration window over", category: .swPlayback)
+            EngineLog.emitLazy("[AtmosPrimer] Atmos decoder registration window over", category: .swPlayback)
         }
     }
 }
@@ -148,7 +148,7 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
             }
         }
         if form == .objectsSilent { onServesCoreOnly?() }
-        EngineLog.emit("[JOCProbe] servedInit form=\(form) seen=\(seen) audibleCore=\(audible)", category: .session)
+        EngineLog.emitLazy("[JOCProbe] servedInit form=\(form) seen=\(seen) audibleCore=\(audible)", category: .session)
         return form
     }
 
@@ -248,7 +248,7 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         let late = servedForm != nil && servedForm != .objectsSilent && verdict.decision == .objectsSilent && !loggedLateVerdict
         if late { loggedLateVerdict = true }
         condition.broadcast(); condition.unlock()
-        if late { EngineLog.emit("[JOCProbe] WARNING: JOC objects decode silent after init went out with JOC extension", category: .session) }
+        if late { EngineLog.emitLazy("[JOCProbe] WARNING: JOC objects decode silent after init went out with JOC extension", category: .session) }
     }
 
     private final class Decoders {

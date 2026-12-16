@@ -25,14 +25,14 @@ extension AetherEngine {
     @MainActor
     func dropUndecodableLiveAudio(streamIndex: Int32, bridgeSummary: String) async {
         guard undecodableLiveAudioStreamIndices.insert(streamIndex).inserted else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#641 stream \(streamIndex) is already marked undecodable "
                 + "(\(bridgeSummary)); the session is already video-only for it",
                 category: .engine
             )
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] AE#641 the live audio bridge decoded nothing from stream \(streamIndex) "
             + "(\(bridgeSummary)); rebuilding the session video-only instead of serving an audio "
             + "track that will never be filled",
@@ -40,14 +40,14 @@ extension AetherEngine {
         )
         do {
             try await startTakeoverRebuild { _ in }.value
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#641 rebuilt video-only, audio delivery = \(audioDelivery.rawValue)",
                 category: .engine)
         } catch is CancellationError {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#641 video-only rebuild superseded; nothing to do", category: .engine)
         } catch {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#641 video-only rebuild refused (\(error)); the session keeps its "
                 + "silent audio track",
                 category: .engine)

@@ -10,7 +10,7 @@ extension HLSSegmentProducer {
             (signature: $0.sample?.signature, corrupt: damagedLivePacketStream($0.packet, origin: $0.origin) != nil,
              duplicate: $0.isDuplicate, keyframe: ($0.packet.pointee.flags & AV_PKT_FLAG_KEY) != 0)
         })
-        EngineLog.emit("[ReplayVideoBoundary] route=native damaged=\(boundary.damaged) replaced=\(boundary.replaced) unreplaced=\(boundary.unreplaced) retained=\(boundary.retained) keyframes=\(boundary.keyframes) superseded=\(boundary.superseded) untimed=\(replayPending.filter { $0.untimedBoundaryVideo }.count)", category: .session)
+        EngineLog.emitLazy("[ReplayVideoBoundary] route=native damaged=\(boundary.damaged) replaced=\(boundary.replaced) unreplaced=\(boundary.unreplaced) retained=\(boundary.retained) keyframes=\(boundary.keyframes) superseded=\(boundary.superseded) untimed=\(replayPending.filter { $0.untimedBoundaryVideo }.count)", category: .session)
         for entry in replayPending {
             let damaged = damagedLivePacketStream(entry.packet, origin: entry.origin) != nil
             if entry.isDuplicate || damaged || entry.untimedBoundaryVideo {
@@ -53,7 +53,7 @@ extension HLSSegmentProducer {
                 }
             }()
             let stream = divergentStream.map { $0 == .video ? "video" : "audio" } ?? "none"
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] verified live replay interrupted: reason=\(code) stream=\(stream) "
                 + "videoMatches=\(evidence.videoPackets) audioMatches=\(evidence.audioPackets) "
                 + "videoSeconds=\(String(format: "%.2f", evidence.videoSeconds)) "
@@ -70,7 +70,7 @@ extension HLSSegmentProducer {
         replayPendingBytes = 0
         liveReplayGuard.reset()
         noCutWatchdog?.setReplayChecking(false, at: Date())
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] live source overlap unconfirmed: \(reason); "
             + "forwarding all packets to normal discontinuity handling",
             category: .session)
@@ -82,13 +82,13 @@ extension HLSSegmentProducer {
         replayPendingBytes = 0
         liveReplayGuard.releaseDamagedBoundary()
         noCutWatchdog?.setReplayChecking(false, at: Date())
-        EngineLog.emit("[HLSSegmentProducer] live damaged boundary unconfirmed: forwarding retained packets without resetting source history", category: .session)
+        EngineLog.emitLazy("[HLSSegmentProducer] live damaged boundary unconfirmed: forwarding retained packets without resetting source history", category: .session)
     }
 
     func resetLiveReplayGuardAtSeam(isVideoSeam: Bool) {
         if liveReplayGuard.isHoldingDamagedBoundary, !replayPending.isEmpty {
             if isVideoSeam {
-                EngineLog.emit("[HLSSegmentProducer] live damaged boundary superseded by a video seam: dropping \(replayPending.count) retained outgoing packet(s)", category: .session)
+                EngineLog.emitLazy("[HLSSegmentProducer] live damaged boundary superseded by a video seam: dropping \(replayPending.count) retained outgoing packet(s)", category: .session)
                 for entry in replayPending {
                     var packet: UnsafeMutablePointer<AVPacket>? = entry.packet
                     trackedPacketFree(&packet)

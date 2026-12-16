@@ -171,7 +171,7 @@ final class NativeAVPlayerHost {
     }
 
     private func log(_ msg: @autoclosure () -> String, sid: Int? = nil) {
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid ?? sessionID) \(msg())", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid ?? sessionID) \(msg())", category: .engine)
     }
 
     // MARK: - Init & Now Playing
@@ -312,7 +312,7 @@ final class NativeAVPlayerHost {
 
         observations.append(playerLayer.observe(\.isReadyForDisplay, options: []) { [weak self] layer, _ in
             let ready = layer.isReadyForDisplay
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) layer.isReadyForDisplay=\(ready) t+\(String(format: "%.2f", Self.secondsSince(loadStart)))s", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) layer.isReadyForDisplay=\(ready) t+\(String(format: "%.2f", Self.secondsSince(loadStart)))s", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 self.isVideoReadyForDisplay = ready
@@ -415,9 +415,9 @@ final class NativeAVPlayerHost {
         observations.append(item.observe(\.status, options: []) { [weak self] item, _ in
             let status = item.status, nsErr = item.error as NSError?
             let desc = item.error?.localizedDescription ?? "AVPlayerItem failed (no description)"
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.status=\(Self.statusName(status))\(nsErr.map { " err=\($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? "")", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.status=\(Self.statusName(status))\(nsErr.map { " err=\($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? "")", category: .engine)
             if status == .failed, let underlying = nsErr?.userInfo[NSUnderlyingErrorKey] as? NSError {
-                EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.error.underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
+                EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.error.underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
             }
             Task { @MainActor in
                 guard let self, self.sessionID == sid, let current = self.playerItem else { return }
@@ -426,7 +426,7 @@ final class NativeAVPlayerHost {
         })
         observations.append(avPlayer.observe(\.rate, options: []) { [weak self] player, _ in
             let rate = player.rate
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) rate=\(rate)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) rate=\(rate)", category: .engine)
             Task { @MainActor in guard let self, self.sessionID == sid else { return }; self.rate = rate }
         })
         observations.append(avPlayer.observe(\.reasonForWaitingToPlay, options: []) { [weak self] player, _ in
@@ -451,7 +451,7 @@ final class NativeAVPlayerHost {
             }
             let waitingReason = player.reasonForWaitingToPlay?.rawValue, reason = waitingReason ?? "-"
             let elapsed = Self.secondsSince(self?.loadStartTime ?? DispatchTime.now())
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) timeControlStatus=\(statusStr) reason=\(reason) t+\(String(format: "%.2f", elapsed))s", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) timeControlStatus=\(statusStr) reason=\(reason) t+\(String(format: "%.2f", elapsed))s", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 if status == .paused, self.prematureEndRecoveryInFlight { return }
@@ -488,7 +488,7 @@ final class NativeAVPlayerHost {
         }
         observeNotification(AVPlayerItem.failedToPlayToEndTimeNotification, object: item) { [weak self] notification in
             let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) failedToPlayToEndTime\(err.map { " \($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? "")", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) failedToPlayToEndTime\(err.map { " \($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? "")", category: .engine)
             let errorText = err?.localizedDescription
             MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid, let current = self.playerItem else { return }
@@ -497,7 +497,7 @@ final class NativeAVPlayerHost {
             }
         }
         observeNotification(AVPlayerItem.playbackStalledNotification, object: item) { [weak self] _ in
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) playbackStalled", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) playbackStalled", category: .engine)
             MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid else { return }
                 self.stallCount += 1; self.hostDelegate?.playbackHost(self, didStall: self.stallCount)
@@ -510,7 +510,7 @@ final class NativeAVPlayerHost {
             }
         }
         observeNotification(AVPlayerItem.didPlayToEndTimeNotification, object: item) { [weak self] _ in
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) didPlayToEndTime", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) didPlayToEndTime", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 if await self.recoverFromPrematureEnd() { return }
@@ -993,7 +993,7 @@ final class NativeAVPlayerHost {
         Task { @MainActor [weak self] in
             var last: LiveJoinBufferReading?
             func account(_ outcome: LiveJoinHoldOutcome) {
-                EngineLog.emit("[NativeAVPlayerHost] #\(sid) " + Self.liveJoinHoldAccount(
+                EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) " + Self.liveJoinHoldAccount(
                     outcome: outcome, standingSeconds: Self.secondsSince(startedAt), reading: last), category: .engine)
             }
             for _ in 0..<Self.liveJoinHoldWitnessSamples {
@@ -1254,7 +1254,7 @@ final class NativeAVPlayerHost {
                             self.hostDelegate?.playbackHost(self, didUpdateClock: self.currentTime, renderedTime: self.renderedTime, bufferedPosition: nil)
                         }
                     }
-                    EngineLog.emit("[NativeAVPlayerHost] seek completion target=\(String(format: "%.2f", seconds)) actual=\(String(format: "%.2f", actual)) finished=\(finished) landed=\(landed) current=\(gen == self.seekGeneration)", category: .engine)
+                    EngineLog.emitLazy("[NativeAVPlayerHost] seek completion target=\(String(format: "%.2f", seconds)) actual=\(String(format: "%.2f", actual)) finished=\(finished) landed=\(landed) current=\(gen == self.seekGeneration)", category: .engine)
                     if resumeGuard.claim() { cont.resume(returning: landed) }
                 }
             }
@@ -1311,7 +1311,7 @@ final class NativeAVPlayerHost {
             self.retiringDiagnostics.removeValue(forKey: id)
             if !complete, !self.reportedIncompleteRetirement {
                 self.reportedIncompleteRetirement = true
-                EngineLog.emit("[NativeAVPlayerHost] retirement diagnostics backlogged; retaining last observed counters (final totals incomplete)", category: .engine)
+                EngineLog.emitLazy("[NativeAVPlayerHost] retirement diagnostics backlogged; retaining last observed counters (final totals incomplete)", category: .engine)
             }
         }
     }
@@ -1319,7 +1319,7 @@ final class NativeAVPlayerHost {
     private func consumeDiagnostics(_ snapshot: ItemDiagnosticSnapshot, request: ItemDiagnosticRequest,
                                     reader: AVPlayerItemDiagnostics, sid: Int) {
         func isCurrent() -> Bool { sessionID == sid && itemDiagnostics === reader }
-        func emit(_ line: String) -> Bool { guard isCurrent() else { return false }; EngineLog.emit(line, category: .engine); return isCurrent() }
+        func emit(_ line: String) -> Bool { guard isCurrent() else { return false }; EngineLog.emitLazy(line, category: .engine); return isCurrent() }
         for event in reader.newErrors(in: snapshot) {
             guard emit("[NativeAVPlayerHost] #\(sid) errorLog code=\(event.code) domain=\(event.domain) uri=\(event.uri ?? "-") '\(event.comment ?? "no comment")'") else { return }
             if event.code == -15628 {
@@ -1408,7 +1408,7 @@ final class NativeAVPlayerHost {
             videoHealth.healthSummaryAt = now
             let phase = action?.rawValue ?? (recovered ? "resumed" : "sample")
             let reason = !isVideoReadyForDisplay ? "layer_unready" : (frozenOutput || stalled ? "output_stalled" : "none")
-            EngineLog.emit("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoHealth.frameProgress.samples) attempt=\(videoHealth.presentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
+            EngineLog.emitLazy("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoHealth.frameProgress.samples) attempt=\(videoHealth.presentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
         }
         if let action, sessionContract.nativeVideoFrameRecovery {
             if stalled { videoHealth.frameProgress.beginRecovery() }
@@ -1431,7 +1431,7 @@ final class NativeAVPlayerHost {
             guard isVideoReadyForDisplay else { return true }
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()])
             output.suppressesPlayerRendering = false; item.add(output); videoHealth.output = output
-            EngineLog.emit("[NativeVideoFrames] event=attached sid=\(session) kind=decoded_output", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=attached sid=\(session) kind=decoded_output", category: .engine)
         }
         guard let output = videoHealth.output else { return true }
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
@@ -1441,7 +1441,7 @@ final class NativeAVPlayerHost {
            displayTime.isNumeric { frame = displayTime.seconds }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
         if let prev = videoHealth.frameSampleAt, now - prev > 0.25 {
-            EngineLog.emit("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - prev)) kind=sampling_delay", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - prev)) kind=sampling_delay", category: .engine)
             videoHealth.frameProgress.reset()
         }
         videoHealth.frameSampleAt = now
@@ -1452,15 +1452,15 @@ final class NativeAVPlayerHost {
             case .began(let a, let c): phase = "gap"; age = a; advance = c
             case .ended(let a): phase = "resumed"; age = a; advance = 0
             }
-            EngineLog.emit("[NativeVideoFrames] event=\(phase) sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", videoHealth.frameProgress.frameTime ?? 0)) age=\(String(format: "%.3f", age)) clockAdvance=\(String(format: "%.3f", advance)) samples=\(videoHealth.frameProgress.samples) kind=decoded_output", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=\(phase) sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", videoHealth.frameProgress.frameTime ?? 0)) age=\(String(format: "%.3f", age)) clockAdvance=\(String(format: "%.3f", advance)) samples=\(videoHealth.frameProgress.samples) kind=decoded_output", category: .engine)
         }
         if videoHealth.frameSummaryAt == nil { videoHealth.frameSummaryAt = now }
         if now - (videoHealth.frameSummaryAt ?? now) >= 5 {
             videoHealth.frameSummaryAt = now
             if let f = videoHealth.frameProgress.frameTime, let a = videoHealth.frameProgress.age(at: now) {
-                EngineLog.emit("[NativeVideoFrames] event=sample sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", f)) age=\(String(format: "%.3f", a)) clockAdvance=0.000 samples=\(videoHealth.frameProgress.samples) kind=decoded_output", category: .engine)
+                EngineLog.emitLazy("[NativeVideoFrames] event=sample sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", f)) age=\(String(format: "%.3f", a)) clockAdvance=0.000 samples=\(videoHealth.frameProgress.samples) kind=decoded_output", category: .engine)
             } else {
-                EngineLog.emit("[NativeVideoFrames] event=unavailable sid=\(session) kind=decoded_output", category: .engine)
+                EngineLog.emitLazy("[NativeVideoFrames] event=unavailable sid=\(session) kind=decoded_output", category: .engine)
             }
         }
         return true
@@ -1676,34 +1676,34 @@ final class NativeAVPlayerHost {
     }
 
     private static func dumpAssetTracks(_ asset: AVAsset, sid: Int, reason: String) async {
-        if let urlAsset = asset as? AVURLAsset { EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.url=\(urlAsset.url.absoluteString) (\(reason))", category: .engine) }
+        if let urlAsset = asset as? AVURLAsset { EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.url=\(urlAsset.url.absoluteString) (\(reason))", category: .engine) }
         let tracks = (try? await asset.load(.tracks)) ?? []
-        guard !tracks.isEmpty else { EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.tracks empty (\(reason))", category: .engine); return }
+        guard !tracks.isEmpty else { EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.tracks empty (\(reason))", category: .engine); return }
         for track in tracks {
             let (fourcc, extra) = await describeTrack(track, includeVideoDetails: false)
             let enabled = (try? await track.load(.isEnabled)) ?? false, playable = (try? await track.load(.isPlayable)) ?? false
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.track type=\(track.mediaType.rawValue) codec='\(fourcc)' enabled=\(enabled) playable=\(playable)\(extra) (\(reason))", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.track type=\(track.mediaType.rawValue) codec='\(fourcc)' enabled=\(enabled) playable=\(playable)\(extra) (\(reason))", category: .engine)
         }
     }
 
     private static func dumpPlayerItemTracks(_ item: AVPlayerItem, sid: Int) async {
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.allowedAudioSpatializationFormats=\(spatializationFormatsName(item.allowedAudioSpatializationFormats)) (readyToPlay)", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.allowedAudioSpatializationFormats=\(spatializationFormatsName(item.allowedAudioSpatializationFormats)) (readyToPlay)", category: .engine)
         let tracks = item.tracks
-        guard !tracks.isEmpty else { EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.tracks empty (readyToPlay)", category: .engine); return }
+        guard !tracks.isEmpty else { EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.tracks empty (readyToPlay)", category: .engine); return }
         for itemTrack in tracks {
             guard let assetTrack = itemTrack.assetTrack, assetTrack.mediaType == .audio || assetTrack.mediaType == .video else { continue }
             let (fourcc, extra) = await describeTrack(assetTrack, includeVideoDetails: true)
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.\(assetTrack.mediaType == .audio ? "audioTrack" : "videoTrack") codec='\(fourcc)' enabled=\(itemTrack.isEnabled)\(extra) (readyToPlay)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.\(assetTrack.mediaType == .audio ? "audioTrack" : "videoTrack") codec='\(fourcc)' enabled=\(itemTrack.isEnabled)\(extra) (readyToPlay)", category: .engine)
         }
     }
 
     private static func dumpFailedItemTracks(_ tracks: [AVPlayerItemTrack], sid: Int) async {
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.tracks count=\(tracks.count)", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.tracks count=\(tracks.count)", category: .engine)
         for (idx, itrack) in tracks.enumerated() {
             var fdesc: CMFormatDescription?
             if let assetTrack = itrack.assetTrack { fdesc = await Self.formatDescriptions(of: assetTrack).first }
             let fourCC = fdesc.map { fourccString(CMFormatDescriptionGetMediaSubType($0)) } ?? "<no fdesc>"
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid)   item.tracks[\(idx)] mediaType=\(itrack.assetTrack?.mediaType.rawValue ?? "?") fourCC=\(fourCC) enabled=\(itrack.isEnabled)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid)   item.tracks[\(idx)] mediaType=\(itrack.assetTrack?.mediaType.rawValue ?? "?") fourCC=\(fourCC) enabled=\(itrack.isEnabled)", category: .engine)
         }
     }
 
@@ -1742,11 +1742,11 @@ final class NativeAVPlayerHost {
         let session = AVAudioSession.sharedInstance()
         let routeChannels = max(session.currentRoute.outputs.first?.channels?.count ?? 0, session.outputNumberOfChannels)
         if flacChannels > 2, routeChannels > 0, routeChannels < flacChannels {
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) WARNING: FLAC bridge produced \(flacChannels)-channel LPCM but active audio route carries only \(routeChannels) LPCM channels, tvOS will downmix. A 6-channel route is a 5.1 sink, a 2-channel route is stereo where audioBridgeMode .surroundCompat (EAC3 5.1) keeps surround.", category: .session)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) WARNING: FLAC bridge produced \(flacChannels)-channel LPCM but active audio route carries only \(routeChannels) LPCM channels, tvOS will downmix. A 6-channel route is a 5.1 sink, a 2-channel route is stereo where audioBridgeMode .surroundCompat (EAC3 5.1) keeps surround.", category: .session)
         }
         if !isAtmosStreamCopy, !ac3Codec.isEmpty,
            surroundDownmixSuspected(trackChannels: ac3Channels, routeChannels: routeChannels, maximumRouteChannels: session.maximumOutputNumberOfChannels) {
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) WARNING: \(ac3Codec) \(ac3Channels)-channel track playing into a \(routeChannels)-channel route. tvOS will downmix to \(routeChannels) channels (HDMI sink capability advertisement; power cycle sink or toggle Apple TV audio format).", category: .session)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) WARNING: \(ac3Codec) \(ac3Channels)-channel track playing into a \(routeChannels)-channel route. tvOS will downmix to \(routeChannels) channels (HDMI sink capability advertisement; power cycle sink or toggle Apple TV audio format).", category: .session)
         }
         #endif
     }
@@ -1757,7 +1757,7 @@ final class NativeAVPlayerHost {
 
     nonisolated private static func dumpAudioRoute(sid: Int, phase: String) {
         guard let route = AudioRouteDescription.current() else { return }
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) audioRoute \(route) (\(phase))", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) audioRoute \(route) (\(phase))", category: .engine)
     }
 
     nonisolated static func spatializationFormatsName(_ formats: AVAudioSpatializationFormats) -> String {

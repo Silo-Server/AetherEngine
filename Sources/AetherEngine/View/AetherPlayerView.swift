@@ -227,7 +227,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
 }
 
 /// SwiftUI surface for embedding AetherEngine playback.
-@MainActor
+@preconcurrency @MainActor
 public struct AetherPlayerSurface {
     private let engine: AetherEngine
     public init(engine: AetherEngine) { self.engine = engine }

@@ -31,9 +31,12 @@ struct EngineLogStructuredHandlerTests {
         EngineLog.structuredHandler = { collector.append(($0, $1, $2)) }
         defer { EngineLog.structuredHandler = nil }
 
-        EngineLog.emit("\(marker) engine")
-        EngineLog.emit("\(marker) demux http://h/v?api_key=secret123", category: .demux)
-        EngineLog.emit("\(marker) verbose", category: .session, level: .verbose)
+        let emit: (String) -> Void = EngineLog.emit
+        let categorized: (String, EngineLog.Category) -> Void = EngineLog.emit
+        let leveled: (String, EngineLog.Category, EngineLog.Level) -> Void = EngineLog.emit
+        emit("\(marker) engine")
+        categorized("\(marker) demux http://h/v?api_key=secret123", .demux)
+        leveled("\(marker) verbose", .session, .verbose)
 
         let got = collector.matching(marker)
         #expect(got.map(\.1) == [.engine, .demux])

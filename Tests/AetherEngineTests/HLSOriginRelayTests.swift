@@ -494,6 +494,17 @@ struct HLSOriginRelayAddressingTests {
         #expect(body.allSatisfy { $0 == 0x47 }, "the body came back changed")
     }
 
+    @Test("Different playlists at one origin can lead to different upstreams")
+    func probesEachPlaylistRoute() async throws {
+        let origin = try #require(await RangeEchoOrigin())
+        defer { origin.stop() }
+        for path in ["one", "two"] {
+            let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/\(path).m3u8"))
+            _ = await HLSOriginRelay.systemTrustRefuses(url)
+        }
+        #expect(origin.requestCount == 2)
+    }
+
     @Test("The relay is wanted only where the system refuses the origin")
     func trustProbeAnswersForTheOriginInHand() async throws {
         // An origin the system reaches is one AVPlayer reaches, so relaying it would move a whole
@@ -612,6 +623,11 @@ struct HLSOriginRelayAddressingTests {
         var port: UInt16 { launched.port }
         private var workDir: URL { launched.workDir }
         private let launched: PythonOrigin.Launched
+
+        var requestCount: Int {
+            let log = workDir.appendingPathComponent("range.log")
+            return (try? String(contentsOf: log, encoding: .utf8))?.split(separator: "\n").count ?? 0
+        }
 
         var lastRange: String? {
             let log = workDir.appendingPathComponent("range.log")

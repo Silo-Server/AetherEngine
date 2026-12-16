@@ -80,19 +80,19 @@ final class FrameUpscaler: @unchecked Sendable {
     private var completions: [(stage: Stage, times: StageTimes, error: Error?)] = [], _forcedCommandBufferError: Error?
 
     init?(plan: UpscalePlan, frameInterval: Double, buildQueue: DispatchQueue? = nil, sizePolicy: UpscaleSizePolicy? = nil) {
-        guard let gpu = GPU() else { EngineLog.emit("[Upscale] stage unavailable: no Metal device or kernels", category: .swPlayback); return nil }
+        guard let gpu = GPU() else { EngineLog.emitLazy("[Upscale] stage unavailable: no Metal device or kernels", category: .swPlayback); return nil }
         self.gpu = gpu; initialPlan = plan; self.buildQueue = buildQueue; self.sizePolicy = sizePolicy
         scaler = plan.scaler; ewa = sizePolicy?.ewa ?? plan.ewa; tracker = FrameStageTracker(frameInterval: frameInterval)
         let mlOnly = Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
         if plan.scaler == .lineArt, let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameInterval, rung: .restore) {
             lineArtRestores = false
-            EngineLog.emit(String(format: "[Upscale] line art without restore: it overran on this device earlier (%.1f ms at %.1f ms)",
+            EngineLog.emitLazy(String(format: "[Upscale] line art without restore: it overran on this device earlier (%.1f ms at %.1f ms)",
                                   overrun.meanMs, overrun.frameInterval * 1000), category: .swPlayback)
         }
-        if mlOnly { degraded = true; state.isDegraded = true; EngineLog.emit("[Upscale] MetalFX unavailable on this device, starting ML only", category: .swPlayback) }
+        if mlOnly { degraded = true; state.isDegraded = true; EngineLog.emitLazy("[Upscale] MetalFX unavailable on this device, starting ML only", category: .swPlayback) }
         guard let buildQueue else {
             do { stage = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: lineArtRestores) }
-            catch { EngineLog.emit("[Upscale] stage unavailable: \(error)", category: .swPlayback); return nil }
+            catch { EngineLog.emitLazy("[Upscale] stage unavailable: \(error)", category: .swPlayback); return nil }
             return
         }
         buildAsync(plan, mlOnly: mlOnly, restores: lineArtRestores, on: buildQueue, generation: 0)
@@ -113,14 +113,15 @@ final class FrameUpscaler: @unchecked Sendable {
             switch built {
             case let .success(b):
                 guard !isDisabled else { b.value.release(); return }
-                stage = b.value; EngineLog.emit(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
+                stage = b.value; EngineLog.emitLazy(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
             case let .failure(e): disable(reason: "stage not built: \(e)")
             }
         }
     }
 
     func upscale(_ input: CVPixelBuffer, pts: CMTime) -> CVPixelBuffer? {
-        let output = begin(input, pts: pts).runSync()
+        let start = DispatchTime.now().uptimeNanoseconds
+        let output = begin(input, pts: pts).runSync(start: start)
         processLock.withLock { recordCompletions() }
         return output
     }
@@ -175,7 +176,11 @@ final class FrameUpscaler: @unchecked Sendable {
                     times.total = MetalFrameIO.elapsedMs(since: start); queueCompletion(stage: ran, times: times, error: nil); return .ready(enc.output)
                 }
                 let out = UncheckedSendable(enc.output), box = UncheckedSendable(ran), encodedTimes = times
-                return .gpu(work) { [weak self] holdMs in self?.complete(work, output: out.value, stage: box.value, times: encodedTimes, holdMs: holdMs) }
+                let measureFullPass = ran.runsMLOnly
+                return .gpu(work) { [weak self] holdMs in
+                    let elapsed = measureFullPass ? MetalFrameIO.elapsedMs(since: start) : holdMs
+                    return self?.complete(work, output: out.value, stage: box.value, times: encodedTimes, holdMs: elapsed)
+                }
             } catch { queueCompletion(stage: ran, times: times, error: error); return .passThrough }
         }
     }
@@ -221,7 +226,7 @@ final class FrameUpscaler: @unchecked Sendable {
            EWACostMemory.overrun(covering: plan, settings: s, frameInterval: tracker.frameInterval) == nil { plan.ewa = s }
         if plan.ewa != nil, let buildQueue {
             stage?.release(); stage = nil; buildGeneration += 1; firstFrameSent = false; stageFrames = 0; timingLines = 0
-            EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), building EWA Lanczos", category: .swPlayback)
+            EngineLog.emitLazy("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), building EWA Lanczos", category: .swPlayback)
             buildAsync(plan, mlOnly: false, restores: lineArtRestores, on: buildQueue, generation: buildGeneration); return false
         }
         do {
@@ -229,7 +234,7 @@ final class FrameUpscaler: @unchecked Sendable {
             let rebuilt = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: lineArtRestores)
             stage?.release(); stage = rebuilt; firstFrameSent = false; stageFrames = 0; timingLines = 0
             let built = rebuilt.plan
-            EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(built.targetWidth)x\(built.targetHeight)"
+            EngineLog.emitLazy("[Upscale] input size changed: \(width)x\(height) -> \(built.targetWidth)x\(built.targetHeight)"
                            + (built.mlScale.map { " (ML \(String(format: "%g", $0))x)" } ?? "")
                            + (degraded && !built.needsMetalFX ? ", ML only (degraded)" : ""), category: .swPlayback)
             return true
@@ -255,7 +260,7 @@ final class FrameUpscaler: @unchecked Sendable {
         let idle = Double(now - last) / 1e9
         guard idle > Self.maxIdleSeconds, !recentTimes.isEmpty, StageTimes.mean(recentTimes).total <= Self.budgetFraction * tracker.frameInterval * 1000 else { return }
         warmupFramesLeft = Self.warmupFramesAfterGap
-        EngineLog.emit(String(format: "[Upscale] %.1f s without a frame (pause, seek or stall): the next %d frames do not count against the budget, while the GPU clock comes back",
+        EngineLog.emitLazy(String(format: "[Upscale] %.1f s without a frame (pause, seek or stall): the next %d frames do not count against the budget, while the GPU clock comes back",
                               idle, Self.warmupFramesAfterGap), category: .swPlayback)
     }
 
@@ -273,7 +278,7 @@ final class FrameUpscaler: @unchecked Sendable {
         if !firstFrameSent { firstFrameSent = true; stateLock.withLock { state.deliveredPlan = stage.plan }; handler?(.firstFrame(stage.plan, degraded: degraded)) }
         stageFrames += 1
         if stageFrames % Self.budgetWindow == 0, timingLines < Self.timingLinesPerStage {
-            timingLines += 1; EngineLog.emit("[Upscale] timing: " + windowMean.logLine(frames: recentTimes.count, intervalMs: tracker.frameInterval * 1000), category: .swPlayback)
+            timingLines += 1; EngineLog.emitLazy("[Upscale] timing: " + windowMean.logLine(frames: recentTimes.count, intervalMs: tracker.frameInterval * 1000), category: .swPlayback)
         }
         let budgetMs = Self.budgetFraction * tracker.frameInterval * 1000
         guard recentTimes.count == Self.budgetWindow, windowMean.total > budgetMs else { return }
@@ -296,7 +301,7 @@ final class FrameUpscaler: @unchecked Sendable {
         do {
             let rebuilt = try Stage(plan: plan, gpu: gpu, restores: false)
             lineArtRestores = false; stage?.release(); stage = rebuilt
-            EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), dropping the restore pass (\(window.breakdown))", category: .swPlayback)
+            EngineLog.emitLazy("[Upscale] degraded: line art over budget (\(over)), dropping the restore pass (\(window.breakdown))", category: .swPlayback)
             publishDegraded(plan, reason: "line art over budget, " + over)
         } catch { fallBackFromLineArt(over: over, window: window, plan: plan) }
     }
@@ -305,7 +310,7 @@ final class FrameUpscaler: @unchecked Sendable {
         guard let fb = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: lastInputEightBit, mlScaleFactors: Self.mlScaleFactors),
               !UpscaleFailureMemory.contains(fb, frameRate: 1 / tracker.frameInterval) else { disable(reason: "over budget, " + over); return }
         let mlOnly = fb.scaler == .automatic && (Self.startsMLOnly(fb, metalFXAvailable: gpu.metalFXAvailable) || MetalFXCostMemory.overrun(covering: fb, frameInterval: tracker.frameInterval) != nil)
-        EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), falling back to " + (fb.scaler == .lanczos ? "Lanczos"
+        EngineLog.emitLazy("[Upscale] degraded: line art over budget (\(over)), falling back to " + (fb.scaler == .lanczos ? "Lanczos"
                        : "the automatic scaler" + (fb.mlScale.map { ", ML \(String(format: "%g", $0))x" } ?? "") + (mlOnly ? " only" : " + MetalFX")), category: .swPlayback)
         scaler = fb.scaler; fellBack = true
         guard let published = replaceStage(with: fb, mlOnly: mlOnly, onSyncError: { "over budget, \(over); fallback not built: \($0)" }) else { return }
@@ -315,7 +320,7 @@ final class FrameUpscaler: @unchecked Sendable {
         if let s = plan.ewa { EWACostMemory.record(plan: plan, settings: s, frameInterval: tracker.frameInterval, meanMs: window.total) }
         var fb = plan; fb.ewa = nil
         guard !UpscaleFailureMemory.contains(fb, frameRate: 1 / tracker.frameInterval) else { disable(reason: "over budget, " + over); return }
-        EngineLog.emit("[Upscale] degraded: EWA Lanczos over budget (\(over)), falling back to Lanczos", category: .swPlayback)
+        EngineLog.emitLazy("[Upscale] degraded: EWA Lanczos over budget (\(over)), falling back to Lanczos", category: .swPlayback)
         ewa = nil
         guard let published = replaceStage(with: fb, onSyncError: { "over budget, \(over); fallback not built: \($0)" }) else { return }
         firstFrameSent = true; publishDegraded(published, reason: "EWA Lanczos over budget, " + over)
@@ -324,7 +329,7 @@ final class FrameUpscaler: @unchecked Sendable {
         let full = stage.plan
         guard let plan = stage.dropMetalFX() else { disable(reason: "over budget, " + over); return }
         MetalFXCostMemory.record(.init(width: full.targetWidth, height: full.targetHeight, frameInterval: tracker.frameInterval, meanMs: window.total))
-        EngineLog.emit("[Upscale] degraded: over budget (\(over)), dropping MetalFX, ML only to \(plan.targetWidth)x\(plan.targetHeight) (\(window.breakdown))", category: .swPlayback)
+        EngineLog.emitLazy("[Upscale] degraded: over budget (\(over)), dropping MetalFX, ML only to \(plan.targetWidth)x\(plan.targetHeight) (\(window.breakdown))", category: .swPlayback)
         publishDegraded(plan, reason: "over budget, " + over, markDegraded: true)
     }
     private func applyRememberedOverrun() {
@@ -332,7 +337,7 @@ final class FrameUpscaler: @unchecked Sendable {
         let full = stage.plan, size = "\(full.targetWidth)x\(full.targetHeight)"
         guard full.mlScale != nil, let plan = stage.dropMetalFX() else { disable(reason: "MetalFX too slow on this device at \(size)"); return }
         let reason = String(format: "MetalFX to %@ overran on this device earlier (%.1f ms at %.1f ms)", size, overrun.meanMs, overrun.frameInterval * 1000)
-        if !rememberedOverrunNoted { rememberedOverrunNoted = true; EngineLog.emit("[Upscale] starting ML only: " + reason, category: .swPlayback) }
+        if !rememberedOverrunNoted { rememberedOverrunNoted = true; EngineLog.emitLazy("[Upscale] starting ML only: " + reason, category: .swPlayback) }
         publishDegraded(plan, reason: reason, markDegraded: true)
     }
     private func recordFailure(_ error: Error) {
@@ -352,7 +357,7 @@ final class FrameUpscaler: @unchecked Sendable {
         guard plan.needsMetalFX, MetalFXCostMemory.overrun(covering: plan, frameInterval: tracker.frameInterval) == nil else { return false }
         let neverWorked = !mlPassSucceeded; if neverWorked { MLRefusalMemory.record() }
         let reason = "ML pass failed \(consecutiveFailures) times in a row (last: \(error))"
-        EngineLog.emit("[Upscale] degraded: \(reason), continuing with MetalFX only to \(plan.targetWidth)x\(plan.targetHeight)"
+        EngineLog.emitLazy("[Upscale] degraded: \(reason), continuing with MetalFX only to \(plan.targetWidth)x\(plan.targetHeight)"
                        + (neverWorked ? "; VT super resolution is off for this process" : ""), category: .swPlayback)
         guard let published = replaceStage(with: plan, onSyncError: { "\(reason); MetalFX only not built: \($0)" }) else { return true }
         consecutiveFailures = 0; firstFrameSent = true; publishDegraded(published, reason: reason); return true
@@ -362,7 +367,7 @@ final class FrameUpscaler: @unchecked Sendable {
             guard !state.isDisabled else { return nil }
             state.isDisabled = true; state.disabledReason = reason; return (state.stats, state.onEvent)
         }) else { return }
-        EngineLog.emit(String(format: "[Upscale] disabled: %@ (frames %d, failures %d, mean %.2f ms, max %.2f ms)",
+        EngineLog.emitLazy(String(format: "[Upscale] disabled: %@ (frames %d, failures %d, mean %.2f ms, max %.2f ms)",
                               reason, stats.framesUpscaled, stats.failures, stats.meanMs, stats.maxMs)
                        + (stats.framesUpscaled > 0 ? " (\(stats.stageMeanMs.breakdown))" : ""), category: .swPlayback)
         handler?(.disabled(reason: reason, stats: stats)); stage?.release()
@@ -462,7 +467,7 @@ final class UpscaleKernels: @unchecked Sendable {
         uint dw = outTex.get_width(), dh = outTex.get_height(); if (gid.x >= dw || gid.y >= dh) { return; }
         float y = inEdgeBand(gid, dw, dh, e.band) ? bilinearPlane(origY, e.srcOriginX, e.srcOriginY, e.srcW, e.srcH, gid, dw, dh).r
                                                   : mlY.read(uint2(gid.x + e.cropX, gid.y + e.cropY)).r;
-        uint cw = dw >> 1, ch = dh >> 1, margin = e.band + 2;
+        uint cw = (dw + 1) >> 1, ch = (dh + 1) >> 1, margin = e.band + 2;
         float2 cf = clamp((float2(gid) - float2(p.sitingX, p.sitingY)) * 0.5f, float2(0.0f), float2(float(cw - 1), float(ch - 1))), c;
         if (e.band == 0 || (gid.x >= margin && gid.x < dw - margin && gid.y >= margin && gid.y < dh - margin)) {
             constexpr sampler bilinear(coord::pixel, address::clamp_to_edge, filter::linear);
@@ -527,7 +532,7 @@ private final class Stage {
         var planned = plan, builtEWA: EWAPlaneScaler?
         if plan.scaler == .lanczos, let s = plan.ewa {
             do { builtEWA = try EWAPlaneScaler(device: gpu.device, queue: gpu.queue, sourceWidth: sw, sourceHeight: sh, targetWidth: tw, targetHeight: th, settings: s, io: gpu.io) }
-            catch { EngineLog.emit("[Upscale] EWA Lanczos not built (\(error)), using Lanczos", category: .swPlayback); planned.ewa = nil }
+            catch { EngineLog.emitLazy("[Upscale] EWA Lanczos not built (\(error)), using Lanczos", category: .swPlayback); planned.ewa = nil }
         }
         self.plan = planned
         if let builtEWA { direct = .ewa(builtEWA); ml = nil; kernels = nil; return }
@@ -559,6 +564,7 @@ private final class Stage {
     func release() { ml?.end() }
     var abandonedMLPasses: Int { ml?.abandonedCount ?? 0 }
     var runsMLOffThread: Bool { ml != nil }
+    var runsMLOnly: Bool { ml != nil && scaler == nil }
     func dropMetalFX() -> UpscalePlan? {
         guard let ml, scaler != nil else { return nil }
         sourcePAR = Self.pixelAspect(of: plan); plan = Self.mlOnlyPlan(plan, ml: ml)
@@ -722,7 +728,9 @@ private final class MLScaler: @unchecked Sendable {
         let launchTimes = times, pass = AsyncPass(source: source, destination: destination)
         let retrySubmit = UncheckedSendable(submit), abandoned = self.abandoned, gate = passGate, t0 = DispatchTime.now().uptimeNanoseconds
         // Disarmable kernel timer: cancelled on VT callback so normal frames cause zero wakeups and release buffers immediately.
-        let timer = DispatchSource.makeTimerSource(queue: Self.finishQueue), timerBox = UncheckedSendable(timer)
+        // A retry can block the finish queue while another pass needs its permit back.
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        let timerBox = UncheckedSendable(timer)
         timer.schedule(deadline: .now() + timeout)
         timer.setEventHandler {
             timerBox.value.cancel()
@@ -740,7 +748,7 @@ private final class MLScaler: @unchecked Sendable {
                 if let error {
                     if direct, !EncodedGPUWork.isBackgroundRefusal(error) {
                         copiesInput = true
-                        EngineLog.emit("[Upscale] ML scaler refused the decoder buffer (\(error)), copying input from now on", category: .swPlayback)
+                        EngineLog.emitLazy("[Upscale] ML scaler refused the decoder buffer (\(error)), copying input from now on", category: .swPlayback)
                         launch(original, picture: picture, direct: false, frameIndex: frameIndex, timeout: timeout, submit: retrySubmit.value, times: times, inlineDone: inlineDone, done: done); return
                     }
                     gate.signal(); done(.failure(EncodedGPUWork.isBackgroundRefusal(error) ? error : MLPassFailure(underlying: error)), times); return

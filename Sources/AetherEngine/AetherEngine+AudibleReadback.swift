@@ -33,7 +33,7 @@ extension AetherEngine {
                 .flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
                 .map { AudibleSelectionReadback.Option(
                     displayName: $0.displayName, languageTag: $0.extendedLanguageTag) }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 AudibleSelectionReadback.line(
                     served: served,
                     declaredUntagged: rendition != nil && served == nil,

@@ -92,7 +92,7 @@ final class SegmentCache: @unchecked Sendable {
         self.sessionDir = baseDir.appendingPathComponent(sessionID, isDirectory: true)
         do { try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true, attributes: nil) } catch {
             _lastFailure = .sessionDirectoryCreationFailed
-            EngineLog.emit("[SegmentCache] session dir create failed at \(sessionDir.path): \(error)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] session dir create failed at \(sessionDir.path): \(error)", category: .session)
             if Self.isOutOfSpace(error) { storageExhaustedLatch = true }
         }
         // Acquire liveness marker before sweeping sibling directories (AE#451).
@@ -100,7 +100,7 @@ final class SegmentCache: @unchecked Sendable {
         let sweep = Self.sweepStaleSessionDirs(baseDir: baseDir, currentSession: sessionID, now: now)
         if sweep.failureCount > 0 {
             _lastFailure = .staleSweepFailed
-            EngineLog.emit("[SegmentCache] bounded stale sweep: inspected=\(sweep.inspectedCount) removed=\(sweep.removedCount) failures=\(sweep.failureCount)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] bounded stale sweep: inspected=\(sweep.inspectedCount) removed=\(sweep.removedCount) failures=\(sweep.failureCount)", category: .session)
         }
     }
 
@@ -130,7 +130,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func noteStorageExhausted() {
         let first = withCondition { () -> Bool in let f = !storageExhaustedLatch; storageExhaustedLatch = true; return f }
-        if first { EngineLog.emit("[SegmentCache] the segment volume is out of space at \(sessionDir.path)", category: .session) }
+        if first { EngineLog.emitLazy("[SegmentCache] the segment volume is out of space at \(sessionDir.path)", category: .session) }
     }
 
     static func isOutOfSpace(_ error: Error) -> Bool {
@@ -148,7 +148,7 @@ final class SegmentCache: @unchecked Sendable {
         if adoptedParkedInit {
             adoptedParkedInit = false
             if initSegment != data {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[SegmentCache] the producer's init (\(data.count) B) differs from the parked "
                     + "session's (\(initSegment?.count ?? 0) B) (AE#1095)",
                     category: .session)
@@ -221,7 +221,7 @@ final class SegmentCache: @unchecked Sendable {
         do {
             try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true, attributes: nil)
         } catch {
-            EngineLog.emit("[SegmentCache] session dir restore failed at \(sessionDir.path): \(error)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] session dir restore failed at \(sessionDir.path): \(error)", category: .session)
             if Self.isOutOfSpace(error) { noteStorageExhausted() }
             return false
         }
@@ -230,7 +230,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         lockFD = fd
         condition.unlock()
-        EngineLog.emit("[SegmentCache] session dir was deleted underneath a live session; restored (AE#451)",
+        EngineLog.emitLazy("[SegmentCache] session dir was deleted underneath a live session; restored (AE#451)",
                        category: .session)
         return true
     }
@@ -252,7 +252,7 @@ final class SegmentCache: @unchecked Sendable {
                 } catch { finalError = error }
             }
             if let finalError {
-                EngineLog.emit("[SegmentCache] write failed seg-\(index): \(finalError)", category: .session)
+                EngineLog.emitLazy("[SegmentCache] write failed seg-\(index): \(finalError)", category: .session)
                 if Self.isOutOfSpace(finalError) { noteStorageExhausted() }
                 condition.lock(); _lastFailure = .writeFailed; condition.unlock()
             } else {
@@ -277,7 +277,7 @@ final class SegmentCache: @unchecked Sendable {
                (try? FileManager.default.moveItem(at: stagingPath, to: fileURL)) != nil {
                 renameOK = true
             } else {
-                EngineLog.emit("[SegmentCache] adopt failed seg-\(index): \(error)", category: .session)
+                EngineLog.emitLazy("[SegmentCache] adopt failed seg-\(index): \(error)", category: .session)
                 try? FileManager.default.removeItem(at: stagingPath)
                 condition.lock(); _lastFailure = .adoptFailed; condition.unlock()
             }
@@ -471,7 +471,7 @@ final class SegmentCache: @unchecked Sendable {
             result = .succeeded
         } catch {
             result = .failed
-            EngineLog.emit("[SegmentCache] session cleanup failed: \(error)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] session cleanup failed: \(error)", category: .session)
         }
         condition.lock()
         _lastCleanupResult = result
@@ -676,7 +676,7 @@ final class SegmentCache: @unchecked Sendable {
         _ = removeEntryLocked(index)
         signalLocked()
         condition.unlock()
-        EngineLog.emit("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)", category: .session)
+        EngineLog.emitLazy("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)", category: .session)
     }
 
     var isClosed: Bool { condition.lock(); defer { condition.unlock() }; return closed }
@@ -1049,7 +1049,7 @@ final class SegmentCache: @unchecked Sendable {
 
     private func readMapped(_ url: URL) -> Data? {
         do { return try Data(contentsOf: url, options: [.alwaysMapped, .uncached]) } catch {
-            EngineLog.emit("[SegmentCache] mmap read failed \(url.lastPathComponent): \(error)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] mmap read failed \(url.lastPathComponent): \(error)", category: .session)
             return nil
         }
     }

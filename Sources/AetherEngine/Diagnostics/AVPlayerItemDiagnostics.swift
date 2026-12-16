@@ -162,7 +162,7 @@ final class AVPlayerItemDiagnostics {
         inFlight = false; guard active else { return }
         if !Self.loggedAbandonedRead {
             Self.loggedAbandonedRead = true
-            EngineLog.emit("[AetherEngine] #597 a diagnostic read was given up on: the media server did not answer within the lane's budget. Further ones are silent.", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #597 a diagnostic read was given up on: the media server did not answer within the lane's budget. Further ones are silent.", category: .engine)
         }
         if retired { finishRetirement(complete: false); return }
         if !pending.isEmpty { pool.schedule(self) }

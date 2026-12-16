@@ -100,7 +100,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
             return (emit, (videoCoverage, presentationCoverage, audioCoverage, keyframes,
                            cacheTiming == nil ? residency.videoFloor : timingResidency.videoFloor, residency.audioFloor))
         }
-        if let logFlags { EngineLog.emit("[SWCacheCoverage] flags=\(logFlags)", category: .swPlayback) }
+        if let logFlags { EngineLog.emitLazy("[SWCacheCoverage] flags=\(logFlags)", category: .swPlayback) }
         guard let (vCov, pCov, aCov, keys, vFloor, aFloor) = meta else { return [] }
         let vRanges = pCov?.rangesSeconds ?? vCov.rangesSeconds(timeBaseNumerator: video.numerator, timeBaseDenominator: video.denominator)
         let ranges = audio.map { SoftwarePacketCoverage.intersection(vRanges, aCov.rangesSeconds(timeBaseNumerator: $0.numerator, timeBaseDenominator: $0.denominator)) } ?? vRanges
@@ -134,7 +134,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
             }
             pendingVideoSkip = nil; return (cursor, skip, line)
         }
-        if let audioLine { EngineLog.emit(audioLine, category: .swPlayback) }
+        if let audioLine { EngineLog.emitLazy(audioLine, category: .swPlayback) }
         if let restore {
             do {
                 try fifo.restore(to: restore)
@@ -191,7 +191,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var starvationLine: String?
         let waitResult: (token: UInt64, hadPackets: Bool)
         do {
-            defer { if let starvationLine { EngineLog.emit(starvationLine, category: .swPlayback) } }
+            defer { if let starvationLine { EngineLog.emitLazy(starvationLine, category: .swPlayback) } }
             waitResult = try withCondition { () throws -> (token: UInt64, hadPackets: Bool) in
                 let token = generation; var waitStart: DispatchTime?, waitExpired = false
                 let deadline = maximumWait.map { Date(timeIntervalSinceNow: max(0, $0)) }
@@ -397,7 +397,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     private func applyProducerQoS(_ requested: qos_class_t, reservoir: Double?, waiting: Int) {
         guard requested != producerQoS else { return }
         producerQoS = requested; pthread_set_qos_class_self_np(requested, 0); withCondition { reportedProducerQoS = requested }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SWReadAhead] producer qos -> \(QoSClass.name(requested)) (now=\(QoSClass.name(qos_class_self())) "
             + "reservoir=\(reservoir.map { String(format: "%.1f", $0) } ?? "n/a")s "
             + "relax=\(String(format: "%.1f", Self.relaxReservoirSeconds(forwardSeconds: forwardSeconds)))s "

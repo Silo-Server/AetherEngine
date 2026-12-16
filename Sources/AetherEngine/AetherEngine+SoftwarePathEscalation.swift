@@ -83,7 +83,7 @@ extension AetherEngine {
             positionSeconds: positionForSessionRebuild)
         guard SoftwarePathEscalation.shouldEscalate(
             errorDomain: request.domain, availability: currentEscalationAvailability) else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not "
                 + "on offer for this session, so it stays on the media playlist", category: .engine)
             return false
@@ -101,7 +101,7 @@ extension AetherEngine {
         // Audit LIF-103: a stop() or a new load() between the failure and this job ended that session;
         // its options and budget now belong to whatever replaced it.
         guard loadGeneration == expectedGeneration else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #561 escalation dropped: the session it was raised for has ended",
                 category: .engine)
             return
@@ -133,7 +133,7 @@ extension AetherEngine {
         default:
             verdict = "AVPlayer refused the media (\(request.domain)/\(request.code))"
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #561 \(verdict) at "
             + "\(String(format: "%.2f", resumesAt))s; rebuilding this session on the "
             + "software path, which decodes it with libavcodec instead"
@@ -149,12 +149,12 @@ extension AetherEngine {
 
         do {
             try await rebuild.value
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #561 rebuilt on the software path", category: .engine)
         } catch is CancellationError {
             // Audit CORE-1: a stop() or a new load() superseded the rebuild. The session this
             // failure belonged to is gone, and `.error` would land on whatever replaced it.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #561 software rebuild superseded; nothing to surface",
                 category: .engine)
         } catch {
@@ -164,7 +164,7 @@ extension AetherEngine {
             // The absorbed failure is not lost: `softwarePathEscalations` carried it. Audit LIF-103:
             // asked of the generation, not of `state`, which does not say whose failure it holds.
             guard loadGeneration == expectedGeneration else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #561 the software rebuild failed after its teardown (\(error)); "
                     + "its own failure is the one surfaced",
                     category: .engine)
@@ -173,7 +173,7 @@ extension AetherEngine {
             // The H.264 HDR media playlist move is not a failure: the native item still plays, only in
             // the wrong colours, so a refused rebuild leaves it playing instead of closing the player.
             if request.domain == SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #561 the software path cannot serve this session (\(error)); "
                     + "it stays on the media playlist",
                     category: .engine)
@@ -181,7 +181,7 @@ extension AetherEngine {
             }
             // The rung is gone and the failure was never surfaced, so it has to be surfaced here or
             // the session would sit on a picture that stopped with nothing said.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #561 the software path cannot serve this session (\(error)); "
                 + "surfacing the original failure",
                 category: .engine

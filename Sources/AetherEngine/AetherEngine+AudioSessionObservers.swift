@@ -54,7 +54,7 @@ extension AetherEngine {
                   ) else { return }
             guard let landed = AetherEngine.writeRendererChannelPreference(
                 wanted: wanted, maxOutput: session.maximumOutputNumberOfChannels, reason: reason) else { return }
-            EngineLog.emit("[AetherEngine] \(reason): channel preference -> \(landed) (wanted=\(wanted) source=\(sources?.formatted() ?? "unknown") max=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(reason): channel preference -> \(landed) (wanted=\(wanted) source=\(sources?.formatted() ?? "unknown") max=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels))", category: .engine)
         }
     }
     #endif
@@ -78,7 +78,7 @@ extension AetherEngine {
         playDeferredByInterruption = false
         guard softwareHost != nil || audioHost != nil else { return }
         guard state == .playing || state == .seeking else { return }
-        EngineLog.emit("[AetherEngine] audio route removed while playing; pausing like AVPlayer", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] audio route removed while playing; pausing like AVPlayer", category: .engine)
         pause()
     }
 
@@ -112,12 +112,12 @@ extension AetherEngine {
         if playDeferredByInterruption {
             audioInterruptionActive = false
             playDeferredByInterruption = false
-            EngineLog.emit("[AetherEngine] play() pressed again during an interruption: reactivating the session, then playing", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] play() pressed again during an interruption: reactivating the session, then playing", category: .engine)
             playAfterReactivatingSession()
             return true
         }
         playDeferredByInterruption = true
-        EngineLog.emit("[AetherEngine] play() held: an audio interruption is active; it runs when the interruption ends", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] play() held: an audio interruption is active; it runs when the interruption ends", category: .engine)
         return true
     }
 

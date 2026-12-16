@@ -67,13 +67,16 @@ public enum SourceNetworkDiagnostics {
         }
     }
 
-    private static let observer = OSAllocatedUnfairLock<(@Sendable (Event) -> Void)?>(initialState: nil)
-    public static var handler: (@Sendable (Event) -> Void)? {
-        get { observer.withLock { $0 } }
-        set { observer.withLock { $0 = newValue } }
+    // Passing the closure itself as inout lock state wraps it again on each
+    // read. Releasing that chain overflowed a URLSession delegate thread.
+    private struct Observer: Sendable {
+        var handler: (@Sendable (Event) -> Void)?
     }
-    /// Fast gate so disabled paths skip UUID, uptime, and @TaskLocal allocations.
-    static var hasHandler: Bool { observer.withLock { $0 != nil } }
+    private static let observer = OSAllocatedUnfairLock(initialState: Observer())
+    public static var handler: (@Sendable (Event) -> Void)? {
+        get { observer.withLock { $0.handler } }
+        set { observer.withLock { $0.handler = newValue } }
+    }
 
     static func urlErrorCode(_ error: Error?) -> Int? {
         var next = error as NSError?
@@ -86,31 +89,23 @@ public enum SourceNetworkDiagnostics {
     }
 
     final class Trace: Sendable {
-        private struct Armed: Sendable { let id: UUID; let start: TimeInterval }
-        private let role: Role, context: Context?, armed: Armed?
-        private let lateArmed = OSAllocatedUnfairLock<Armed?>(initialState: nil)
+        private let role: Role, context: Context?
+        private let started = ProcessInfo.processInfo.systemUptime
+        private let requestID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
 
-        init(role: Role) {
+        init(role: Role, context: Context? = SourceNetworkDiagnostics.context) {
             self.role = role
-            if SourceNetworkDiagnostics.hasHandler {
-                self.context = SourceNetworkDiagnostics.context
-                self.armed = Armed(id: UUID(), start: ProcessInfo.processInfo.systemUptime)
-            } else {
-                self.context = nil; self.armed = nil
-            }
+            self.context = context
         }
 
-        init(role: Role, context: Context?) {
-            self.role = role; self.context = context
-            self.armed = SourceNetworkDiagnostics.hasHandler ? Armed(id: UUID(), start: ProcessInfo.processInfo.systemUptime) : nil
-        }
-
-        private func identity() -> Armed {
-            if let armed { return armed }
-            return lateArmed.withLock { s in
-                if let s { return s }
-                let c = Armed(id: UUID(), start: ProcessInfo.processInfo.systemUptime); s = c; return c
+        private func identity() -> (id: UUID, start: TimeInterval) {
+            let id = requestID.withLock { current -> UUID in
+                if let current { return current }
+                let value = UUID()
+                current = value
+                return value
             }
+            return (id, started)
         }
 
         func record(_ phase: Phase, originalURL: URL, url: URL, status: Int? = nil, bytes: Int64 = 0, error: Error? = nil) {

@@ -143,7 +143,7 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
         // A read that teardown aborted is not a miss to paper over.
         guard !shutDown, let read else { return nil }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit("[IFrameRendition] read idx=\(index) bytes=\(read.count) "
+        EngineLog.emitLazy("[IFrameRendition] read idx=\(index) bytes=\(read.count) "
                        + "ms=\(String(format: "%.0f", ms))", category: .session, level: .verbose)
         cache.store(read, for: index)
         return read
@@ -158,7 +158,7 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
             if isAbandoned() {
                 abandonedSkips += 1
                 if let suppressed = abandonedLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] skipped idx=\(index), its request was abandoned "
+                    EngineLog.emitLazy("[IFrameRendition] skipped idx=\(index), its request was abandoned "
                                    + "(\(abandonedSkips) so far, \(suppressed) since the last line)",
                                    category: .session)
                 }
@@ -174,12 +174,12 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
                 // play wedges on a 404, so a near keyframe at the right time beats no answer.
                 payload = substitute
                 if let suppressed = failureLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] no keyframe for idx=\(index), serving idx=\(neighbour) "
+                    EngineLog.emitLazy("[IFrameRendition] no keyframe for idx=\(index), serving idx=\(neighbour) "
                                    + "in its place (\(suppressed) more since the last line)", category: .session)
                 }
             } else {
                 if let suppressed = failureLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] no keyframe for idx=\(index) and nothing cached to stand in "
+                    EngineLog.emitLazy("[IFrameRendition] no keyframe for idx=\(index) and nothing cached to stand in "
                                    + "(\(suppressed) more since the last line)", category: .session)
                 }
                 return nil

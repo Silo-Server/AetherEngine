@@ -7,7 +7,7 @@ import os
 /// On-device Dolby Vision consumption test: pins attached RPU to one captured frame's metadata on a fixed toggle period.
 final class DoviPinTest: @unchecked Sendable {
     private let emit: @Sendable (String) -> Void
-    init(emit: @escaping @Sendable (String) -> Void = { EngineLog.emit($0, category: .engine) }) { self.emit = emit }
+    init(emit: @escaping @Sendable (String) -> Void = { EngineLog.emitLazy($0, category: .engine) }) { self.emit = emit }
 
     static let minimumPeriod: TimeInterval = 0.1, thresholdScanLimit = 7200, maximumPeriod: TimeInterval = 3600
 
@@ -152,7 +152,7 @@ extension AetherEngine {
     public static func armDolbyVisionPinTest(_ spec: String?) -> Bool {
         guard let spec else { DoviDisplayMetadataDebug.configure(nil); return true }
         guard let config = DoviDisplayMetadataDebug.parse(spec: spec) else {
-            EngineLog.emit("dv-pin: could not parse '\(spec)', expected something like 'darkest:240,period:2' or 'avgpq<=1200,period:2'. Not armed.", category: .engine)
+            EngineLog.emitLazy("dv-pin: could not parse '\(spec)', expected something like 'darkest:240,period:2' or 'avgpq<=1200,period:2'. Not armed.", category: .engine)
             return false
         }
         DoviDisplayMetadataDebug.configure(config)

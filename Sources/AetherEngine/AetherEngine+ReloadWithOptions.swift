@@ -71,7 +71,7 @@ extension AetherEngine {
 
         let refused = SessionOptionCorrection.refusedFields(from: loadedOptions, to: proposed)
         guard refused.isEmpty else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: correction refused, load identity is not correctable: "
                 + refused.joined(separator: ", "),
                 category: .engine
@@ -80,7 +80,7 @@ extension AetherEngine {
         }
 
         if let refusal = sessionReloadRefusal {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: correction refused, session cannot be rebuilt in place: \(refusal.rawValue)",
                 category: .engine
             )
@@ -108,7 +108,7 @@ extension AetherEngine {
             isLive: loadedOptions.isLive,
             hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #461: decode-path correction refused, the software path cannot serve "
                 + "this session: \(refusal.rawValue)",
                 category: .engine
@@ -126,7 +126,7 @@ extension AetherEngine {
             proposed: proposed,
             dvProfile: routedDVProfile
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] DV P7 dual-layer: preferDualLayerDolbyVision / dualLayerRoute / dolbyVisionHandling correction refused, "
                 + "\(refusal.rawValue): a custom source keeps the route it was loaded with; load() it "
                 + "again with the new option",
@@ -139,7 +139,7 @@ extension AetherEngine {
         if let refusal = SessionOptionCorrection.upscaleRouteRefusal(
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / upscalesFullHDVideo / ewaLanczos correction refused, \(refusal.rawValue): a custom "
                 + "source keeps the route it was loaded with; load() it again with the new option",
                 category: .engine
@@ -151,7 +151,7 @@ extension AetherEngine {
         if let refusal = SessionOptionCorrection.videoProcessingRouteRefusal(
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] videoProcessing correction refused, \(refusal.rawValue): a custom source keeps "
                 + "the route it was loaded with; load() it again with the new option",
                 category: .engine
@@ -163,7 +163,7 @@ extension AetherEngine {
         if let refusal = SessionOptionCorrection.untaggedVideoColorRefusal(
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] untaggedVideoColor correction refused, \(refusal.rawValue): a custom source keeps "
                 + "the route it was loaded with; load() it again with the new option",
                 category: .engine
@@ -177,7 +177,7 @@ extension AetherEngine {
         // above, so a correction that is turned down forgets nothing.
         if SessionOptionCorrection.turnsUpscaleOn(current: loadedOptions, proposed: proposed) {
             UpscaleCostMemories.forget()
-            EngineLog.emit("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
+            EngineLog.emitLazy("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
                            category: .engine)
         }
 
@@ -193,7 +193,7 @@ extension AetherEngine {
         let (applied, sessionOwned, loadDecided) = SessionOptionCorrection.partitionChanges(
             changed, sessionOwnsTransport: !resumesTornDownSession)
         if !applied.isEmpty || (sessionOwned.isEmpty && (loadDecided.isEmpty || resumesTornDownSession)) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 applied.isEmpty
                     ? "[AetherEngine] #460: reload applying no option change (session already on these options)"
                     : "[AetherEngine] #460: reload applying \(applied.joined(separator: ", "))",
@@ -201,7 +201,7 @@ extension AetherEngine {
             )
         }
         if !sessionOwned.isEmpty {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: \(sessionOwned.joined(separator: ", ")) not applied, the session "
                 + "owns it: the rebuild comes back in the transport state the session is in, not the one "
                 + "a mount was given (AE#464 round 2). Call play() / pause() to change it",
@@ -209,7 +209,7 @@ extension AetherEngine {
             )
         }
         if !loadDecided.isEmpty {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: \(loadDecided.joined(separator: ", ")) not applied to this session: the "
                 + "load decided it together with the display rate it asked for, and a rebuild keeps that "
                 + "decision (#853). It takes effect at the next load",
@@ -234,7 +234,7 @@ extension AetherEngine {
         // #853: a load-decided field skips the rebuild only while a session is up. After a background
         // teardown this call IS the restore, and returning here left the host with no picture.
         if applied.isEmpty, !sessionOwned.isEmpty || (!loadDecided.isEmpty && !resumesTornDownSession) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: correction complete without a rebuild, every field it changed "
                 + "is the session's own (AE#464 round 4)",
                 category: .engine
@@ -253,7 +253,7 @@ extension AetherEngine {
            SessionOptionCorrection.handlingChangeKeepsRoute(
                applied: applied, current: loadedOptions, proposed: proposed, routedProfile: routedDVProfile) {
             setLoadedDolbyVisionHandling(proposed.dolbyVisionHandling)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #460: correction complete without a rebuild, dolbyVisionHandling="
                 + "\(proposed.dolbyVisionHandling.rawValue) resolves to the handling this DV Profile "
                 + "\(routedDVProfile ?? 0) source already plays under (AE#1157)",

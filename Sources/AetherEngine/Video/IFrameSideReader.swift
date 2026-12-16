@@ -87,7 +87,7 @@ final class IFrameSideReader: @unchecked Sendable {
         blockedUntil = now().addingTimeInterval(coolDown)
         let failures = consecutiveFailures
         lock.unlock()
-        EngineLog.emit("[IFrameSideReader] \(what); leaving the source alone for "
+        EngineLog.emitLazy("[IFrameSideReader] \(what); leaving the source alone for "
                        + "\(Int(coolDown))s (consecutive failures: \(failures))", category: .session)
     }
 
@@ -127,7 +127,7 @@ final class IFrameSideReader: @unchecked Sendable {
         // A reopened demuxer keeps what the last one learned about the keyframes.
         if largest > 0 { dem.capSourceRangeSize(Self.rangeCap(largestKeyframe: largest)) }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit("[IFrameSideReader] opened in \(String(format: "%.0f", ms))ms", category: .session)
+        EngineLog.emitLazy("[IFrameSideReader] opened in \(String(format: "%.0f", ms))ms", category: .session)
         return dem
     }
 

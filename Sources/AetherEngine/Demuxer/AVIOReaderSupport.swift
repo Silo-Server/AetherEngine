@@ -237,6 +237,8 @@ final class SourceSizeProbeScope: @unchecked Sendable {
 }
 
 /// AE#927: doubles consecutive seekable probe ranges from `floor` up to `ceiling`.
+/// Fixed 64 KiB reads took about 800 round trips for 50 MiB and timed out
+/// on a 100 ms origin. Short reads and seeks reset the next range to the floor.
 struct ProbeRangeGrowth: Sendable {
     let floor: Int, ceiling: Int
     private var nextOffset: Int64 = -1, nextSize: Int

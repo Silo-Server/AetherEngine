@@ -76,11 +76,11 @@ public enum DolbyVisionRecordAudit {
             colorPrimaries: codecpar.pointee.color_primaries) else { return false }
         let rpu = rpuProfileOfSource(url: url, extraHeaders: extraHeaders, decryption: decryption, packetBudget: recordlessPacketBudget)
         guard rpuProvesProfile5(rpu), synthesizeProfile5Record(codecpar) else {
-            EngineLog.emit("[AetherEngine] AE#recordless: untagged 10-bit HEVC with no DV record, RPU "
+            EngineLog.emitLazy("[AetherEngine] AE#recordless: untagged 10-bit HEVC with no DV record, RPU "
                            + (rpu.map { "reads profile \($0)" } ?? "could not be read") + "; left as it was", category: .engine)
             return false
         }
-        EngineLog.emit("[AetherEngine] AE#recordless: DV profile 5 from the first RPU, container has no record", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] AE#recordless: DV profile 5 from the first RPU, container has no record", category: .engine)
         return true
     }
 

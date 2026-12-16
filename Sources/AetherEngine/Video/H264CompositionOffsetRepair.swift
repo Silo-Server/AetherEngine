@@ -606,7 +606,7 @@ final class H264CompositionOffsetRepairSession: H264TimestampRepairSession {
                 applyRepair(to: held[i].packet, poc: held[i].meta, using: &rewriter)
             }
             self.rewriter = rewriter
-            EngineLog.emit("[Demuxer] #409 missing \(codecName) composition offsets confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count)", category: .demux)
+            EngineLog.emitLazy("[Demuxer] #409 missing \(codecName) composition offsets confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count)", category: .demux)
         case .healthy:
             if let first = samples.first, first.isKeyframe, first.pictureOrderCount == 0,
                first.dts == ladderStart, first.pts == streamStartTime { monitorsPartialOffsets = partialRepairCandidate != nil }
@@ -622,7 +622,7 @@ final class H264CompositionOffsetRepairSession: H264TimestampRepairSession {
             }
             if reason == "decode ladder is not uniform", nominalStep == nil, let step = self.nominalStep { decide(using: step); return }
             verdictDescription = "inconclusive (\(reason))"
-            EngineLog.emit("[Demuxer] #409 composition-offset probe on stream \(streamIndex) left the stream untouched: \(reason) (samples=\(samples.count))", category: .demux)
+            EngineLog.emitLazy("[Demuxer] #409 composition-offset probe on stream \(streamIndex) left the stream untouched: \(reason) (samples=\(samples.count))", category: .demux)
             phase = .off; reader = nil
         }
         samples.removeAll(keepingCapacity: false)
@@ -775,7 +775,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
                 applyCFRRepair(to: packet, poc: poc, using: &rewriter); cfrRewriter = rewriter
                 if let reason = rewriter.brokenReason {
                     verdictDescription = "stopped (\(reason))"; phase = .off; cfrRewriter = nil
-                    EngineLog.emit("[Demuxer] Matroska H.264 CFR reconstruction stopped on stream \(streamIndex): \(reason)", category: .demux)
+                    EngineLog.emitLazy("[Demuxer] Matroska H.264 CFR reconstruction stopped on stream \(streamIndex): \(reason)", category: .demux)
                 }
             }
             return false
@@ -813,7 +813,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
         }
         if sequence?.brokenReason != nil || pending.count >= H264MatroskaSlotPermutation.heldPacketCeiling || pending.bytes >= H264MatroskaSlotPermutation.sampleByteBudget {
             let reason = sequence?.brokenReason ?? "the lookahead outgrew its ceiling"
-            EngineLog.emit("[Demuxer] #511 Matroska slot permutation stopped on stream \(streamIndex): \(reason) (repaired=\(sequence?.repairedPictures ?? 0))", category: .demux)
+            EngineLog.emitLazy("[Demuxer] #511 Matroska slot permutation stopped on stream \(streamIndex): \(reason) (repaired=\(sequence?.repairedPictures ?? 0))", category: .demux)
             verdictDescription = "stopped (\(reason))"; pending.drainPackets(into: &ready); phase = .off; sequence = nil
         }
     }
@@ -826,7 +826,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
         switch H264MatroskaSlotPermutation.classify(samples: samples, videoDelay: videoDelay, nominalStep: nominalStep) {
         case .permute(let pocStep):
             verdictDescription = "permute pocStep=\(pocStep)"; phase = .permuting; sequence = .init(pocStep: pocStep, videoDelay: videoDelay)
-            EngineLog.emit("[Demuxer] #511 Matroska H.264 slots in coding order confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count) slots=\(samples.first?.pts ?? 0)...\(samples.last?.pts ?? 0)", category: .demux)
+            EngineLog.emitLazy("[Demuxer] #511 Matroska H.264 slots in coding order confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count) slots=\(samples.first?.pts ?? 0)...\(samples.last?.pts ?? 0)", category: .demux)
             for i in pending.liveIndices where pending[i].meta.isPicture { pending[i].meta.rank = admit(pending[i].packet, pending[i].meta.pictureOrderCount) }
             drain()
         case .reconstruct(let step, let pocStep):
@@ -834,12 +834,12 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
             var rewriter = H264MatroskaSlotPermutation.CFRRewriter(step: step, pocStep: pocStep, videoDelay: videoDelay)
             for i in pending.liveIndices where pending[i].meta.isPicture { applyCFRRepair(to: pending[i].packet, poc: pending[i].meta.pictureOrderCount, using: &rewriter) }
             cfrRewriter = rewriter; pending.drainPackets(into: &ready)
-            EngineLog.emit("[Demuxer] Matroska H.264 clamped CFR timestamps confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count)", category: .demux)
+            EngineLog.emitLazy("[Demuxer] Matroska H.264 clamped CFR timestamps confirmed on stream \(streamIndex): \(verdictDescription) samples=\(samples.count)", category: .demux)
         case .healthy:
             verdictDescription = "healthy"; phase = .off; pending.drainPackets(into: &ready); sequence = nil
         case .inconclusive(let reason):
             verdictDescription = "inconclusive (\(reason))"
-            EngineLog.emit("[Demuxer] #511 Matroska slot probe on stream \(streamIndex) left the stream untouched: \(reason) (samples=\(samples.count))", category: .demux)
+            EngineLog.emitLazy("[Demuxer] #511 Matroska slot probe on stream \(streamIndex) left the stream untouched: \(reason) (samples=\(samples.count))", category: .demux)
             phase = .off; pending.drainPackets(into: &ready); sequence = nil
         }
         samples.removeAll(keepingCapacity: false)

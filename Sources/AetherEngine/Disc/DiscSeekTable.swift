@@ -149,7 +149,7 @@ extension DiscReader {
             guard item.item < inTimes.count else { return nil }
             let entries = entriesOf(item.clip, item.item < stcIDs.count ? stcIDs[item.item] : nil).entries
             guard !entries.isEmpty else {
-                EngineLog.emit("[disc] seek table: clip \(item.clip) has no readable EP map; seeking by timestamp", category: .demux)
+                EngineLog.emitLazy("[disc] seek table: clip \(item.clip) has no readable EP map; seeking by timestamp", category: .demux)
                 return nil
             }
             let cut = item.item < plan.cuts.count ? plan.cuts[item.item] : nil
@@ -158,7 +158,7 @@ extension DiscReader {
                                inTimeSec: Double(inTimes[item.item]) / discTickRate,
                                entries: entries, clipByteSkip: cut?.byteStart ?? 0, clipByteEnd: cut?.byteEnd))
         }
-        EngineLog.emit("[disc] seek table: \(clips.count) clip(s), entries=\(clips.map(\.entries.count))", category: .demux)
+        EngineLog.emitLazy("[disc] seek table: \(clips.count) clip(s), entries=\(clips.map(\.entries.count))", category: .demux)
         return DiscSeekTable(clips: clips)
     }
 }

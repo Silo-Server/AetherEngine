@@ -236,7 +236,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
     }
     @MainActor func recoverAfterSuspensionIfNeeded() {
         guard (resumeQueue?.status() ?? queueStatus) == .failed else { return }
-        EngineLog.emit("[Renderer] AE#870 queue target failed while paused (\(queueError?.localizedDescription ?? "nil")), flushing before the feeder resumes", category: .swPlayback)
+        EngineLog.emitLazy("[Renderer] AE#870 queue target failed while paused (\(queueError?.localizedDescription ?? "nil")), flushing before the feeder resumes", category: .swPlayback)
         if let resumeQueue { resumeQueue.flush() } else { queueTarget.flush() }
     }
     @MainActor private static func makeDisplayLayer(isHDR: Bool, gravity: AVLayerVideoGravity = .resizeAspect) -> AVSampleBufferDisplayLayer {
@@ -262,7 +262,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             c.addObserver(forName: AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification, object: r, queue: nil) { [weak self] _ in
                 self?.queueNotificationQueue.async { [weak self] in
                     guard let self, self.queueFlushReasonNow() != nil else { return }
-                    EngineLog.emit("[Renderer] video queue requires a flush to resume decoding (status=\(self.statusName))", category: .swPlayback)
+                    EngineLog.emitLazy("[Renderer] video queue requires a flush to resume decoding (status=\(self.statusName))", category: .swPlayback)
                     self.reportQueueFlush(.requiresFlush)
                 }
             },
@@ -270,7 +270,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
                 let err = note.userInfo?[AVSampleBufferVideoRenderer.didFailToDecodeNotificationErrorKey] as? NSError
                 self?.queueNotificationQueue.async { [weak self] in
                     guard let self else { return }
-                    EngineLog.emit("[Renderer] video queue failed to decode: \(err.map { "\($0.domain)/\($0.code)" } ?? "nil") (status=\(self.statusName))", category: .swPlayback)
+                    EngineLog.emitLazy("[Renderer] video queue failed to decode: \(err.map { "\($0.domain)/\($0.code)" } ?? "nil") (status=\(self.statusName))", category: .swPlayback)
                     if self.queueFlushReasonNow() != nil { self.reportQueueFlush(.failed) }
                 }
             }
@@ -359,11 +359,11 @@ final class SampleBufferRenderer: @unchecked Sendable {
         switch action {
         case .none: return
         case .logUntimed(let n):
-            if n == 1 || n % 250 == 0 { EngineLog.emit("[Renderer] dropped \(n) frame(s) with no usable timestamp (unschedulable)", category: .swPlayback) }
+            if n == 1 || n % 250 == 0 { EngineLog.emitLazy("[Renderer] dropped \(n) frame(s) with no usable timestamp (unschedulable)", category: .swPlayback) }
         case .logArrivalSkip(let ptsSec, let thresh):
-            EngineLog.emit("[Renderer] frame at \(String(format: "%.3f", ptsSec))s is below the seek threshold \(String(format: "%.3f", thresh))s; skipping until the first frame at or past it", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] frame at \(String(format: "%.3f", ptsSec))s is below the seek threshold \(String(format: "%.3f", thresh))s; skipping until the first frame at or past it", category: .swPlayback)
         case .logOutOfOrder(let ptsSec, let handed, let raised):
-            EngineLog.emit("[Renderer] frame at \(String(format: "%.3f", ptsSec))s arrived after \(String(format: "%.3f", handed))s was handed over; dropped, reorder depth \(raised ? "raised to \(Self.hardwareDecoderReorderDepth)" : "already \(Self.hardwareDecoderReorderDepth)")", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] frame at \(String(format: "%.3f", ptsSec))s arrived after \(String(format: "%.3f", handed))s was handed over; dropped, reorder depth \(raised ? "raised to \(Self.hardwareDecoderReorderDepth)" : "already \(Self.hardwareDecoderReorderDepth)")", category: .swPlayback)
         case let .single(pb, t, hdr, next, timeline, desc):
             flushFrame(pixelBuffer: pb, pts: t, hdr10PlusData: hdr, nextPTS: next, timeline: timeline, precheckedDesc: desc)
         case let .batch(items, timeline):
@@ -372,7 +372,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             flushFrame(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: hdr10PlusData, displayOrderSpacing: step.contiguous,
                        timeline: timeline, precheckedDesc: desc, raisedFloor: step.raisedFloor, arrivalGeneration: generation)
             if step.belowFloor, belowCount == 1 || belowCount % 250 == 0 {
-                EngineLog.emit("[Renderer] frame at \(String(format: "%.3f", CMTimeGetSeconds(pts)))s arrived below the promised floor \(String(format: "%.3f", floor ?? .nan))s (\(belowCount) so far); handed over anyway", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] frame at \(String(format: "%.3f", CMTimeGetSeconds(pts)))s arrived below the promised floor \(String(format: "%.3f", floor ?? .nan))s (\(belowCount) so far); handed over anyway", category: .swPlayback)
             }
         }
     }
@@ -417,7 +417,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
                             value: hdr10PlusData as CFData, attachmentMode: CMAttachmentMode(kCMAttachmentMode_ShouldPropagate))
             hdr10PlusAttachedCount += 1
             if hdr10PlusAttachedCount == 1 || hdr10PlusAttachedCount == 30 || hdr10PlusAttachedCount % 600 == 0 {
-                EngineLog.emit("[Renderer] HDR10+ attachment count: \(hdr10PlusAttachedCount) (last payload \(hdr10PlusData.count) bytes)", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] HDR10+ attachment count: \(hdr10PlusAttachedCount) (last payload \(hdr10PlusData.count) bytes)", category: .swPlayback)
             }
         }
         let target = queueTarget
@@ -425,16 +425,16 @@ final class SampleBufferRenderer: @unchecked Sendable {
             let n = enqueueCount + 1
             if reason == .failed, !loggedLayerFailed {
                 loggedLayerFailed = true
-                EngineLog.emit("[Renderer] queue target failed at enqueue #\(n): \(queueError?.localizedDescription ?? "nil"), attempting recovery via flush()", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] queue target failed at enqueue #\(n): \(queueError?.localizedDescription ?? "nil"), attempting recovery via flush()", category: .swPlayback)
             } else if reason == .requiresFlush, !loggedRequiresFlushAtEnqueue {
                 loggedRequiresFlushAtEnqueue = true
-                EngineLog.emit("[Renderer] queue target requires a flush at enqueue #\(n) (status=\(statusName)), flushing", category: .swPlayback)
+                EngineLog.emitLazy("[Renderer] queue target requires a flush at enqueue #\(n) (status=\(statusName)), flushing", category: .swPlayback)
             }
             target.flush(); state.withLockUnchecked { $0.pendingPresentation.removeAll() }; reportQueueFlush(reason)
         }
         if !target.isReadyForMoreMediaData, !loggedNotReady {
             loggedNotReady = true
-            EngineLog.emit("[Renderer] isReadyForMoreMediaData=false at enqueue #\(enqueueCount + 1) status=\(statusName)", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] isReadyForMoreMediaData=false at enqueue #\(enqueueCount + 1) status=\(statusName)", category: .swPlayback)
         }
         target.enqueue(sampleBuffer)
         let accepted = queueFlushReasonNow() == nil
@@ -463,7 +463,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         observer?(SoftwareVideoFrameTime(presentation: pts, generation: generation))
         if let handoverHook, pts.isNumeric { handoverHook(CMTimeGetSeconds(pts)) }
         if handed == 1 || handed == 30 || handed == 100 || handed == 1000 || handed == 5000 {
-            EngineLog.emit("[Renderer] enqueue #\(handed): status=\(statusName) ready=\(target.isReadyForMoreMediaData) error=\(queueError?.localizedDescription ?? "nil")", category: .swPlayback)
+            EngineLog.emitLazy("[Renderer] enqueue #\(handed): status=\(statusName) ready=\(target.isReadyForMoreMediaData) error=\(queueError?.localizedDescription ?? "nil")", category: .swPlayback)
         }
     }
 

@@ -55,7 +55,7 @@ final class ExternalSubtitleFillQueue: @unchecked Sendable {
                       s.running.map({ !Self.job($0.job, serves: store) }) ?? true,
                       let retry = Self.retryJob(for: store, in: s.allJobs) {
                 retry.markPending(); s.queued.insert(retry, at: 0)
-                EngineLog.emit("[AetherEngine] AE#984: a sidecar was picked after its fill failed; fetching it once more", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] AE#984: a sidecar was picked after its fill failed; fetching it once more", category: .engine)
             }
             if let current = s.running, !Self.job(current.job, serves: store),
                s.queued.first.map({ Self.job($0, serves: store) }) == true {
@@ -220,7 +220,7 @@ extension AetherEngine {
             isSubtitleActive = true; subtitleCues = decoded.cues
             sidecarASSHeader = decoded.assHeader; isLoadingSubtitles = false
         }
-        EngineLog.emit("[AetherEngine] overlay fed by prepared sidecar: id=\(info.id) channel=\(secondary ? "secondary" : "primary") (\(decoded.cues.count) cues)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] overlay fed by prepared sidecar: id=\(info.id) channel=\(secondary ? "secondary" : "primary") (\(decoded.cues.count) cues)", category: .engine)
         if !secondary && nativeSubtitleRenderingRequested { setNativeSubtitleRendering(true) }
         return info
     }

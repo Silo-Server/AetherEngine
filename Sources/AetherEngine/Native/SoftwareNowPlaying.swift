@@ -149,7 +149,7 @@ final class SoftwareNowPlayingController {
     func start(skipInterval: Double = 10) {
         sink.activate(skipInterval: skipInterval) { [weak self] command in
             guard let transport = self?.transport else { return }
-            EngineLog.emit("[NowPlaying] remote command \(command)", category: .engine)
+            EngineLog.emitLazy("[NowPlaying] remote command \(command)", category: .engine)
             SoftwareNowPlayingPolicy.perform(command, on: transport)
         }
         isActive = true; sink.setTrackCommands(tracks)

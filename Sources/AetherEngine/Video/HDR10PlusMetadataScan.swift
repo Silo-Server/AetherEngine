@@ -30,7 +30,16 @@ enum HDR10PlusMetadataScan {
         _ packet: UnsafePointer<AVPacket>, codecParameters: UnsafePointer<AVCodecParameters>, framing: VideoNALFraming? = nil
     ) -> Bool {
         let p = codecParameters.pointee
-        guard shouldScanTransfer(p.color_trc) else { return false }
+        // A container transfer tag can disagree with parsed Matroska block additions.
+        guard shouldScanTransfer(p.color_trc) else {
+            switch p.codec_id {
+            case AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1, AV_CODEC_ID_VP9:
+                var size = 0
+                guard let side = av_packet_get_side_data(packet, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, &size) else { return false }
+                return validSideData(side, size: size)
+            default: return false
+            }
+        }
         let resolved = framing ?? NALUnitChain.lengthPrefixSize(
             codecID: p.codec_id, extradata: p.extradata, extradataSize: Int(p.extradata_size)
         ).map { .lengthPrefixed(size: $0) } ?? .annexB

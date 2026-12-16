@@ -38,11 +38,11 @@ final class DASHSourceOpener: @unchecked Sendable {
         let anchor = Self.credentialAnchor(manifestURL: manifestURL, manifest: manifest)
         scope = CredentialScope(headers: headers, anchor: anchor)
         if anchor == nil, headers.keys.contains(where: RedirectHeaderPolicy.isCredentialHeader) {
-            EngineLog.emit("[DASH] MPD file has no absolute http(s) BaseURL; omitting credential headers", category: .demux)
+            EngineLog.emitLazy("[DASH] MPD file has no absolute http(s) BaseURL; omitting credential headers", category: .demux)
         }
         let audioSets = manifest.adaptationSets.filter { $0.kind == .audio }.count
         if audioSets > DASHManifest.maxAudioRepresentations {
-            EngineLog.emit("[DASH] MPD declares \(audioSets) audio sets; carrying first \(DASHManifest.maxAudioRepresentations) (audit NET-204)", category: .demux)
+            EngineLog.emitLazy("[DASH] MPD declares \(audioSets) audio sets; carrying first \(DASHManifest.maxAudioRepresentations) (audit NET-204)", category: .demux)
         }
         if isCancelled { throw DASHSourceError.cancelled }
 
@@ -64,7 +64,7 @@ final class DASHSourceOpener: @unchecked Sendable {
         lock.withLock { openedReaders = [] }
 
         let tracks = selected.map { "\($0.kind == .video ? "video" : "audio") id=\($0.id) codecs=\($0.codecs ?? "?") bw=\($0.bandwidth)\($0.language.map { " lang=\($0)" } ?? "")" }
-        EngineLog.emit("[DASH] AE#859: \(selected.count)/\(manifest.adaptationSets.reduce(0) { $0 + $1.representations.count }) reps -> \(layout.pieces.count) subsegments, \(layout.totalSize) B, hdr \(layout.header.count) B, \(layout.randomAccessStartsSeconds.count) SAPs; \(tracks.joined(separator: "; "))", category: .demux)
+        EngineLog.emitLazy("[DASH] AE#859: \(selected.count)/\(manifest.adaptationSets.reduce(0) { $0 + $1.representations.count }) reps -> \(layout.pieces.count) subsegments, \(layout.totalSize) B, hdr \(layout.header.count) B, \(layout.randomAccessStartsSeconds.count) SAPs; \(tracks.joined(separator: "; "))", category: .demux)
         Self.noteManifest(manifestURL)
         let reader = DASHVirtualMP4Reader(layout: layout, sources: readers, fetchesAhead: fetchesAhead, budgetParents: manifestURL.isFileURL ? [] : [manifestURL])
         if fetchesAhead { reader.prefetchOpeningSubsegments() }

@@ -131,7 +131,7 @@ extension AetherEngine {
                     watch = AirPlayTranscodeDecision.StartWatch(position: self.currentTime, at: Self.monotonicSeconds()); continue
                 }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
-                    EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the \(codec.rawValue) transcode", category: .engine)
+                    EngineLog.emitLazy("[AirPlay] the item failed on this side; no verdict on the \(codec.rawValue) transcode", category: .engine)
                     return
                 }
                 let now = Self.monotonicSeconds()
@@ -150,13 +150,13 @@ extension AetherEngine {
     private func handleRefusedAirPlayTranscode(codec: VideoTranscodeCodec, elapsed: Double) {
         guard let uid = Self.currentAirPlayReceiverUID() else { return }
         airPlayReceiversRefusingTranscode[uid, default: .init()].refuse(codec, at: Self.monotonicSeconds())
-        EngineLog.emit("[AirPlay] receiver did not start the \(codec.rawValue) transcode in \(String(format: "%.1f", elapsed))s; remembered for this receiver, deciding the route again", category: .session)
+        EngineLog.emitLazy("[AirPlay] receiver did not start the \(codec.rawValue) transcode in \(String(format: "%.1f", elapsed))s; remembered for this receiver, deciding the route again", category: .session)
         guard interlaceRouteReopensAtPosition else {
             airPlayTranscodeRefusalAwaitsLoad = true; recomputeAirPlayRouteAwaitsLoad(); return
         }
         Task {
             do { try await reloadAtCurrentPosition() }
-            catch { EngineLog.emit("[AirPlay] transcode route reload failed: \(error)", category: .engine) }
+            catch { EngineLog.emitLazy("[AirPlay] transcode route reload failed: \(error)", category: .engine) }
         }
     }
 }

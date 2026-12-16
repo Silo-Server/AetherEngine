@@ -369,6 +369,11 @@ struct HDR10PlusMetadataScanTests {
         for payload in [Self.t35(), Self.t35(windows: 3, grids: true, toneMapping: true)] {
             try withPacket { packet in
                 try addSideData(packet, payload: payload)
+                var parameters = AVCodecParameters()
+                parameters.codec_id = AV_CODEC_ID_VP9
+                parameters.color_trc = AVCOL_TRC_BT709
+                let found = HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecParameters: &parameters)
+                #expect(found)
                 #expect(HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecID: AV_CODEC_ID_VP9))
                 #expect(HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecID: AV_CODEC_ID_AV1))
                 #expect(!HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecID: AV_CODEC_ID_AAC))

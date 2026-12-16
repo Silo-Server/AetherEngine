@@ -333,7 +333,7 @@ final class AudioTapPCMConverter: @unchecked Sendable {
 
     private func noteUnsupportedInput(_ reason: String) {
         guard !didLogUnsupportedInput else { return }
-        didLogUnsupportedInput = true; EngineLog.emit("[AudioTap] SW sink cannot convert input, tap stays silent: \(reason)", category: .engine)
+        didLogUnsupportedInput = true; EngineLog.emitLazy("[AudioTap] SW sink cannot convert input, tap stays silent: \(reason)", category: .engine)
     }
 }
 
@@ -383,7 +383,7 @@ final class AudioTapMonotonicFilter: @unchecked Sendable {
             return (outBuf.restamped(sourceTime: sourceTime, discontinuity: disc || s.pendingDiscontinuity), !s.pendingDiscontinuity)
         }
         let accepted = downstream(delivered)
-        if !accepted, warnDrop { EngineLog.emit("[AudioTap] consumer behind, stream full, dropping from \(sourceTime)s", category: .engine) }
+        if !accepted, warnDrop { EngineLog.emitLazy("[AudioTap] consumer behind, stream full, dropping from \(sourceTime)s", category: .engine) }
         state.withLock { $0.pendingDiscontinuity = !accepted }
     }
 

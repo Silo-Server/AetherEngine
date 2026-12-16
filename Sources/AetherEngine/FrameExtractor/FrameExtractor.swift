@@ -258,7 +258,7 @@ public actor FrameExtractor: StillSource {
         defer { if !isShutDown, currentToken === token { scheduleIdleClose() } }
         if let hit = cache.get(mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize) { return .image(hit) }
         if mode.isElective, yieldWhile?() == true {
-            EngineLog.emit("[FrameExtractor] \(mode) yielded: playback pipeline starved", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[FrameExtractor] \(mode) yielded: playback pipeline starved", category: .swPlayback, level: .verbose)
             return .yielded
         }
         let ctx = context
@@ -269,7 +269,7 @@ public actor FrameExtractor: StillSource {
                 do { try ctx.ensureOpen() } catch { FrameDecodeContext.logOpenFailure(error); return FrameResult(image: nil) }
                 let image = ctx.decodeFrame(at: seconds, mode: mode, targetWidth: targetWidth, maxSize: maxSize, isCancelled: { token.isCancelled })
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
-                EngineLog.emit("[FrameExtractor] miss mode=\(mode) t=\(String(format: "%.2f", seconds))s took=\(String(format: "%.0f", ms))ms bytes=\(ctx.bytesFetched - bytesBefore) reopened=\(wasOpen ? "n" : "y") image=\(image == nil ? "nil" : "ok") cancelled=\(token.isCancelled ? "y" : "n")",
+                EngineLog.emitLazy("[FrameExtractor] miss mode=\(mode) t=\(String(format: "%.2f", seconds))s took=\(String(format: "%.0f", ms))ms bytes=\(ctx.bytesFetched - bytesBefore) reopened=\(wasOpen ? "n" : "y") image=\(image == nil ? "nil" : "ok") cancelled=\(token.isCancelled ? "y" : "n")",
                                category: .swPlayback, level: .verbose)
                 return FrameResult(image: image)
             }

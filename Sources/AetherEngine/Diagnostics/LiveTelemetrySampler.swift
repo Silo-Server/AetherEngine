@@ -247,7 +247,7 @@ final class LiveTelemetrySampler {
         let ts = ProcessInfo.processInfo.thermalState
         let thermal = ts == .nominal ? "nominal" : ts == .fair ? "fair" : ts == .serious ? "serious" : ts == .critical ? "critical" : "unknown"
         let f2: (Double) -> String = { String(format: "%.2f", $0) }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[LagDiag] clk=\(clock.isFinite ? f2(clock) : "-") dclk=\(dclk.map(f2) ?? "-") tcs=\(tcs) rate=\(f2(Double(readings.rate))) "
             + "wait=\(readings.reasonForWaitingToPlay ?? "-") fwd=\(readings.forwardBufferSeconds.map { String(format: "%.1f", $0) } ?? "-") "
             + "keepUp=\(readings.isPlaybackLikelyToKeepUp ? "y" : "n") empty=\(readings.isPlaybackBufferEmpty ? "y" : "n") "

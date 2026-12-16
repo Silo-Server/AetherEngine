@@ -266,6 +266,8 @@ public enum DoviRpuConverter {
         #endif
     }
 
+    /// Rewrites the packet in place. A false result can still leave a rewritten
+    /// packet with a rejected RPU removed. Keep a copy if the original is needed.
     public static func convertPacketToProfile81(_ packet: UnsafeMutablePointer<AVPacket>, framing: VideoNALFraming = .lengthPrefixed(size: 4)) -> Bool {
         separateDualLayers(packet, framing: framing, extractEL: false, extractParams: false).success
     }

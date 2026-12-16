@@ -58,7 +58,7 @@ enum SourcePrewarmFetcher {
         let warmed = PrewarmedSource(head: ResidentSpan(start: 0, data: head.body), tail: tail, contentLength: head.total,
                                      requestHeaders: extraHeaders, resolvedURL: head.respondedURL, contentType: head.contentType)
         guard store.store(warmed, for: url) else { return decline(url, "\(warmed.byteCount) bytes exceed the prewarm store's cap") }
-        EngineLog.emit("[SourcePrewarm] warmed \(url.lastPathComponent): head=\(head.body.count)B tail=\(tail?.data.count ?? 0)B at \(tail.map { String($0.start) } ?? "-") of \(head.total)B\(warmed.resolvedURL.map { ", resolved to host=\($0.host ?? "?")" } ?? "") (#551)", category: .demux)
+        EngineLog.emitLazy("[SourcePrewarm] warmed \(url.lastPathComponent): head=\(head.body.count)B tail=\(tail?.data.count ?? 0)B at \(tail.map { String($0.start) } ?? "-") of \(head.total)B\(warmed.resolvedURL.map { ", resolved to host=\($0.host ?? "?")" } ?? "") (#551)", category: .demux)
         return SourcePrewarmReport(retainedBytes: warmed.byteCount, contentLength: head.total, declined: nil)
     }
     private static func fetchTail(
@@ -67,11 +67,11 @@ enum SourcePrewarmFetcher {
         if let f = try? await RangeFetch.run(url: url, extraHeaders: extraHeaders, requestedStart: start,
                                              requestedLength: length, label: "prewarm tail", session: session),
            f.range.start == start { return ResidentSpan(start: start, data: f.body) }
-        EngineLog.emit("[SourcePrewarm] trailing object not retained for \(source.lastPathComponent); the head alone is warm", category: .demux)
+        EngineLog.emitLazy("[SourcePrewarm] trailing object not retained for \(source.lastPathComponent); the head alone is warm", category: .demux)
         return nil
     }
     private static func decline(_ url: URL, _ reason: String) -> SourcePrewarmReport {
-        EngineLog.emit("[SourcePrewarm] \(url.lastPathComponent) not warmed: \(reason) (#551)", category: .demux)
+        EngineLog.emitLazy("[SourcePrewarm] \(url.lastPathComponent) not warmed: \(reason) (#551)", category: .demux)
         return SourcePrewarmReport(retainedBytes: 0, contentLength: nil, declined: reason)
     }
 }

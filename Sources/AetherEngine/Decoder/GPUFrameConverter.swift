@@ -38,7 +38,7 @@ final class GPUFrameConverter: @unchecked Sendable {
                 return Shared(device: dev, queue: queue, luma: try dev.makeComputePipelineState(function: lumaFn),
                               chroma: try dev.makeComputePipelineState(function: chromaFn))
             } catch {
-                EngineLog.emit("[GPUFrameConverter] Metal shader compilation failed: \(error)", category: .swPlayback); return nil
+                EngineLog.emitLazy("[GPUFrameConverter] Metal shader compilation failed: \(error)", category: .swPlayback); return nil
             }
         }()
     }
@@ -171,14 +171,14 @@ final class GPUFrameConverter: @unchecked Sendable {
             return (first, rep)
         }
         if firstFrame {
-            EngineLog.emit("[GPUFrameConverter] \(encoded.width)x\(encoded.height) yuv420p10le -> P010 on the GPU, "
+            EngineLog.emitLazy("[GPUFrameConverter] \(encoded.width)x\(encoded.height) yuv420p10le -> P010 on the GPU, "
                            + (encoded.grained ? "AV1 film grain applied here" : "no film grain on the first frame")
                            + (encoded.copied ? ", frame copied to a staging buffer" : ", frame read in place")
                            + (heldMs != nil ? ", up to \(Self.slotCount) frames on the GPU" : ", waiting for each frame"), category: .swPlayback)
         }
         if let report {
             let n = Double(report.frames)
-            EngineLog.emit("[GPUFrameConverter] last \(report.frames) frames: "
+            EngineLog.emitLazy("[GPUFrameConverter] last \(report.frames) frames: "
                            + String(format: "encode %.2f ms, GPU %.2f ms, decoder thread held %.2f ms per frame",
                                     report.encodeMs / n, report.gpuMs / n, report.heldMs / n)
                            + (report.overlapped == report.frames ? " (overlapped)" : " (waited for each)"), category: .swPlayback)
@@ -219,7 +219,7 @@ final class GPUFrameConverter: @unchecked Sendable {
 
     private func fail(_ why: String) -> Encoded? {
         if stats.withLock({ let f = !$0.loggedFailure; $0.loggedFailure = true; return f }) {
-            EngineLog.emit("[GPUFrameConverter] frame left to sws_scale (logged once): \(why)", category: .swPlayback)
+            EngineLog.emitLazy("[GPUFrameConverter] frame left to sws_scale (logged once): \(why)", category: .swPlayback)
         }
         return nil
     }

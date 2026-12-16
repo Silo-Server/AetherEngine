@@ -6,6 +6,20 @@ import Testing
 
 @Suite("PausedFirstFrame (Sodalite#104 round 4: a pause before the first frame still presents it)")
 struct Sodalite104PausedFirstFrameTests {
+    @Test("Pausing between ticks publishes the settled source and display clocks")
+    @MainActor
+    func pausePublishesSettledClock() {
+        let host = SoftwarePlaybackHost()
+        let output = AudioOutput()
+        defer { output.stop() }
+        host.installClockOutputForTesting(output, armed: true)
+        host.isPlaying = true
+        output.seekClock(to: CMTime(seconds: 12, preferredTimescale: 90000), rate: 0)
+        host.pause()
+        #expect(abs(host.currentTime - 12) < 0.01)
+        #expect(abs(host.sourceClockSeconds - 12) < 0.01)
+    }
+
 
     @Test("paused seek ignores stale and preroll frames, then parks after the target picture")
     func pausedSeekPresentsOnlyItsTargetFrame() {

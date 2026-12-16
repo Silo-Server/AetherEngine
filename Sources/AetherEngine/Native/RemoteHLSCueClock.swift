@@ -113,7 +113,7 @@ final class RemoteHLSCueClockObserver: NSObject, AVPlayerItemLegibleOutputPushDe
         let previous = clock.offset
         guard let offset = clock.observe(strings: texts, itemTime: itemTime) else { return }
         if previous == nil || abs(offset - (previous ?? 0)) >= 0.05 {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#616: item time leads the presented frame by \(String(format: "%.3f", offset))s "
                 + "(was \(previous.map { String(format: "%.3f", $0) } ?? "unmeasured")), "
                 + "measured at item \(String(format: "%.3f", itemTime))s", category: .engine)
