@@ -106,7 +106,7 @@ func waitForPlaying(_ engine: AetherEngine, timeout: Double = 15.0, requireDurat
 }
 
 @MainActor
-func runTickLoop(ticks: Int, intervalNanoseconds: UInt64 = 1_000_000_000, _ body: (Int) async -> Bool) async {
+func runTickLoop(ticks: Int, intervalNanoseconds: UInt64 = 1_000_000_000, _ body: @MainActor (Int) async -> Bool) async {
     for tick in 1...max(1, ticks) {
         try? await Task.sleep(nanoseconds: intervalNanoseconds)
         if !(await body(tick)) { break }

@@ -69,8 +69,8 @@ func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSess
             print("FAIL: expected backend .software, got \(engine.playbackBackend.rawValue)"); return 1
         }
         engine.play()
-        func vframes() -> Int { engine.softwareVideoFramesEnqueuedForTesting ?? 0 }
-        func tickFor(_ seconds: Double, phase: String) async {
+        @MainActor func vframes() -> Int { engine.softwareVideoFramesEnqueuedForTesting ?? 0 }
+        @MainActor func tickFor(_ seconds: Double, phase: String) async {
             await runTickLoop(ticks: max(1, Int(seconds * 2)), intervalNanoseconds: 500_000_000) { _ -> Bool in
                 printFmt("  [%@] clock=%.2fs vframes=%d footprint=%.1fMB", phase, engine.currentTime, vframes(), Double(physFootprintBytes()) / 1_048_576)
                 return true
