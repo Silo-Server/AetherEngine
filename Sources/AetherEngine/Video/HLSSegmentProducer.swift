@@ -772,7 +772,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                         soundSampleEntryOverride: a.bridge?.soundSampleEntryOverride,
                                         language: a.language, statesAACPriming: a.bridge == nil && a.statesAACPriming)
         }
-        let stagingGrowthReport: (@Sendable () -> Void)? = servesProgressively ? { [cache] in cache.noteStagingGrew() } : nil
+        let stagingGrowthReport: (@Sendable () -> Void)?
+        if servesProgressively { stagingGrowthReport = { [cache] in cache.noteStagingGrew() } } else { stagingGrowthReport = nil }
 
         do {
             let muxer = try MP4SegmentMuxer(
