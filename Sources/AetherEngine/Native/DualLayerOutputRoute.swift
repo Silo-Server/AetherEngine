@@ -9,8 +9,6 @@ import AetherLibavutil
 
 // MARK: - Seams
 
-/// What the route needs from the decoder that pairs and composes. `DualLayerVideoDecoder` is the one
-/// implementation; the route's tests stand a recording double in its place.
 protocol OutputRouteDecoder: AnyObject {
     var feedEpoch: UInt64 { get }
     func decode(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64?)
@@ -18,20 +16,16 @@ protocol OutputRouteDecoder: AnyObject {
     func flush()
     func close()
 }
-
 extension DualLayerVideoDecoder: OutputRouteDecoder {}
 
-/// Where the route's frames go: the display layer's renderer.
 protocol OutputRouteSink: AnyObject {
     func enqueue(pixelBuffer: CVPixelBuffer, pts: CMTime, hdr10PlusData: Data?)
     func flushOutput(removingDisplayedImage: Bool)
 }
-
 extension SampleBufferRenderer: OutputRouteSink {
     func flushOutput(removingDisplayedImage: Bool) { flush(removingDisplayedImage: removingDisplayedImage) }
 }
 
-/// Where the base-layer frames come from: the player's video output.
 protocol OutputRouteFrameSource: AnyObject {
     func hasNewFrame(at time: CMTime) -> Bool
     func copyFrame(at time: CMTime) -> (buffer: CVPixelBuffer, display: CMTime)?
@@ -49,164 +43,80 @@ final class VideoOutputFrameSource: OutputRouteFrameSource, @unchecked Sendable 
     }
 }
 
-/// The item's time in seconds and its effective rate (0 while paused).
-struct OutputRouteClockSample {
-    var seconds: Double
-    var rate: Double
-}
+struct OutputRouteClockSample { var seconds: Double; var rate: Double }
 
 // MARK: - Route
 
-/// The second Profile 7 FEL route (`LoadOptions.dualLayerRoute == .avPlayerOutput`).
-///
-/// AVPlayer plays the engine's loopback HLS stream: the base layer, converted to 8.1, and the audio. It
-/// owns the clock and every transport call. This route takes AVPlayer's decoded base-layer frames from an
-/// `AVPlayerItemVideoOutput`, pairs them with the enhancement layer from `VideoPacketTap` and composes
-/// them in `DualLayerVideoDecoder`, the code the software host runs (pairing, the composer, the RPU and
-/// the display metadata), and shows the result in a display layer whose timebase is a child of the item's.
-/// Hiding AVPlayer's own picture is `suppressesPlayerRendering`, public API.
-///
-/// One clock: the item's timebase. Nothing here keeps a position of its own except the cursor of what has
-/// been fed and pulled. A seek is the player's own signal (`AVPlayerItem.timeJumpedNotification`) at any
-/// distance, with the clock's distance from the feed as a second net; either one flushes the composer and
-/// the display layer and re-derives both cursors from the clock.
-///
-/// Where no enhancement layer covers the position (a seek further back than the history reaches, a packet
-/// the history could not store, a producer that has not got there yet), the picture is AVPlayer's base-layer
-/// frame passed straight to the display layer, so the screen never freezes while the audio plays.
-///
-/// AVPlayer and AVPlayerItem are touched on the main thread only (`attachOnMain`); the timer queues read
-/// the item's timebase, the video output and the history, which are safe from any thread.
+/// Profile 7 FEL route (`LoadOptions.dualLayerRoute == .avPlayerOutput`): pairs AVPlayer's decoded
+/// base-layer frames with enhancement-layer packets via KVO + frame-interval scheduling (0 Hz when idle/paused).
 final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
-
-    /// How far ahead of the clock base-layer frames are taken from the video output.
     static let pullAheadSeconds = 0.15
-    /// The enhancement layer is fed this many frame intervals beyond the pull window, so it is decoded
-    /// before its base frame arrives and never so far ahead that the decoder's queue prunes it.
     static let feedLeadFrames = 6.0
-    /// A clock further than this from what was last fed is a seek even without the player's signal.
     static let jumpSeconds = 1.5
-    /// A base-layer frame that has waited this long for its enhancement-layer packet goes out as it is.
     static let lateFrameSeconds = 0.1
-    static let activeTick: DispatchTimeInterval = .milliseconds(5)
-    static let idleTick: DispatchTimeInterval = .milliseconds(100)
-    /// Seconds after the last activity (a seek, an item change, playback) before the timers slow down.
     static let idleAfterSeconds = 3.0
+    static let defaultStopWaitSeconds = 2.0
 
-    private enum FeedState {
-        /// Waiting for a keyframe the history holds at the clock.
-        case needsRestart
-        /// Feeding packets from `nextSeq` on.
-        case following
-        /// The history holds packets but none that covers the clock.
-        case uncovered
+    private enum FeedState { case needsRestart, following, uncovered }
+    private enum Coverage { case pending, covered, uncovered }
+    private enum PullExit { case windowFull(Double), waitingForFeed, waitingForFrame, batchCap }
+
+    private struct SharedState {
+        var player: AVPlayer? = nil, item: AVPlayerItem? = nil, frameSource: OutputRouteFrameSource? = nil, output: AVPlayerItemVideoOutput? = nil
+        var timebaseSource: CMTimebase? = nil, childTimebase: CMTimebase? = nil, jumpObserver: NSObjectProtocol? = nil
+        var feedTimer: DispatchSourceTimer? = nil, pullTimer: DispatchSourceTimer? = nil
+        var opened = false, stopped = false, feedNeedsData = true, pullWaitingForFeed = false
+        var generation: UInt64 = 0, jumpMark: UInt64 = 0, feedWakeSeq: UInt64 = 0, pullWakeSeq: UInt64 = 0
+        var lastActivity: Double = ProcessInfo.processInfo.systemUptime
+        var coverage: Coverage = .pending, fedItems: [Double] = []
+        var fedCount = 0, resyncCount = 0, pulledCount = 0, composedSubmitted = 0, fallbackCount = 0, staleDropped = 0
+        var failedWritesLogged = 0
     }
 
-    /// What the pull side may rely on.
-    private enum Coverage {
-        /// Not decided yet (the start, or a seek the feed has not answered): a frame waits briefly.
-        case pending
-        /// The feed follows packets at the clock: a frame waits briefly for its packet.
-        case covered
-        /// The history does not cover the clock: AVPlayer's frame goes out as it is.
-        case uncovered
+    private struct FeedCursor {
+        var state: FeedState = .needsRestart, handledJumpMark: UInt64 = 0, restartFloor: UInt64 = 0
+        var nextSeq: UInt64? = nil, lastFedItem: Double? = nil, lastLookupNewest: UInt64? = nil, lastLookupClock: Double? = nil
+        var uncoveredLogged = false
     }
 
-    private let sink: OutputRouteSink
-    private let renderer: SampleBufferRenderer?
-    private let decoder: OutputRouteDecoder
-    private let concreteDecoder: DualLayerVideoDecoder?
+    private struct PullCursor { var generation: UInt64 = 0, cursor: Double? = nil, waitingSince: Double? = nil, degraded = false }
+
+    private let sink: OutputRouteSink, renderer: SampleBufferRenderer?
+    private let decoder: OutputRouteDecoder, concreteDecoder: DualLayerVideoDecoder?
     let history: VideoPacketHistory
     private(set) var tap: VideoPacketTap!
-
-    private let frameInterval: Double
-    private let composeInPlace: Bool
+    private let frameInterval: Double, composeInPlace: Bool
     private let clockOverride: (@Sendable () -> OutputRouteClockSample?)?
 
     private let lock = NSLock()
-    /// Serialises the pull side's direct hand-over of a base-layer frame against a resync's flush, so an
-    /// old position's frame cannot land after the flush that was meant to remove it.
     private let deliverLock = NSLock()
-    private var player: AVPlayer?
-    private var item: AVPlayerItem?
-    private var frameSource: OutputRouteFrameSource?
-    private var output: AVPlayerItemVideoOutput?
-    private var timebaseSource: CMTimebase?
-    private var childTimebase: CMTimebase?
-    private var jumpObserver: NSObjectProtocol?
-    private var mainTimer: DispatchSourceTimer?
-    private var opened = false
-    private var stopped = false
-    /// Moves on every resync; the pull side drops its cursor when it sees a new one.
-    private var generation: UInt64 = 0
-    /// Counts the player's seek signals; the feed side compares it with the last one it handled.
-    private var jumpMark: UInt64 = 0
-    private var lastActivity: Double = ProcessInfo.processInfo.systemUptime
-    private var coverage: Coverage = .pending
-
-    // Feed state, owned by the feed queue.
-    private var state: FeedState = .needsRestart
-    private var handledJumpMark: UInt64 = 0
-    private var nextSeq: UInt64?
-    private var lastFedItem: Double?
-    private var uncoveredLogged = false
-    /// After a gap in the history, restarts must not land in front of it. Cleared by a seek.
-    private var restartFloor: UInt64 = 0
-    private var lastLookupNewest: UInt64?
-    private var lastLookupClock: Double?
-    private var failedWritesLogged = 0
-    /// Served times of the packets fed to the composer lately, for the pull side. A base frame is composed
-    /// only once its own packet has been fed: the composer reads the frame's RPU and display metadata when
-    /// the frame arrives, and a frame that arrives before its packet goes out without them.
-    private var fedItems: [Double] = []
-    private var fedCount = 0
-    private var resyncCount = 0
-
-    // Pull state, owned by the pull queue.
-    private var pullGeneration: UInt64 = 0
-    private var cursor: Double?
-    private var waitingSince: Double?
-    private var degraded = false
-    private var pulledCount = 0
-    private var composedSubmitted = 0
-    private var fallbackCount = 0
-    private var staleDropped = 0
+    private var shared = SharedState(), feedState = FeedCursor(), pullState = PullCursor()
+    private var itemObservation: NSKeyValueObservation? = nil, timeControlObservation: NSKeyValueObservation? = nil
+    private var rateObservation: NSKeyValueObservation? = nil, itemStatusObservation: NSKeyValueObservation? = nil
+    private var timebaseRetryTask: Task<Void, Never>?
 
     private let feedQueue = DispatchQueue(label: "com.aetherengine.fel-output.feed", qos: .userInteractive)
     private let pullQueue = DispatchQueue(label: "com.aetherengine.fel-output.pull", qos: .userInteractive)
-    private var feedTimer: DispatchSourceTimer?
-    private var pullTimer: DispatchSourceTimer?
-    private var feedFast = true
-    private var pullFast = true
+    private static let teardownQueue = DispatchQueue(label: "com.aetherengine.fel-output.teardown", qos: .userInitiated)
+    var stopWaitSeconds = defaultStopWaitSeconds
 
-    /// The designated initialiser: every dependency injected. The route's tests use it with doubles; the
-    /// production initialiser below builds the real ones. A decoder that is not a `DualLayerVideoDecoder`
-    /// needs no open call, so the route counts it as opened.
     init(decoder: OutputRouteDecoder, sink: OutputRouteSink, history: VideoPacketHistory, frameRate: Double,
          composeInPlace: Bool = false, clock: (@Sendable () -> OutputRouteClockSample?)? = nil) {
-        self.decoder = decoder
-        self.concreteDecoder = decoder as? DualLayerVideoDecoder
-        self.sink = sink
-        self.renderer = sink as? SampleBufferRenderer
-        self.history = history
-        self.frameInterval = 1 / frameRate
-        self.composeInPlace = composeInPlace
-        self.clockOverride = clock
-        self.opened = concreteDecoder == nil
+        self.decoder = decoder; self.concreteDecoder = decoder as? DualLayerVideoDecoder
+        self.sink = sink; self.renderer = sink as? SampleBufferRenderer
+        self.history = history; self.frameInterval = 1 / frameRate
+        self.composeInPlace = composeInPlace; self.clockOverride = clock
+        self.shared.opened = concreteDecoder == nil
         self.tap = VideoPacketTap(receiver: self)
     }
 
-    /// `frameRate` must be known and positive: the dither parity of the composition and the pull step both
-    /// follow it, so a guessed rate would skew them.
     @MainActor
     convenience init?(frameRate: Double, composeInPlace: Bool = false,
                       historyCapacityBytes: Int = VideoPacketHistory.defaultCapacityBytes) {
         guard frameRate > 0, frameRate.isFinite,
-              let composer = DoviFelComposer(), let history = VideoPacketHistory(capacityBytes: historyCapacityBytes) else {
-            return nil
-        }
+              let composer = DoviFelComposer(), let history = VideoPacketHistory(capacityBytes: historyCapacityBytes)
+        else { return nil }
         let renderer = SampleBufferRenderer()
-        // The frames reach the renderer in presentation order, one decode at a time.
         renderer.setReorderDepth(SampleBufferRenderer.presentationOrderReorderDepth)
         renderer.setHDROutput(true)
         self.init(decoder: DualLayerVideoDecoder(composer: composer), sink: renderer, history: history,
@@ -215,92 +125,77 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
 
     var displayLayer: AVSampleBufferDisplayLayer? { renderer?.displayLayer }
 
-    /// Where the base-layer frames come from. The player's output in production; a double in tests.
     func attachFrameSource(_ source: OutputRouteFrameSource?) {
-        lock.lock(); frameSource = source; lock.unlock()
+        lock.withLock { shared.frameSource = source; if source != nil { wakeLocked(pull: true) } }
     }
 
     // MARK: - Lifecycle
 
-    /// Starts following `player`'s current item. The route re-attaches itself when the item changes.
     @MainActor
     func start(player: AVPlayer) {
-        lock.lock()
-        self.player = player
-        lock.unlock()
-        concreteDecoder?.setRenderClock({ [weak self] in
+        lock.withLock { shared.player = player; shared.lastActivity = ProcessInfo.processInfo.systemUptime }
+        concreteDecoder?.setRenderClock({ [weak self] () -> RenderClockSample? in
             guard let self, let sample = self.readClock() else { return nil }
-            return .init(seconds: sample.seconds, running: sample.rate > 0, prerolling: false,
-                         rate: sample.rate > 0 ? sample.rate : 1)
+            return RenderClockSample(seconds: sample.seconds, running: sample.rate > 0, prerolling: false,
+                                     rate: sample.rate > 0 ? sample.rate : 1)
         }, frameRate: 1 / frameInterval)
         attachOnMain()
-        let main = DispatchSource.makeTimerSource(queue: .main)
-        main.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50), leeway: .milliseconds(10))
-        main.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.attachOnMain() }
+        // AE#998: never pass .new or .old in KVO options; always read properties on the observed object.
+        itemObservation = player.observe(\.currentItem, options: [.initial]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.attachOnMain() }
         }
-        mainTimer = main
-        main.resume()
-        startTimers()
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.initial]) { [weak self] _, _ in
+            self?.notePlayerActivity()
+        }
+        rateObservation = player.observe(\.rate, options: []) { [weak self] _, _ in
+            self?.notePlayerActivity()
+        }
+        startSchedulers()
     }
 
-    private func startTimers() {
-        let feed = DispatchSource.makeTimerSource(queue: feedQueue)
-        feed.schedule(deadline: .now(), repeating: Self.activeTick, leeway: .milliseconds(1))
-        feed.setEventHandler { [weak self] in self?.feedTick() }
-        feedTimer = feed
-        feed.resume()
-        let pull = DispatchSource.makeTimerSource(queue: pullQueue)
-        pull.schedule(deadline: .now(), repeating: Self.activeTick, leeway: .milliseconds(1))
-        pull.setEventHandler { [weak self] in self?.pullTick() }
-        pullTimer = pull
-        pull.resume()
+    private func startSchedulers() {
+        lock.withLock { () -> Void in
+            guard !shared.stopped else { return }
+            let feed = DispatchSource.makeTimerSource(queue: feedQueue)
+            feed.setEventHandler { [weak self] in self?.feedTick() }
+            let pull = DispatchSource.makeTimerSource(queue: pullQueue)
+            pull.setEventHandler { [weak self] in self?.pullTick() }
+            shared.feedTimer = feed; shared.pullTimer = pull
+            wakeLocked(feed: true, pull: true)
+            feed.resume(); pull.resume()
+        }
     }
 
-    /// Detaches the route on main and returns; closing the decoder and waiting for the ticks run on
-    /// `teardownQueue`, so a pull tick waiting for a GPU slot cannot park main (#735 was a teardown hang
-    /// there). The display layer is flushed back on main once that is done; it is already off screen,
-    /// because the engine detaches the overlay before calling this. `completion` runs on main after it.
     @MainActor
     func stop(completion: (@MainActor () -> Void)? = nil) {
-        lock.lock()
-        stopped = true
-        let item = self.item, output = self.output
-        self.item = nil; self.output = nil; self.frameSource = nil
-        self.player = nil
-        let observer = jumpObserver
-        jumpObserver = nil
-        lock.unlock()
-        mainTimer?.cancel(); mainTimer = nil
-        feedTimer?.cancel(); pullTimer?.cancel()
-        feedTimer = nil; pullTimer = nil
+        timebaseRetryTask?.cancel(); timebaseRetryTask = nil
+        [itemObservation, timeControlObservation, rateObservation, itemStatusObservation].forEach { $0?.invalidate() }
+        itemObservation = nil; timeControlObservation = nil; rateObservation = nil; itemStatusObservation = nil
+        let (item, output, observer, feed, pull) = lock.withLock {
+            () -> (AVPlayerItem?, AVPlayerItemVideoOutput?, NSObjectProtocol?, DispatchSourceTimer?, DispatchSourceTimer?) in
+            shared.stopped = true
+            let out = (shared.item, shared.output, shared.jumpObserver, shared.feedTimer, shared.pullTimer)
+            shared.item = nil; shared.output = nil; shared.frameSource = nil; shared.player = nil
+            shared.jumpObserver = nil; shared.feedTimer = nil; shared.pullTimer = nil
+            return out
+        }
+        feed?.cancel(); pull?.cancel()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         if let item, let output { item.remove(output) }
         tap.discardPending()
-        // Logged here, not after the teardown below: a process that exits right after `stop()` (the CLI) would
-        // otherwise lose it. The timers are cancelled, so only a tick already running can still move a counter.
-        // The display layer's own report (frames it was given, dropped, corrupted: the presented pipeline, not
-        // AVPlayer's suppressed one) follows when it answers.
         EngineLog.emit("[DualLayerOutputRoute] \(summary)", category: .engine)
         Self.teardownQueue.async { [self] in
-            // The decoder first, so a tick still inside it finds it closed and hands nothing on. A composition
-            // runs on the thread that hands the decoder the frame: the pull thread, or VideoToolbox's callback
-            // thread when the enhancement layer arrives last. A pull tick can be waiting for a free GPU slot, a
-            // wait that ends when the GPU completes one and that closing the decoder does not cut short. Only
-            // the wait for the ticks below is bounded; closing the decoder itself still waits for the
-            // enhancement-layer session, as on the software host, so a GPU that never completes can still hold
-            // this queue, not main.
             decoder.close()
             waitForTicksToEnd()
             DispatchQueue.main.async { [self] in
                 MainActor.assumeIsolated {
                     if let renderer {
                         Task { @MainActor in
-                            let metrics = await renderer.loadRenderMetrics()
-                            EngineLog.emit("[DualLayerOutputRoute] presented: "
-                                           + (metrics.map { "total=\($0.total) dropped=\($0.dropped) corrupted=\($0.corrupted) "
-                                              + "delaySeconds=\(String(format: "%.3f", $0.accumulatedDelay))" } ?? "unavailable"),
-                                           category: .engine)
+                            let detail = (await renderer.loadRenderMetrics()).map {
+                                "total=\($0.total) dropped=\($0.dropped) corrupted=\($0.corrupted) "
+                                    + "delaySeconds=\(String(format: "%.3f", $0.accumulatedDelay))"
+                            } ?? "unavailable"
+                            EngineLog.emit("[DualLayerOutputRoute] presented: \(detail)", category: .engine)
                         }
                     }
                     sink.flushOutput(removingDisplayedImage: true)
@@ -311,36 +206,29 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         }
     }
 
-    private static let teardownQueue = DispatchQueue(label: "com.aetherengine.fel-output.teardown", qos: .userInitiated)
-
-    /// How long `stop()` waits for a tick that is still running on a timer queue.
-    static let defaultStopWaitSeconds = 2.0
-    var stopWaitSeconds = defaultStopWaitSeconds
-
-    /// Waits until the feed and pull queues have finished the tick they are in, up to `stopWaitSeconds`
-    /// in all. A tick that outlasts that is left to finish by itself: the decoder is closed, so it hands
-    /// nothing on.
     private func waitForTicksToEnd() {
         let ended = DispatchGroup()
         for queue in [feedQueue, pullQueue] { queue.async(group: ended) {} }
         if ended.wait(timeout: .now() + stopWaitSeconds) == .timedOut {
-            EngineLog.emit("[DualLayerOutputRoute] a tick was still running \(String(format: "%.1f", stopWaitSeconds)) s after the "
-                           + "decoder closed (waiting for a GPU slot?); stopping without it", category: .engine)
+            EngineLog.emit(
+                "[DualLayerOutputRoute] a tick was still running \(String(format: "%.1f", stopWaitSeconds)) s after the "
+                + "decoder closed (waiting for a GPU slot?); stopping without it", category: .engine)
         }
     }
 
-    /// One line for the end of a session: what the route did, and whether it ever fell back.
     var summary: String {
-        lock.lock(); defer { lock.unlock() }
-        return "summary: fed=\(fedCount) pulled=\(pulledCount) composed=\(composedSubmitted) "
-            + "baseLayerOnly=\(fallbackCount) resyncs=\(resyncCount) stale=\(staleDropped) "
-            + "history=\(history.count) failedWrites=\(history.failedWrites)"
+        lock.withLock {
+            "summary: fed=\(shared.fedCount) pulled=\(shared.pulledCount) composed=\(shared.composedSubmitted) "
+                + "baseLayerOnly=\(shared.fallbackCount) resyncs=\(shared.resyncCount) stale=\(shared.staleDropped) "
+                + "history=\(history.count) failedWrites=\(history.failedWrites)"
+        }
     }
 
-    /// Counters for tests and probes.
     var counters: (fed: Int, pulled: Int, composed: Int, fallback: Int, resyncs: Int, stale: Int) {
-        lock.lock(); defer { lock.unlock() }
-        return (fedCount, pulledCount, composedSubmitted, fallbackCount, resyncCount, staleDropped)
+        lock.withLock {
+            (shared.fedCount, shared.pulledCount, shared.composedSubmitted,
+             shared.fallbackCount, shared.resyncCount, shared.staleDropped)
+        }
     }
 
     func setVideoGravity(_ gravity: AVLayerVideoGravity) {
@@ -348,110 +236,139 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         DispatchQueue.main.async { layer.videoGravity = gravity }
     }
 
-    // MARK: - Clock and seeks
+    // MARK: - Clock, events & scheduling
 
-    /// The item timebase's time and effective rate. The timebase is thread-safe; the player and the item
-    /// are not read here.
     private func readClock() -> OutputRouteClockSample? {
         if let clockOverride { return clockOverride() }
-        lock.lock()
-        let timebase = timebaseSource
-        let isStopped = stopped
-        lock.unlock()
-        guard !isStopped, let timebase else { return nil }
-        let time = CMTimebaseGetTime(timebase)
-        guard time.isNumeric else { return nil }
-        return .init(seconds: time.seconds, rate: CMTimebaseGetEffectiveRate(timebase))
+        guard let tb: CMTimebase = lock.withLock({ shared.stopped ? nil : shared.timebaseSource }) else { return nil }
+        let time = CMTimebaseGetTime(tb)
+        return time.isNumeric ? .init(seconds: time.seconds, rate: CMTimebaseGetEffectiveRate(tb)) : nil
     }
 
-    /// The player reported a discontinuous change of the item's time (a seek, either way, any distance).
-    /// Also the entry the tests use. Safe from any thread.
-    func clockDidJump() {
-        lock.lock()
-        jumpMark &+= 1
-        lastActivity = ProcessInfo.processInfo.systemUptime
-        lock.unlock()
+    func clockDidJump() { noteActivity(bumpJump: true) }
+    private func notePlayerActivity() { noteActivity(bumpJump: false) }
+
+    private func noteActivity(bumpJump: Bool) {
+        let needsTimebase = lock.withLock { () -> Bool in
+            if bumpJump { shared.jumpMark &+= 1 }
+            guard !shared.stopped else { return false }
+            shared.lastActivity = ProcessInfo.processInfo.systemUptime
+            wakeLocked(feed: true, pull: true)
+            return shared.childTimebase == nil
+        }
+        if needsTimebase { Task { @MainActor [weak self] in self?.bindTimebaseOnMain() } }
     }
 
-    /// True while the timers should run at full rate: playing, or shortly after something happened.
-    private func wantsFastTicks(rate: Double) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        let now = ProcessInfo.processInfo.systemUptime
-        if rate > 0 { lastActivity = now; return true }
-        return now - lastActivity < Self.idleAfterSeconds
+    private func wakeLocked(feed: Bool = false, pull: Bool = false) {
+        guard !shared.stopped else { return }
+        if feed, let t = shared.feedTimer {
+            shared.feedWakeSeq &+= 1; t.schedule(deadline: .now(), repeating: .never, leeway: .milliseconds(1))
+        }
+        if pull, let t = shared.pullTimer {
+            shared.pullWakeSeq &+= 1; t.schedule(deadline: .now(), repeating: .never, leeway: .milliseconds(1))
+        }
+    }
+
+    private func scheduleNext(feed: Bool, after delay: TimeInterval?, ifSeq seq: UInt64) {
+        guard let delay else { return }
+        lock.withLock { () -> Void in
+            guard !shared.stopped else { return }
+            let timer = feed ? shared.feedTimer : shared.pullTimer
+            let currentSeq = feed ? shared.feedWakeSeq : shared.pullWakeSeq
+            guard let timer, currentSeq == seq else { return }
+            let ms = max(1, Int((delay * 1000).rounded()))
+            timer.schedule(deadline: .now() + .milliseconds(ms), repeating: .never,
+                           leeway: .milliseconds(min(max(1, ms / 4), 10)))
+        }
+    }
+
+    private func wantsPausedSettle() -> Bool {
+        lock.withLock { ProcessInfo.processInfo.systemUptime - shared.lastActivity < Self.idleAfterSeconds }
     }
 
     // MARK: - AVPlayer binding (main thread)
 
-    /// Attaches the video output and the timebase to whatever item the player holds now.
     @MainActor
     private func attachOnMain() {
-        lock.lock()
-        let isStopped = stopped
-        let player = self.player
-        let attached = self.item
-        lock.unlock()
-        guard !isStopped, let player, let current = player.currentItem else { return }
+        let (isStopped, player, attached) = lock.withLock { (shared.stopped, shared.player, shared.item) }
+        guard !isStopped, let player, let current = player.currentItem else {
+            timebaseRetryTask?.cancel(); timebaseRetryTask = nil
+            return
+        }
         if attached !== current {
+            timebaseRetryTask?.cancel(); timebaseRetryTask = nil
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true,
             ])
-            // Public API: AVPlayer decodes and times the item but does not draw it.
             output.suppressesPlayerRendering = true
             current.add(output)
-            lock.lock()
-            let oldOutput = self.output
-            let oldObserver = jumpObserver
-            lock.unlock()
+            let (oldOutput, oldObserver) = lock.withLock { (shared.output, shared.jumpObserver) }
+            itemStatusObservation?.invalidate()
             if let attached, let oldOutput { attached.remove(oldOutput) }
             if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
             let observer = NotificationCenter.default.addObserver(
                 forName: AVPlayerItem.timeJumpedNotification, object: current, queue: nil
             ) { [weak self] _ in self?.clockDidJump() }
-            lock.lock()
-            item = current
-            self.output = output
-            frameSource = VideoOutputFrameSource(output)
-            childTimebase = nil
-            timebaseSource = nil
-            jumpObserver = observer
-            lock.unlock()
-            // A replacement item is a new position: the same flush a seek asks for. The first item has nothing
-            // fed yet, so there is nothing to flush.
+            itemStatusObservation = current.observe(\.status, options: [.initial]) { [weak self] _, _ in
+                self?.notePlayerActivity()
+            }
+            lock.withLock {
+                shared.item = current; shared.output = output; shared.frameSource = VideoOutputFrameSource(output)
+                shared.childTimebase = nil; shared.timebaseSource = nil; shared.jumpObserver = observer
+            }
             if attached != nil { clockDidJump() }
         }
-        // The item's timebase appears once it has a player; the display layer follows it from then on.
-        lock.lock()
-        let needsTimebase = childTimebase == nil
-        lock.unlock()
-        if needsTimebase, let source = current.timebase {
-            var child: CMTimebase?
-            if CMTimebaseCreateWithSourceTimebase(allocator: kCFAllocatorDefault, sourceTimebase: source,
-                                                  timebaseOut: &child) == noErr, let child {
-                // A new child is stopped and at zero. Rate 1 makes it run as its source does, and the anchor
-                // makes its time the source's, so a pause, a rate change or a seek of the item moves both.
-                let now = CMTimebaseGetTime(source)
-                CMTimebaseSetAnchorTime(child, timebaseTime: now, immediateSourceTime: now)
-                CMTimebaseSetRate(child, rate: 1)
-                lock.lock()
-                childTimebase = child
-                timebaseSource = source
-                lock.unlock()
-                renderer?.displayLayer.controlTimebase = child
-            }
+        bindTimebaseOnMain()
+    }
+
+    @MainActor
+    private func bindTimebaseOnMain() {
+        let (isStopped, current, needs) = lock.withLock { (shared.stopped, shared.item, shared.childTimebase == nil) }
+        guard !isStopped, needs, let current, current.status != .failed else {
+            timebaseRetryTask?.cancel(); timebaseRetryTask = nil
+            return
         }
+        guard let source = current.timebase else {
+            if timebaseRetryTask == nil {
+                let targetID = ObjectIdentifier(current)
+                timebaseRetryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard let self, !Task.isCancelled else { return }
+                    self.timebaseRetryTask = nil
+                    let stillPending = self.lock.withLock { () -> Bool in
+                        !self.shared.stopped && self.shared.childTimebase == nil
+                            && self.shared.item.map(ObjectIdentifier.init) == targetID
+                    }
+                    if stillPending { self.bindTimebaseOnMain() }
+                }
+            }
+            return
+        }
+        timebaseRetryTask?.cancel(); timebaseRetryTask = nil
+        var child: CMTimebase?
+        guard CMTimebaseCreateWithSourceTimebase(
+            allocator: kCFAllocatorDefault, sourceTimebase: source, timebaseOut: &child
+        ) == noErr, let child else { return }
+        let now = CMTimebaseGetTime(source)
+        CMTimebaseSetAnchorTime(child, timebaseTime: now, immediateSourceTime: now)
+        CMTimebaseSetRate(child, rate: 1)
+        lock.withLock {
+            shared.childTimebase = child; shared.timebaseSource = source
+            shared.lastActivity = ProcessInfo.processInfo.systemUptime
+            wakeLocked(feed: true, pull: true)
+        }
+        renderer?.displayLayer.controlTimebase = child
     }
 
     // MARK: - VideoPacketTapReceiver
 
     func tapDidStart(codecpar: UnsafePointer<AVCodecParameters>, timeBase: AVRational, epoch: UInt64) {
-        lock.lock()
-        let alreadyOpen = opened
-        opened = true
-        lock.unlock()
-        guard !alreadyOpen, let concreteDecoder else { return }
+        let alreadyOpen = lock.withLock { () -> Bool in let was = shared.opened; shared.opened = true; return was }
+        guard !alreadyOpen else { return }
+        defer { lock.withLock { wakeLocked(feed: true) } }
+        guard let concreteDecoder else { return }
         do {
             try concreteDecoder.openExternalBaseLayer(
                 codecpar: codecpar, timeBase: AVRational(num: 1, den: 90000), frameRate: 1 / frameInterval,
@@ -472,19 +389,20 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
               item: unit.item, decode: unit.decode, epoch: unit.epoch, isKeyframe: unit.isKeyframe)
     }
 
-    /// Appends one source packet to the history. A packet the history could not store is a hole in the
-    /// enhancement layer: its frame, and any run of them, goes out as the base layer.
     func store(_ bytes: UnsafeRawBufferPointer, item: CMTime, decode: CMTime, epoch: UInt64, isKeyframe: Bool) {
-        guard history.append(bytes, item: item, decode: decode, epoch: epoch, isKeyframe: isKeyframe) == nil else { return }
+        if history.append(bytes, item: item, decode: decode, epoch: epoch, isKeyframe: isKeyframe) != nil {
+            lock.withLock { if shared.feedNeedsData { wakeLocked(feed: true) } }
+            return
+        }
         let failed = history.failedWrites
-        lock.lock()
-        let first = failedWritesLogged == 0 && failed > 0
-        failedWritesLogged = failed
-        lock.unlock()
+        let first = lock.withLock { () -> Bool in
+            let isFirst = shared.failedWritesLogged == 0 && failed > 0
+            shared.failedWritesLogged = failed
+            return isFirst
+        }
         if first {
             EngineLog.emit("[DualLayerOutputRoute] the packet history could not store a packet (disk full?); "
-                           + "frames without their enhancement layer play as the base layer",
-                           category: .swPlayback)
+                           + "frames without their enhancement layer play as the base layer", category: .swPlayback)
         }
     }
 
@@ -492,116 +410,95 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
 
     private var feedLead: Double { Self.pullAheadSeconds + Self.feedLeadFrames * frameInterval }
 
-    /// One feed step. Internal so the tests can drive it without timers.
     func feedTick() {
-        guard let sample = readClock() else { return }
+        let (isStopped, seq, isOpen, mark) = lock.withLock {
+            (shared.stopped, shared.feedWakeSeq, shared.opened, shared.jumpMark)
+        }
+        guard !isStopped, let sample = readClock() else { return }
         let clock = sample.seconds
-        adaptCadence(timer: feedTimer, fast: &feedFast, rate: sample.rate)
-        lock.lock()
-        let isOpen = opened
-        let mark = jumpMark
-        lock.unlock()
-        guard isOpen else { return }
-        if mark != handledJumpMark {
-            handledJumpMark = mark
-            beginResync(flushing: true, floor: 0)
-        } else if state == .following, clockIsFarFromFeed(clock) {
+        guard isOpen else {
+            scheduleNext(feed: true, after: sample.rate > 0 ? frameInterval : nil, ifSeq: seq)
+            return
+        }
+        if mark != feedState.handledJumpMark {
+            feedState.handledJumpMark = mark; beginResync(flushing: true, floor: 0)
+        } else if feedState.state == .following, clockIsFarFromFeed(clock) {
             beginResync(flushing: true, floor: 0)
         }
-        if state != .following { tryRestart(clock: clock) }
-        if state == .following { feedPackets(clock: clock) }
+        if feedState.state != .following { tryRestart(clock: clock) }
+        let fedAny = feedState.state == .following ? feedPackets(clock: clock) : false
+        let nextEntry = feedState.state == .following ? feedState.nextSeq.flatMap { history.entry(seq: $0) } : nil
+        let caughtUp = feedState.state == .following && (nextEntry.map { $0.item > clock + feedLead } ?? false)
+        lock.withLock {
+            shared.feedNeedsData = !caughtUp
+            if sample.rate > 0 { shared.lastActivity = ProcessInfo.processInfo.systemUptime }
+            if fedAny && shared.pullWaitingForFeed { wakeLocked(pull: true) }
+        }
+        let delay: TimeInterval? = sample.rate > 0
+            ? (nextEntry.map { min(max(($0.item - feedLead - clock) / sample.rate, min(frameInterval * 0.5, 0.012)), frameInterval) }
+                ?? min(max(frameInterval / max(sample.rate, 0.25), 0.012), 0.05))
+            : (caughtUp || !wantsPausedSettle() ? nil : max(frameInterval, 0.05))
+        scheduleNext(feed: true, after: delay, ifSeq: seq)
     }
 
     private func clockIsFarFromFeed(_ clock: Double) -> Bool {
-        guard let seq = nextSeq, let last = lastFedItem else { return false }
+        guard let seq = feedState.nextSeq, let last = feedState.lastFedItem else { return false }
         if clock < last - feedLead - Self.jumpSeconds { return true }
-        // Ahead of the feed with newer packets waiting means the feed fell behind; with none waiting it is
-        // the producer that has not reached the clock yet, and the pull side shows the base layer meanwhile.
-        if clock > last + Self.jumpSeconds, let waiting = history.entry(seq: seq), waiting.item <= clock + feedLead { return true }
-        return false
+        return clock > last + Self.jumpSeconds && (history.entry(seq: seq).map { $0.item <= clock + feedLead } ?? false)
     }
 
-    /// Drops the feed position and everything composed for the old one. `flushing` also empties the
-    /// composer and the display layer (the first start has nothing to empty).
     private func beginResync(flushing: Bool, floor: UInt64) {
-        restartFloor = floor
+        feedState.restartFloor = floor
         if flushing {
-            // The decoder first: once its epoch moved, a composed frame still in flight is dropped, so
-            // nothing of the old position reaches the display layer after the flush below.
             decoder.flush()
-            deliverLock.lock()
-            lock.lock()
-            generation &+= 1
-            coverage = .pending
-            lock.unlock()
-            sink.flushOutput(removingDisplayedImage: false)
-            deliverLock.unlock()
+            deliverLock.withLock {
+                lock.withLock { shared.generation &+= 1; shared.coverage = .pending }
+                sink.flushOutput(removingDisplayedImage: false)
+            }
         }
-        lock.lock()
-        resyncCount += 1
-        fedItems.removeAll()
-        lock.unlock()
-        state = .needsRestart
-        nextSeq = nil
-        lastFedItem = nil
-        lastLookupNewest = nil
-        lastLookupClock = nil
-    }
-
-    private func setCoverage(_ value: Coverage) {
-        lock.lock(); coverage = value; lock.unlock()
+        lock.withLock { shared.resyncCount += 1; shared.fedItems.removeAll() }
+        feedState.state = .needsRestart; feedState.nextSeq = nil; feedState.lastFedItem = nil
+        feedState.lastLookupNewest = nil; feedState.lastLookupClock = nil
     }
 
     private func tryRestart(clock: Double) {
-        // An uncovered position is looked up again only when something changed: a packet arrived, or the
-        // clock moved on. Otherwise the answer would be the same.
         let newest = history.newestSeq
-        if state == .uncovered, newest == lastLookupNewest, let last = lastLookupClock, abs(clock - last) < 0.25 { return }
-        lastLookupNewest = newest
-        lastLookupClock = clock
-        let point = history.restartPoint(atOrBefore: clock, notBefore: restartFloor)
-            ?? history.restartPoint(atOrBefore: clock + 0.5, notBefore: restartFloor).flatMap { $0.item - clock <= 0.5 ? $0 : nil }
+        if feedState.state == .uncovered, newest == feedState.lastLookupNewest,
+           let last = feedState.lastLookupClock, abs(clock - last) < 0.25 { return }
+        feedState.lastLookupNewest = newest; feedState.lastLookupClock = clock
+        let point = history.restartPoint(atOrBefore: clock, notBefore: feedState.restartFloor)
+            ?? history.restartPoint(atOrBefore: clock + 0.5, notBefore: feedState.restartFloor).flatMap { $0.item - clock <= 0.5 ? $0 : nil }
         guard let point else {
-            // An empty history has not been written to yet (the start); anything else that holds nothing at
-            // the clock is a position the history does not cover.
-            guard newest != nil else { state = .needsRestart; return }
-            state = .uncovered
-            setCoverage(.uncovered)
-            if !uncoveredLogged {
-                uncoveredLogged = true
+            guard newest != nil else { feedState.state = .needsRestart; return }
+            feedState.state = .uncovered
+            lock.withLock { shared.coverage = .uncovered }
+            if !feedState.uncoveredLogged {
+                feedState.uncoveredLogged = true
                 EngineLog.emit(
                     "[DualLayerOutputRoute] no held keyframe for \(String(format: "%.2f", clock))s "
                     + "(history \(history.coveredSeconds.map { "\(Int($0.lowerBound))-\(Int($0.upperBound))s" } ?? "empty")); "
-                    + "base layer only until the playhead reaches packets the history holds",
-                    category: .swPlayback)
+                    + "base layer only until the playhead reaches packets the history holds", category: .swPlayback)
             }
             return
         }
-        uncoveredLogged = false
-        state = .following
-        nextSeq = point.seq
-        lastFedItem = nil
-        setCoverage(.covered)
+        feedState.uncoveredLogged = false; feedState.state = .following
+        feedState.nextSeq = point.seq; feedState.lastFedItem = nil
+        lock.withLock { shared.coverage = .covered }
     }
 
-    private func feedPackets(clock: Double) {
-        guard var seq = nextSeq else { return }
-        var guardCount = 0
-        while guardCount < 64, let entry = history.entry(seq: seq), entry.item <= clock + feedLead {
-            guardCount += 1
-            if let last = lastFedItem, abs(entry.item - last) > Self.jumpSeconds {
-                // The next packet written is from somewhere else (a producer restart, or a stretch the
-                // history never stored): the enhancement-layer stream is not continuous, so the composer
-                // starts again at a keyframe past the gap, and the clock decides which.
-                beginResync(flushing: true, floor: entry.seq)
-                return
+    private func feedPackets(clock: Double) -> Bool {
+        guard var seq = feedState.nextSeq else { return false }
+        var fedAny = false
+        for _ in 0..<64 {
+            guard let entry = history.entry(seq: seq), entry.item <= clock + feedLead else { break }
+            if let last = feedState.lastFedItem, abs(entry.item - last) > Self.jumpSeconds {
+                beginResync(flushing: true, floor: entry.seq); return fedAny
             }
-            guard let data = history.read(entry) else { beginResync(flushing: true, floor: 0); return }
+            guard let data = history.read(entry) else { beginResync(flushing: true, floor: 0); return fedAny }
             feed(entry: entry, data: data)
-            seq += 1
-            nextSeq = seq
-            lastFedItem = entry.item
+            fedAny = true; seq += 1; feedState.nextSeq = seq; feedState.lastFedItem = entry.item
         }
+        return fedAny
     }
 
     private func feed(entry: VideoPacketHistory.Entry, data: Data) {
@@ -610,109 +507,86 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         defer { trackedPacketFree(&owned) }
         guard av_new_packet(packet, Int32(data.count)) >= 0, let target = packet.pointee.data else { return }
         data.withUnsafeBytes { memcpy(target, $0.baseAddress!, data.count) }
-        let ticks = Int64((entry.item * 90000).rounded())
-        packet.pointee.pts = ticks
+        packet.pointee.pts = Int64((entry.item * 90000).rounded())
         packet.pointee.dts = Int64((entry.decode * 90000).rounded())
         packet.pointee.flags = entry.isKeyframe ? AV_PKT_FLAG_KEY : 0
         decoder.decode(packet: packet, epoch: nil)
-        lock.lock()
-        fedCount += 1
-        fedItems.append(entry.item)
-        if fedItems.count > 160 { fedItems.removeFirst(fedItems.count - 160) }
-        lock.unlock()
+        lock.withLock {
+            shared.fedCount += 1; shared.fedItems.append(entry.item)
+            if shared.fedItems.count > 160 { shared.fedItems.removeFirst(shared.fedItems.count - 160) }
+        }
     }
 
     // MARK: - Pull (base layer)
 
-    private func hasFedPacket(near seconds: Double) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return fedItems.contains { abs($0 - seconds) <= frameInterval * 0.7 }
-    }
-
-    /// One pull step. Internal so the tests can drive it without timers.
     func pullTick() {
-        guard let sample = readClock() else { return }
-        adaptCadence(timer: pullTimer, fast: &pullFast, rate: sample.rate)
-        lock.lock()
-        let source = frameSource
-        let gen = generation
-        let currentCoverage = coverage
-        lock.unlock()
-        guard let source else { return }
-        if gen != pullGeneration {
-            pullGeneration = gen
-            cursor = nil
-            waitingSince = nil
-            degraded = false
+        let (isStopped, seq, source, gen, currentCoverage) = lock.withLock {
+            (shared.stopped, shared.pullWakeSeq, shared.frameSource, shared.generation, shared.coverage)
         }
-        let clock = sample.seconds
-        let limit = clock + Self.pullAheadSeconds
-        var guardCount = 0
-        while guardCount < 8 {
-            guardCount += 1
-            // The next frame is one interval past the last. A frame that is already due (the pull fell
-            // behind the clock) is taken at the clock instead. A frame not decoded yet is waited for, never
-            // replaced by a later one, which would skip the frames between.
-            let probe = max(cursor.map { $0 + frameInterval * 1.2 } ?? clock, clock)
-            if probe > limit { return }
+        guard !isStopped, let sample = readClock(), let source else { return }
+        if gen != pullState.generation { pullState = PullCursor(generation: gen) }
+        let clock = sample.seconds, limit = clock + Self.pullAheadSeconds
+        var exit: PullExit = .batchCap
+        for _ in 0..<8 {
+            let probe = max(pullState.cursor.map { $0 + frameInterval * 1.2 } ?? clock, clock)
+            if probe > limit { exit = .windowFull(probe); break }
             let time = CMTime(seconds: probe, preferredTimescale: 90000)
-            // Compose a frame whose packet was fed. One without it waits for the feed, but only so long: an
-            // uncovered position goes out as AVPlayer's frame at once, and so does any frame whose packet is
-            // still missing `lateFrameSeconds` later (a packet the history never stored, a feed that fell
-            // behind). Once one has, the next unfed ones do not wait again until a fed one shows up.
-            let composes = hasFedPacket(near: probe)
+            let composes: Bool = lock.withLock { shared.fedItems.contains { abs($0 - probe) <= frameInterval * 0.7 } }
             if composes {
-                waitingSince = nil
-                degraded = false
-            } else if currentCoverage != .uncovered && !degraded {
-                let since = waitingSince ?? clock
-                waitingSince = since
-                if clock - since <= Self.lateFrameSeconds { return }
-                degraded = true
+                pullState.waitingSince = nil; pullState.degraded = false
+            } else if currentCoverage != .uncovered && !pullState.degraded {
+                let since = pullState.waitingSince ?? clock
+                pullState.waitingSince = since
+                if clock - since <= Self.lateFrameSeconds { exit = .waitingForFeed; break }
+                pullState.degraded = true
             }
-            guard source.hasNewFrame(at: time) else { return }
-            // The epoch is read before the frame is taken: a flush after this point makes it stale.
+            guard source.hasNewFrame(at: time) else { exit = .waitingForFrame; break }
             let epoch = decoder.feedEpoch
-            guard let (buffer, display) = source.copyFrame(at: time) else { return }
+            guard let (buffer, display) = source.copyFrame(at: time) else { exit = .waitingForFrame; break }
             let seconds = display.seconds
-            if let cursor, seconds <= cursor { continue }
+            if let cursor = pullState.cursor, seconds <= cursor { continue }
             if seconds < clock - 0.75 || seconds > clock + 1.5 {
-                // Left over from before a seek: it belongs to another position.
-                lock.lock(); staleDropped += 1; lock.unlock()
-                continue
+                lock.withLock { shared.staleDropped += 1 }; continue
             }
-            cursor = seconds
+            pullState.cursor = seconds
             if composes {
-                lock.lock(); pulledCount += 1; composedSubmitted += 1; lock.unlock()
+                lock.withLock { shared.pulledCount += 1; shared.composedSubmitted += 1 }
                 decoder.submitBaseLayerFrame(buffer, pts: display, hdr10Data: nil, epoch: epoch)
             } else {
                 deliverBaseLayer(buffer, display: display, generation: gen)
             }
         }
+        lock.withLock {
+            if case .waitingForFeed = exit { shared.pullWaitingForFeed = true } else { shared.pullWaitingForFeed = false }
+            if sample.rate > 0 { shared.lastActivity = ProcessInfo.processInfo.systemUptime }
+        }
+        scheduleNext(feed: false, after: pullDelay(exit: exit, rate: sample.rate, limit: limit), ifSeq: seq)
     }
 
-    /// Hands AVPlayer's own frame to the display layer. Its attachments are the player's: the 8.1 RPU of the
-    /// stream the engine serves, or none, never a composed picture's.
+    private func pullDelay(exit: PullExit, rate: Double, limit: Double) -> TimeInterval? {
+        if rate > 0 {
+            switch exit {
+            case .batchCap: return 0.004
+            case .windowFull(let nextProbe): return min(max((nextProbe - limit) / rate, 0.008), frameInterval)
+            case .waitingForFeed, .waitingForFrame: return min(max(frameInterval * 0.5, 0.010), 0.025)
+            }
+        }
+        switch exit {
+        case .windowFull: return nil
+        case .batchCap: return 0.008
+        case .waitingForFeed, .waitingForFrame: return wantsPausedSettle() ? max(frameInterval, 0.04) : nil
+        }
+    }
+
     private func deliverBaseLayer(_ buffer: CVPixelBuffer, display: CMTime, generation gen: UInt64) {
-        deliverLock.lock()
-        lock.lock()
-        let current = generation == gen && !stopped
-        if current { pulledCount += 1; fallbackCount += 1 }
-        lock.unlock()
-        if current { sink.enqueue(pixelBuffer: buffer, pts: display, hdr10PlusData: nil) }
-        deliverLock.unlock()
-    }
-
-    // MARK: - Cadence
-
-    /// Runs the timers at full rate while the picture can change and at a low rate while paused and quiet.
-    private func adaptCadence(timer: DispatchSourceTimer?, fast: inout Bool, rate: Double) {
-        guard clockOverride == nil, let timer else { return }
-        let wantFast = wantsFastTicks(rate: rate)
-        guard wantFast != fast else { return }
-        fast = wantFast
-        timer.schedule(deadline: .now(), repeating: wantFast ? Self.activeTick : Self.idleTick,
-                       leeway: .milliseconds(wantFast ? 1 : 20))
+        deliverLock.withLock {
+            let current = lock.withLock { () -> Bool in
+                let ok = shared.generation == gen && !shared.stopped
+                if ok { shared.pulledCount += 1; shared.fallbackCount += 1 }
+                return ok
+            }
+            if current { sink.enqueue(pixelBuffer: buffer, pts: display, hdr10PlusData: nil) }
+        }
     }
 }
 #endif

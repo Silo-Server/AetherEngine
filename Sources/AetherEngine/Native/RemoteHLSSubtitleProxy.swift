@@ -1,132 +1,330 @@
 import Foundation
 
-/// Stands a loopback origin in front of a remote HLS master for subtitles, TLS, or authorization.
-///
-/// #316: host-declared sidecars can only be declared as legible renditions through a playlist, so the
-/// engine writes a master of its own, without moving a single media byte off the origin.
-///
-/// AE#495: a host has answered `EngineTLS.serverTrustEvaluator`, and AVPlayer asks no delegate about a
-/// certificate inside its own networking, so the media has to move onto a session the engine owns. An
-/// `HLSOriginRelay` mounted on the same server does that.
-///
-/// A refreshable `HTTPRequestAuthorization` also requires the relay: every upstream request must
-/// consult the host, including requests AVPlayer would otherwise make with frozen asset headers.
-///
-/// These compose. With subtitles and a relay, the master carries the injected renditions AND its variants come back
-/// through the relay, so a self-signed origin with sidecars gets both rather than choosing. With only
-/// the relay there are no tracks and no provider, and the player is pointed straight at the relay.
-///
-/// The #316 sequence is deliberately cheap and entirely optional. Two playlist GETs (the master, then
-/// one variant for the program duration and the VOD verdict), a rewrite, a socket. Anything that does
-/// not line up, and the sidecars stay overlay-only exactly as before. A load is never failed over a
-/// subtitle feature. A refusal with a relay wanted still stands the relay up on its own, because the
-/// media has nowhere else to go. `RemoteHLSTimestampAnchor` reads the segment head for the
-/// rendition's `X-TIMESTAMP-MAP` off the load path.
-///
-/// AE#1122: the variant it fetched is served to AVPlayer from here too, so AVPlayer does not fetch it a
-/// second time (0.8 to 1.8 s per fetch on a Jellyfin transcode). And on a resume, the first answer for
-/// that variant waits until the origin has been asked for the resume segment (`RemoteHLSResumeWarm`).
-enum RemoteHLSSubtitleProxy {
+// MARK: - Resume Segment Warm (AE#1122)
 
-    /// A standing stand-in: the caller plays `masterURL` and owns the teardown.
-    struct Prepared {
-        let server: HLSLocalServer
-        let provider: RemoteHLSSubtitleProvider?
-        let masterURL: URL
-        /// The NAME the served master declares for each injected track, in track order (audit NAT-2).
-        var renditionNames: [String] = []
+enum RemoteHLSResumeWarm {
+    static let waitSeconds: TimeInterval = 8
+    struct Target: Equatable { let index: Int; let url: URL }
+    enum Outcome: Equatable { case answered(status: Int, seconds: Double), failed(String, seconds: Double) }
 
-        /// False when the relay stands alone and nothing was injected.
-        var servesSubtitleRenditions: Bool { provider != nil }
+    static func target(startPosition: Double?, playlist: HLSMediaPlaylist, playlistURL: URL, variantCount: Int) -> Target? {
+        guard let startPosition, startPosition.isFinite, startPosition > 0,
+              playlist.hasEndList, playlist.hasMap, variantCount == 1 else { return nil }
+        var segStart = 0.0
+        for (index, segment) in playlist.segments.enumerated() {
+            let segEnd = segStart + segment.duration
+            if startPosition < segEnd {
+                guard index > 0, segment.byteRange == nil,
+                      let url = HLSPlaylistParser.resolve(uri: segment.uri, against: playlistURL) else { return nil }
+                return Target(index: index, url: url)
+            }
+            segStart = segEnd
+        }
+        return nil
+    }
 
-        func tearDown() {
-            provider?.cancelFill()
-            server.stop()
-            server.relay?.stop()
+    static func warm(_ target: Target, headers: [String: String], waitSeconds: TimeInterval = waitSeconds) async -> Outcome {
+        let session = RemoteHLSHTTP.makeSession(requestTimeout: waitSeconds, resourceTimeout: waitSeconds)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(engineURL: target.url)
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        let started = Date()
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            bytes.task.cancel()
+            return .answered(status: (response as? HTTPURLResponse)?.statusCode ?? 0, seconds: Date().timeIntervalSince(started))
+        } catch {
+            return .failed("\(error.localizedDescription)", seconds: Date().timeIntervalSince(started))
         }
     }
 
-    enum Refusal: Error, Equatable {
-        case fetchFailed(String)
-        /// No EXT-X-ENDLIST: a live or still-growing playlist. The whole-program WebVTT shape the
-        /// renditions use describes a finished program, so live keeps the overlay.
-        case notVOD
-        case unusablePlaylist(String)
-        case serverUnavailable(String)
+    final class Gate: @unchecked Sendable {
+        let target: Target
+        private let headers: [String: String], waitSeconds: TimeInterval, startPosition: Double
+        private let lock = NSLock(), done = DispatchGroup()
+        private var task: Task<Void, Never>? = nil, cancelled = false
+
+        init(target: Target, headers: [String: String], startPosition: Double,
+             waitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds) {
+            self.target = target; self.headers = headers; self.startPosition = startPosition; self.waitSeconds = waitSeconds
+        }
+
+        func passThrough(userAgent: String?) {
+            lock.withLock { () -> Void in
+                guard task == nil, !cancelled else { return }
+                var hdrs = self.headers
+                if let userAgent, !userAgent.isEmpty {
+                    hdrs = hdrs.filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+                    hdrs["User-Agent"] = userAgent
+                }
+                let resolvedHeaders = hdrs
+                let target = self.target, waitSeconds = self.waitSeconds, position = startPosition
+                done.enter()
+                task = Task { [done] in
+                    let outcome = await RemoteHLSResumeWarm.warm(target, headers: resolvedHeaders, waitSeconds: waitSeconds)
+                    RemoteHLSResumeWarm.log(outcome, target: target, startPosition: position)
+                    done.leave()
+                }
+            }
+            _ = done.wait(timeout: .now() + waitSeconds + 0.5)
+        }
+
+        func cancel() {
+            let current = lock.withLock { () -> Task<Void, Never>? in cancelled = true; return task }
+            current?.cancel()
+        }
     }
 
-    /// Whole-operation budget. A slow origin must not add itself to time-to-first-frame; the fetches
-    /// here are playlist-sized and run against the same origin AVPlayer is about to open anyway.
-    static let budgetSeconds: TimeInterval = 5
+    static func log(_ outcome: Outcome, target: Target, startPosition: Double) {
+        let pos = String(format: "%.1f", startPosition)
+        switch outcome {
+        case .answered(let status, let seconds):
+            EngineLog.emit("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) answered HTTP \(status) after \(String(format: "%.2f", seconds)) s; the variant goes out now, so the player asks for the init after the job runs at the resume point", category: .engine)
+        case .failed(let reason, let seconds):
+            EngineLog.emit("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) did not answer (\(reason), \(String(format: "%.2f", seconds)) s); the variant goes out as before", category: .engine)
+        }
+    }
+}
 
-    static func prepare(originURL: URL,
-                        tracks: [RemoteHLSSubtitleProvider.Track],
-                        httpHeaders: [String: String],
-                        needsRelay: Bool,
-                        httpRequestAuthorization: HTTPRequestAuthorization? = nil,
-                        timelineOrigin: Double? = nil,
-                        resumeAt startPosition: Double? = nil,
+// MARK: - Subtitle Provider (#316, AE#984, AE#1122)
+
+final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
+    struct Track: Sendable { let externalID: Int; let source: ExternalSubtitleTrack }
+    private enum TimestampAnchor { case unprobed, probing, resolved(Double?) }
+
+    static let defaultVTTFillWaitSeconds: TimeInterval = 30
+
+    let tracks: [Track]
+    private(set) var staticMasterPlaylistBody: String? = nil, staticVariantPlaylistBody: String? = nil
+    private let programDuration: Double, stores: [NativeSubtitleCueStore]
+    private let defaultHeaders: [String: String], mediaURL: URL?, vttFillWaitSeconds: TimeInterval
+    private let fillQueue = ExternalSubtitleFillQueue(), anchorCond = NSCondition()
+    private var timestampAnchor = TimestampAnchor.unprobed, anchorTask: Task<Void, Never>? = nil
+    private var heldAnchorProbe: (@Sendable () async -> Double?)?
+    private var ready = false, variantServed = false, anchorRequested = false
+    private var servedUserAgent: String? = nil, resumeWarm: RemoteHLSResumeWarm.Gate? = nil
+
+    var variantUserAgent: String? { anchorCond.lock(); defer { anchorCond.unlock() }; return servedUserAgent }
+
+    init(tracks: [Track], masterBody: String, programDuration: Double, defaultHeaders: [String: String],
+         mediaURL: URL?, vttFillWaitSeconds: TimeInterval = defaultVTTFillWaitSeconds) {
+        self.tracks = tracks; self.staticMasterPlaylistBody = masterBody
+        self.programDuration = min(max(1, programDuration.isFinite ? programDuration : 1), RemoteHLSSubtitleProxy.maxProgramDurationSeconds)
+        self.defaultHeaders = defaultHeaders; self.mediaURL = mediaURL; self.vttFillWaitSeconds = vttFillWaitSeconds
+        self.stores = tracks.map { _ in NativeSubtitleCueStore() }
+    }
+
+    func setMasterPlaylistBody(_ body: String) { staticMasterPlaylistBody = body }
+    func setVariantPlaylistBody(_ body: String) { staticVariantPlaylistBody = body }
+    func setResumeWarm(_ gate: RemoteHLSResumeWarm.Gate) { resumeWarm = gate }
+
+    func servedVariantPlaylist(userAgent: String?) -> String? {
+        guard let body = staticVariantPlaylistBody else { return nil }
+        resumeWarm?.passThrough(userAgent: userAgent)
+        anchorCond.lock()
+        if let userAgent { servedUserAgent = userAgent }
+        variantServed = true; releaseAnchorIfNeededLocked()
+        anchorCond.unlock()
+        return body
+    }
+
+    static func renditions(for tracks: [Track]) -> [RemoteHLSMasterRewrite.Rendition] {
+        tracks.enumerated().map { ordinal, track in
+            RemoteHLSMasterRewrite.Rendition(
+                ordinal: ordinal, name: track.source.makeTrackInfo(id: track.externalID, fallbackNumber: ordinal + 1).name,
+                language: track.source.language, isForced: track.source.isForced, isSDH: track.source.isHearingImpaired)
+        }
+    }
+
+    func startFill(holdingUnpicked: Bool = false) {
+        fillQueue.start(Self.fillJobs(tracks: tracks, stores: stores, defaultHeaders: defaultHeaders, mediaURL: mediaURL),
+                        holdingUnpicked: holdingUnpicked)
+    }
+
+    func cancelFill() {
+        fillQueue.cancel(); resumeWarm?.cancel()
+        anchorCond.lock()
+        let probe = anchorTask
+        anchorTask = nil; heldAnchorProbe = nil; timestampAnchor = .unprobed
+        anchorCond.broadcast()
+        anchorCond.unlock()
+        probe?.cancel()
+    }
+
+    func startTimestampAnchorProbe(whenReady: Bool = false, _ probe: @escaping @Sendable () async -> Double?) {
+        anchorCond.lock(); defer { anchorCond.unlock() }
+        timestampAnchor = .probing
+        if whenReady && !ready { heldAnchorProbe = probe; releaseAnchorIfNeededLocked() }
+        else { launchAnchorProbeLocked(probe) }
+    }
+
+    private func releaseAnchorIfNeededLocked() {
+        guard ready || (variantServed && anchorRequested), let probe = heldAnchorProbe else { return }
+        heldAnchorProbe = nil; launchAnchorProbeLocked(probe)
+    }
+
+    private func launchAnchorProbeLocked(_ probe: @escaping @Sendable () async -> Double?) {
+        anchorTask = BlockingWork.detached(priority: .utility) { [weak self] in
+            let anchor = await probe()
+            guard !Task.isCancelled else { return }
+            self?.resolveTimestampAnchor(anchor)
+        }
+    }
+
+    private func resolveTimestampAnchor(_ anchor: Double?) {
+        anchorCond.lock(); timestampAnchor = .resolved(anchor); anchorCond.broadcast(); anchorCond.unlock()
+    }
+
+    func awaitTimestampAnchor() async {
+        anchorCond.lock(); let task = anchorTask; anchorCond.unlock()
+        await task?.value
+    }
+
+    private func anchorSnapshotLocked() -> (pending: Bool, held: Bool, seconds: Double?) {
+        anchorRequested = true; releaseAnchorIfNeededLocked()
+        switch timestampAnchor {
+        case .unprobed: return (false, false, nil)
+        case .probing: return (true, heldAnchorProbe != nil, nil)
+        case .resolved(let seconds): return (false, false, seconds)
+        }
+    }
+
+    func prioritizeFill(ordinal: Int) { if ordinal >= 0, ordinal < stores.count { fillQueue.prioritize(stores[ordinal]) } }
+
+    func releaseHeldFills() {
+        anchorCond.lock(); ready = true; releaseAnchorIfNeededLocked(); anchorCond.broadcast(); anchorCond.unlock()
+        fillQueue.releaseHeld()
+    }
+
+    func ordinal(forExternalID id: Int) -> Int? { tracks.firstIndex { $0.externalID == id } }
+    func renditionWasRefused(ordinal: Int) -> Bool { ordinal >= 0 && ordinal < stores.count ? stores[ordinal].wasRefusedWhilePending : false }
+
+    func renditionServe(ordinal: Int) -> NativeSubtitleCueStore.WholeProgramServe? {
+        guard ordinal >= 0, ordinal < stores.count else { return nil }
+        let serve = stores[ordinal].wholeProgramServe
+        if serve == .complete {
+            anchorCond.lock(); let pending = anchorSnapshotLocked().pending; anchorCond.unlock()
+            if pending { return .retryLater }
+        }
+        return serve
+    }
+
+    func awaitFill() async { await fillQueue.awaitIdle() }
+    var isFillFinished: Bool { stores.allSatisfy(\.isFinished) }
+    func allCueStarts() -> [(start: Double, text: String)] { stores.flatMap { $0.allCues().map { (start: $0.start, text: $0.text) } } }
+
+    static func fillJobs(tracks: [Track], stores: [NativeSubtitleCueStore],
+                         defaultHeaders: [String: String], mediaURL: URL?) -> [AetherEngine.ExternalSubtitleFillJob] {
+        struct Key: Hashable { let url: URL, headers: [String: String], authorizationID: ObjectIdentifier? }
+        var authByKey: [Key: HTTPRequestAuthorization] = [:], seqByKey: [Key: Bool] = [:]
+        var order: [Key] = [], targetsByKey: [Key: [AetherEngine.ExternalSubtitleFillJob.Target]] = [:], hintByKey: [Key: String] = [:]
+        for (ordinal, track) in tracks.enumerated() where ordinal < stores.count {
+            stores[ordinal].setExternalTimelineOffsetSeconds(track.source.nativeTimelineOffsetSeconds)
+            let key = Key(url: track.source.url,
+                          headers: AetherEngine.resolvedSubtitleHeaders(for: track.source.url, explicit: track.source.httpHeaders,
+                                                                        mediaURL: mediaURL, mediaHeaders: defaultHeaders),
+                          authorizationID: track.source.httpRequestAuthorization.map(ObjectIdentifier.init))
+            authByKey[key] = track.source.httpRequestAuthorization
+            seqByKey[key] = (seqByKey[key] ?? true) && track.source.readsSequentially
+            if targetsByKey[key] == nil { order.append(key) }
+            targetsByKey[key, default: []].append(.init(streamIndex: track.source.sourceStreamIndex, store: stores[ordinal], language: track.source.language))
+            if hintByKey[key] == nil, let hint = track.source.formatHint { hintByKey[key] = hint }
+        }
+        return order.map {
+            AetherEngine.ExternalSubtitleFillJob(url: $0.url, headers: $0.headers, httpRequestAuthorization: authByKey[$0],
+                                                 targets: targetsByKey[$0] ?? [], sequentialSource: seqByKey[$0] ?? false, formatHint: hintByKey[$0])
+        }
+    }
+
+    // MARK: - HLSSegmentProvider
+
+    func initSegment() -> Data? { nil }
+    func mediaSegment(at index: Int) -> Data? { nil }
+    var segmentCount: Int { 0 }
+    func notePlaylistBuild() -> (visibleCount: Int, firstVisible: Int, refreshCounter: Int, endlistAdded: Bool, discontinuitySequence: Int) { (1, 0, 0, true, 0) }
+    func segmentDuration(at index: Int) -> Double { programDuration }
+    var playlistType: HLSPlaylistType { .vod }
+    var nativeSubtitleWholeProgram: Bool { true }
+    var nativeSubtitleRenditions: [(ordinal: Int, language: String?, name: String, isForced: Bool)] { [] }
+
+    func nativeSubtitleVTT(ordinal: Int, segmentIndex: Int) -> NativeSubtitleVTTResponse {
+        guard ordinal >= 0, ordinal < stores.count, segmentIndex == 0 else { return .missing }
+        let store = stores[ordinal]
+        switch store.wholeProgramServe {
+        case .retryLater: store.noteRefusedWhilePending(); return .missing
+        case .waitForReader: return .pending
+        case .failedFill: store.noteServed(); return .ready(WebVTTBuilder.body(cues: []))
+        case .complete: break
+        }
+        let deadline = Date().addingTimeInterval(vttFillWaitSeconds)
+        anchorCond.lock()
+        var anchor = anchorSnapshotLocked()
+        while anchor.pending {
+            if anchor.held { anchorCond.unlock(); store.noteRefusedWhilePending(); return .pending }
+            if !anchorCond.wait(until: deadline) { anchor = anchorSnapshotLocked(); break }
+            anchor = anchorSnapshotLocked()
+        }
+        anchorCond.unlock()
+        store.noteServed()
+        if anchor.pending {
+            EngineLog.emit("[AetherEngine] #316: subs_\(ordinal) served before the timestamp probe answered, cue time 0 stays at timestamp 0", category: .engine)
+        }
+        return .ready(WebVTTBuilder.body(cues: store.allCues(), timestampAnchorSeconds: anchor.seconds))
+    }
+}
+
+// MARK: - Subtitle & Relay Proxy (#316, AE#495, AE#1122, AE#1196)
+
+enum RemoteHLSSubtitleProxy {
+    struct Prepared {
+        let server: HLSLocalServer, provider: RemoteHLSSubtitleProvider?, masterURL: URL
+        var renditionNames: [String] = []
+        var servesSubtitleRenditions: Bool { provider != nil }
+        func tearDown() { provider?.cancelFill(); server.stop(); server.relay?.stop() }
+    }
+
+    enum Refusal: Error, Equatable { case fetchFailed(String), notVOD, unusablePlaylist(String), serverUnavailable(String) }
+    struct FetchedPlaylist { let body: String, url: URL, setsCookie: Bool }
+    struct Program { let playlist: HLSMediaPlaylist, body: String, url: URL, namedURL: URL, variantCount: Int, setsCookie: Bool }
+
+    static let budgetSeconds: TimeInterval = 5
+    static let maxProgramDurationSeconds: Double = MediaDurationCeiling.seconds
+    private static let maximumPlaylistBytes = 2 * 1024 * 1024
+
+    static func prepare(originURL: URL, tracks: [RemoteHLSSubtitleProvider.Track], httpHeaders: [String: String],
+                        needsRelay: Bool, httpRequestAuthorization: HTTPRequestAuthorization? = nil,
+                        timelineOrigin: Double? = nil, resumeAt startPosition: Double? = nil,
                         budgetSeconds: TimeInterval = budgetSeconds,
-                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
-                        proxied: Bool = false) async -> Prepared? {
+                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds, proxied: Bool = false) async -> Prepared? {
         let needsRelay = needsRelay || httpRequestAuthorization != nil
-        guard !Task.isCancelled else { return nil }
-        guard !tracks.isEmpty || needsRelay else { return nil }
+        guard !Task.isCancelled, !tracks.isEmpty || needsRelay else { return nil }
         if !tracks.isEmpty {
             do {
                 let prepared = try await build(
-                    originURL: originURL, tracks: tracks, httpHeaders: httpHeaders,
-                    needsRelay: needsRelay, httpRequestAuthorization: httpRequestAuthorization,
-                    timelineOrigin: timelineOrigin,
-                    startPosition: startPosition, budgetSeconds: budgetSeconds,
-                    resumeWarmWaitSeconds: resumeWarmWaitSeconds)
-                EngineLog.emit(
-                    "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
-                    + "rewritten master at \(prepared.masterURL.absoluteString), media "
-                    + (needsRelay ? "comes back through the AE#495 relay" : "stays at the origin"),
-                    category: .engine)
+                    originURL: originURL, tracks: tracks, httpHeaders: httpHeaders, needsRelay: needsRelay,
+                    httpRequestAuthorization: httpRequestAuthorization, timelineOrigin: timelineOrigin,
+                    startPosition: startPosition, budgetSeconds: budgetSeconds, resumeWarmWaitSeconds: resumeWarmWaitSeconds)
+                EngineLog.emit("[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a rewritten master at \(prepared.masterURL.absoluteString), media \(needsRelay ? "comes back through the AE#495 relay" : "stays at the origin")", category: .engine)
                 return prepared
             } catch {
-                EngineLog.emit(
-                    "[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), "
-                    + "the declared sidecars stay host-overlay only",
-                    category: .engine)
+                EngineLog.emit("[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), the declared sidecars stay host-overlay only", category: .engine)
             }
         }
         guard needsRelay, !Task.isCancelled else { return nil }
         return relayOnly(originURL: originURL, httpHeaders: httpHeaders,
-                         httpRequestAuthorization: httpRequestAuthorization,
-                         timelineOrigin: timelineOrigin, proxied: proxied)
+                         httpRequestAuthorization: httpRequestAuthorization, timelineOrigin: timelineOrigin, proxied: proxied)
     }
 
-    /// The AE#495 half with nothing to inject: no provider, no playlist reads, and the player is
-    /// pointed at the relay's own address for the origin.
-    /// `proxied` is the caller's one read of the list, so the log says what the load does.
-    private static func relayOnly(originURL: URL, httpHeaders: [String: String],
-                                  httpRequestAuthorization: HTTPRequestAuthorization?,
+    private static func relayOnly(originURL: URL, httpHeaders: [String: String], httpRequestAuthorization: HTTPRequestAuthorization?,
                                   timelineOrigin: Double?, proxied: Bool) -> Prepared? {
         let relay = HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin)
         relay.grantCredentials(to: originURL, httpHeaders: httpHeaders)
         let server = HLSLocalServer(relay: relay)
-        do {
-            try server.start()
-        } catch {
-            EngineLog.emit(
-                "[AetherEngine] remote HLS relay did not start (\(error))", category: .engine)
-            relay.stop()
-            return nil
-        }
-        guard let entry = server.relayURL(for: originURL) else {
-            server.stop()
-            relay.stop()
-            return nil
-        }
-        EngineLog.emit(
-            proxied
-                ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
-                    + "the requests carry the host's proxy configurations"
-                : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
-                    + "handshake runs where the evaluator is asked", category: .engine)
+        do { try server.start() } catch { EngineLog.emit("[AetherEngine] remote HLS relay did not start (\(error))", category: .engine); relay.stop(); return nil }
+        guard let entry = server.relayURL(for: originURL) else { server.stop(); relay.stop(); return nil }
+        EngineLog.emit(proxied
+            ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so the requests carry the host's proxy configurations"
+            : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the handshake runs where the evaluator is asked", category: .engine)
         return Prepared(server: server, provider: nil, masterURL: entry)
     }
 
@@ -143,262 +341,115 @@ enum RemoteHLSSubtitleProxy {
         }
     }
 
-    private static func build(originURL: URL,
-                              tracks: [RemoteHLSSubtitleProvider.Track],
-                              httpHeaders: [String: String],
-                              needsRelay: Bool,
-                              httpRequestAuthorization: HTTPRequestAuthorization?,
-                              timelineOrigin: Double?,
-                              startPosition: Double?,
-                              budgetSeconds: TimeInterval,
-                              resumeWarmWaitSeconds: TimeInterval) async throws -> Prepared {
-        let session = makeSession(budgetSeconds: budgetSeconds)
+    private static func build(originURL: URL, tracks: [RemoteHLSSubtitleProvider.Track], httpHeaders: [String: String],
+                              needsRelay: Bool, httpRequestAuthorization: HTTPRequestAuthorization?, timelineOrigin: Double?,
+                              startPosition: Double?, budgetSeconds: TimeInterval, resumeWarmWaitSeconds: TimeInterval) async throws -> Prepared {
+        let session = RemoteHLSHTTP.makeSession(requestTimeout: budgetSeconds / 2, resourceTimeout: budgetSeconds)
         defer { session.finishTasksAndInvalidate() }
         let preflightRelay = httpRequestAuthorization.map {
             HLSOriginRelay(authorization: $0, authorizationTimeout: budgetSeconds,
-                           resourceTimeout: budgetSeconds,
-                           deadline: Date().addingTimeInterval(budgetSeconds))
+                           resourceTimeout: budgetSeconds, deadline: Date().addingTimeInterval(budgetSeconds))
         }
         defer { preflightRelay?.stop() }
-        // Audit NAT-105: the variant is whatever the master names, on any host or scheme, so the
-        // host's credentials go only where the host sent them.
         let credentials = CredentialScope(headers: httpHeaders, anchor: originURL)
-
         let fetched = try await fetchPlaylist(originURL, session: session, headers: httpHeaders, relay: preflightRelay)
         let (body, finalURL) = (fetched.body, fetched.url)
-        let parsed = try parse(body, at: finalURL)
-        let program = try await resolveProgram(of: parsed, fetched: fetched,
-                                               session: session, credentials: credentials, relay: preflightRelay)
+        let parsed = try parse(body)
+        let program = try await resolveProgram(of: parsed, fetched: fetched, session: session, credentials: credentials, relay: preflightRelay)
         let duration = try sumSegmentDurations(program.playlist.segments)
-
         try Task.checkCancellation()
-        // AE#1122: AVPlayer gets the variant this build already holds instead of fetching it again.
-        // Not behind a relay: the relay writes its playlists per request, for the address the player
-        // asked from, and a body frozen here would carry one address for every player. Not when the
-        // variant answer set a cookie either: this session is ephemeral and keeps it, so AVPlayer
-        // would ask for the segments without what the origin wanted it to hold.
-        // A redirect can set a cookie absent from the final response. Let AVPlayer follow it.
-        // A direct media playlist is wrapped in a master, so that wrapper must also name the
-        // original URL. Relative URIs in a real master still resolve against its final URL.
-        let rewriteBase: URL
-        if case .media = parsed, !needsRelay {
-            rewriteBase = originURL
-        } else {
-            rewriteBase = finalURL
-        }
-        // Moving a playlist with EXT-X-DEFINE would lose QUERYPARAM values and escape the
-        // braces in relative media URIs.
-        let redirected = rewriteBase != finalURL || program.namedURL != program.url
-        let canServeVariant = !needsRelay && !program.setsCookie && !redirected
-            && !program.body.contains("#EXT-X-DEFINE:")
-        let servedVariant = canServeVariant
-            ? RemoteHLSMasterRewrite.ServedVariant(
-                originURL: program.namedURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)
-            : nil
-        let rewritten = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
-            originPlaylist: body,
-            originURL: rewriteBase,
-            renditions: RemoteHLSSubtitleProvider.renditions(for: tracks),
-            servedVariant: servedVariant)
-        let master = rewritten.master
 
-        // The whole-program rendition is one entry with item-time cues; under a timeline origin the
-        // video playlist starts at item zero, so the rendition spans the origin too.
-        let provider = RemoteHLSSubtitleProvider(tracks: tracks, masterBody: master,
+        let rewriteBase: URL
+        if case .media = parsed, !needsRelay { rewriteBase = originURL } else { rewriteBase = finalURL }
+        let redirected = rewriteBase != finalURL || program.namedURL != program.url
+        let canServeVariant = !needsRelay && !program.setsCookie && !redirected && !program.body.contains("#EXT-X-DEFINE:")
+        let servedVariant = canServeVariant ? RemoteHLSMasterRewrite.ServedVariant(originURL: program.namedURL, localURI: RemoteHLSMasterRewrite.servedVariantURI) : nil
+        let rewritten = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
+            originPlaylist: body, originURL: rewriteBase,
+            renditions: RemoteHLSSubtitleProvider.renditions(for: tracks), servedVariant: servedVariant)
+        let provider = RemoteHLSSubtitleProvider(tracks: tracks, masterBody: rewritten.master,
                                                  programDuration: duration + (timelineOrigin ?? 0),
                                                  defaultHeaders: httpHeaders, mediaURL: originURL)
         if servedVariant != nil, !rewritten.servesVariant {
-            EngineLog.emit(
-                "[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so "
-                + "AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
+            EngineLog.emit("[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
         }
         if rewritten.servesVariant {
-            provider.setVariantPlaylistBody(
-                RemoteHLSMasterRewrite.absolutizedMediaPlaylist(program.body, against: program.url))
-            if let target = RemoteHLSResumeWarm.target(
-                startPosition: startPosition, playlist: program.playlist, playlistURL: program.url,
-                variantCount: program.variantCount) {
-                provider.setResumeWarm(RemoteHLSResumeWarm.Gate(
-                    target: target, headers: credentials.headers(for: target.url),
-                    startPosition: startPosition ?? 0, waitSeconds: resumeWarmWaitSeconds))
+            provider.setVariantPlaylistBody(RemoteHLSMasterRewrite.absolutizedMediaPlaylist(program.body, against: program.url))
+            if let target = RemoteHLSResumeWarm.target(startPosition: startPosition, playlist: program.playlist,
+                                                       playlistURL: program.url, variantCount: program.variantCount) {
+                provider.setResumeWarm(RemoteHLSResumeWarm.Gate(target: target, headers: credentials.headers(for: target.url),
+                                                                startPosition: startPosition ?? 0, waitSeconds: resumeWarmWaitSeconds))
             }
         }
-        let relay = needsRelay
-            ? HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin) : nil
-        // Audit NET-109: the grant belongs to the URL the host handed over. A redirect target is
-        // only allowed, or a cross-host redirect would move the token to the edge and leave the
-        // host's own origin without it.
-        relay?.grantCredentials(to: originURL, httpHeaders: httpHeaders)
-        relay?.allow(finalURL)
+        let relay = needsRelay ? HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin) : nil
+        relay?.grantCredentials(to: originURL, httpHeaders: httpHeaders); relay?.allow(finalURL)
         let server = HLSLocalServer(provider: provider, relay: relay)
-        do {
-            try server.start()
-        } catch {
-            relay?.stop()
-            throw Refusal.serverUnavailable("\(error)")
-        }
-        guard let masterURL = server.playlistURL else {
-            server.stop()
-            relay?.stop()
-            throw Refusal.serverUnavailable("no playlist URL after start")
-        }
-        // The variants in that master are the origin's, and with a relay mounted they have to come
-        // back through it. Only now, because the address they point at is this server's own and does
-        // not exist until it is listening. The injected renditions are relative and stay untouched.
+        do { try server.start() } catch { relay?.stop(); throw Refusal.serverUnavailable("\(error)") }
+        guard let masterURL = server.playlistURL else { server.stop(); relay?.stop(); throw Refusal.serverUnavailable("no playlist URL after start") }
         if let relay {
-            provider.setMasterPlaylistBody(
-                relay.rewritePlaylist(
-                    master, relativeTo: finalURL, port: server.port, token: server.pathToken,
-                    absoluteOnly: true))
+            provider.setMasterPlaylistBody(relay.rewritePlaylist(
+                rewritten.master, relativeTo: finalURL, port: server.port, token: server.pathToken, absoluteOnly: true))
         }
-        // A whole-program .vtt is fetched once and never again, so it is decoded before AVPlayer sees it.
-        // AE#984 R2: only the rendition the host picks fills right away; the rest wait until the item is
-        // ready, because each one is an extraction the server runs next to the transcode's start.
         provider.startFill(holdingUnpicked: true)
-        // The origin names segments from zero. The injected gap moves their start times to
-        // the item timeline, where the rendition's cue times live.
-        if let target = RemoteHLSTimestampAnchor.target(
-            mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
-            startPosition: startPosition, timelineOrigin: timelineOrigin) {
-            // AE#1122: let the player's own request start an fMP4 job before probing its timestamps.
+        if let target = RemoteHLSTimestampAnchor.target(mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
+                                                        startPosition: startPosition, timelineOrigin: timelineOrigin) {
             let waitForPlayer = !needsRelay && program.playlist.hasMap
             provider.startTimestampAnchorProbe(whenReady: waitForPlayer) { [weak provider] in
-                await RemoteHLSTimestampAnchor.probe(
-                    target, credentials: credentials, authorization: httpRequestAuthorization,
-                    userAgent: waitForPlayer ? provider?.variantUserAgent : nil)
+                await RemoteHLSTimestampAnchor.probe(target, credentials: credentials, authorization: httpRequestAuthorization,
+                                                     userAgent: waitForPlayer ? provider?.variantUserAgent : nil)
             }
         }
-        return Prepared(server: server, provider: provider, masterURL: masterURL,
-                        renditionNames: rewritten.renditionNames)
+        return Prepared(server: server, provider: provider, masterURL: masterURL, renditionNames: rewritten.renditionNames)
     }
 
-    // MARK: - Playlist reads
-
-    private static func makeSession(budgetSeconds: TimeInterval) -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = budgetSeconds / 2
-        config.timeoutIntervalForResource = budgetSeconds
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(
-            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
-            delegateQueue: nil)
-    }
-
-    /// Matches the sibling HLS fetchers (`HLSCarriageProbe`, `HLSVODIngestReader`). This proxy fetches
-    /// an origin master and one variant before AVPlayer ever opens the source, so an origin that
-    /// answers with a fast, unbounded stream under the m3u8 URL could otherwise buffer until jetsam
-    /// (audit NAT-5).
-    private static let maximumPlaylistBytes = 2 * 1024 * 1024
-
-    struct FetchedPlaylist {
-        let body: String
-        /// Where the body finally came from. Every relative URI in the playlist resolves against it,
-        /// so a redirecting origin (Plex's transcode handoff) still rewrites correctly.
-        let url: URL
-        /// The final response carried `Set-Cookie`.
-        let setsCookie: Bool
-    }
-
-    private static func fetchPlaylist(_ url: URL,
-                                      session: URLSession,
-                                      headers: [String: String],
-                                      relay: HLSOriginRelay?) async throws -> FetchedPlaylist {
+    private static func fetchPlaylist(_ url: URL, session: URLSession, headers: [String: String], relay: HLSOriginRelay?) async throws -> FetchedPlaylist {
         if let relay {
-            let (body, finalURL) = try await relay.fetchPlaylist(
-                url, headers: headers, maximumBytes: maximumPlaylistBytes)
-            // An authorized variant always goes through the relay, never the saved variant.
+            let (body, finalURL) = try await relay.fetchPlaylist(url, headers: headers, maximumBytes: maximumPlaylistBytes)
             return FetchedPlaylist(body: body, url: finalURL, setsCookie: false)
         }
         var request = URLRequest(engineURL: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await BoundedPlaylistFetch.data(
-                for: request, session: session, limit: maximumPlaylistBytes)
-        } catch {
-            throw Refusal.fetchFailed("\(error)")
-        }
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw Refusal.fetchFailed("HTTP \(http.statusCode)")
-        }
-        guard let body = String(data: data, encoding: .utf8) else {
-            throw Refusal.fetchFailed("body is not UTF-8")
-        }
-        let setsCookie = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") != nil
-        return FetchedPlaylist(body: body, url: response.url ?? url, setsCookie: setsCookie)
+        let data: Data, response: URLResponse
+        do { (data, response) = try await BoundedPlaylistFetch.data(for: request, session: session, limit: maximumPlaylistBytes) }
+        catch { throw Refusal.fetchFailed("\(error)") }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw Refusal.fetchFailed("HTTP \(http.statusCode)") }
+        guard let body = String(data: data, encoding: .utf8) else { throw Refusal.fetchFailed("body is not UTF-8") }
+        return FetchedPlaylist(body: body, url: response.url ?? url,
+                               setsCookie: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") != nil)
     }
 
-    private static func parse(_ body: String, at url: URL) throws -> HLSPlaylist {
-        do {
-            return try HLSPlaylistParser.parse(body)
-        } catch {
-            throw Refusal.unusablePlaylist("\(error)")
-        }
+    private static func parse(_ body: String) throws -> HLSPlaylist {
+        do { return try HLSPlaylistParser.parse(body) } catch { throw Refusal.unusablePlaylist("\(error)") }
     }
 
-    /// The media playlist that carries the program, as it was fetched.
-    struct Program {
-        let playlist: HLSMediaPlaylist
-        let body: String
-        /// Where the body finally came from; its relative URIs resolve against this.
-        let url: URL
-        /// The variant URL as the master names it, resolved but before any redirect. The origin URL
-        /// itself when the origin is a media playlist.
-        let namedURL: URL
-        /// Variants the master declares; 1 for a media playlist.
-        let variantCount: Int
-        /// The response that carried `body` set a cookie.
-        let setsCookie: Bool
-    }
-
-    /// A master is resolved through its first variant: the durations are identical across variants,
-    /// and one small GET buys the length, the VOD verdict and the segment list.
-    private static func resolveProgram(of playlist: HLSPlaylist,
-                                       fetched: FetchedPlaylist,
-                                       session: URLSession,
-                                       credentials: CredentialScope,
-                                       relay: HLSOriginRelay?) async throws -> Program {
+    private static func resolveProgram(of playlist: HLSPlaylist, fetched: FetchedPlaylist, session: URLSession,
+                                       credentials: CredentialScope, relay: HLSOriginRelay?) async throws -> Program {
         let url = fetched.url
         switch playlist {
         case .media(let media):
             guard media.hasEndList else { throw Refusal.notVOD }
-            return Program(playlist: media, body: fetched.body, url: url, namedURL: url, variantCount: 1,
-                           setsCookie: fetched.setsCookie)
+            return Program(playlist: media, body: fetched.body, url: url, namedURL: url, variantCount: 1, setsCookie: fetched.setsCookie)
         case .master(let master):
             guard let variant = master.variants.first,
                   let variantURL = HLSPlaylistParser.resolve(uri: variant.uri, against: url) else {
                 throw Refusal.unusablePlaylist("master declares no resolvable variant")
             }
-            let fetchedVariant = try await fetchPlaylist(
-                variantURL, session: session, headers: credentials.headers(for: variantURL), relay: relay)
-            let (variantBody, finalURL) = (fetchedVariant.body, fetchedVariant.url)
-            guard case .media(let media) = try parse(variantBody, at: finalURL) else {
-                throw Refusal.unusablePlaylist("variant is not a media playlist")
-            }
+            let fetchedVariant = try await fetchPlaylist(variantURL, session: session,
+                                                         headers: credentials.headers(for: variantURL), relay: relay)
+            guard case .media(let media) = try parse(fetchedVariant.body) else { throw Refusal.unusablePlaylist("variant is not a media playlist") }
             guard media.hasEndList else { throw Refusal.notVOD }
-            return Program(playlist: media, body: variantBody, url: finalURL, namedURL: variantURL,
+            return Program(playlist: media, body: fetchedVariant.body, url: fetchedVariant.url, namedURL: variantURL,
                            variantCount: master.variants.count, setsCookie: fetchedVariant.setsCookie)
         }
     }
 
-    /// Longest program this proxy will serve as a whole-program WebVTT rendition.
-    static let maxProgramDurationSeconds: Double = MediaDurationCeiling.seconds
-
-    /// A hostile or malformed EXTINF (`inf`, negative, or a huge total) reaches `Int(Double)` in
-    /// `wholeSecondsCovering` downstream and traps (audit NAT-1); refuse it here instead. Internal
-    /// rather than private so the parsing rule is testable without a network fixture.
     static func sumSegmentDurations(_ segments: [HLSMediaSegment]) throws -> Double {
         var total = 0.0
         for segment in segments {
-            guard segment.duration.isFinite, segment.duration >= 0 else {
-                throw Refusal.unusablePlaylist("EXTINF is not a finite, non-negative duration")
-            }
+            guard segment.duration.isFinite, segment.duration >= 0 else { throw Refusal.unusablePlaylist("EXTINF is not a finite, non-negative duration") }
             total += segment.duration
         }
-        guard total.isFinite, total <= maxProgramDurationSeconds else {
-            throw Refusal.unusablePlaylist("program duration exceeds \(maxProgramDurationSeconds)s")
-        }
+        guard total.isFinite, total <= maxProgramDurationSeconds else { throw Refusal.unusablePlaylist("program duration exceeds \(maxProgramDurationSeconds)s") }
         return total
     }
 }

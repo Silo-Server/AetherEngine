@@ -1,35 +1,13 @@
+import AVFoundation
 import Foundation
 
-/// AE#616: the offset between AVPlayer's item time and the media timestamps of what it presents, on the
-/// `nativeRemoteHLS` bypass, measured off the #316 renditions the engine injected itself.
-///
-/// A server that restarts a transcode at the keyframe before a segment's slot (Jellyfin: `-ss <slot>
-/// -noaccurate_seek -copyts`) serves a first segment whose `tfdt` lies before the slot its playlist
-/// promises. AVPlayer anchors its item timeline to the first segment it loads after a seek, so item
-/// time then leads the displayed frame by that gap, 1 to 8 s measured, different on every seek, and
-/// the anchor survives later job restarts. Nothing on the bypass sees a segment, so the gap cannot be
-/// read where it arises.
-///
-/// The injected WebVTT is placed by media timestamp, so each cue reaches the legible output at
-/// `item = cue.start + offset`. Matching the presented text back to the cue the engine wrote gives the
-/// offset, and it re-measures on every line. Pure so the matching is testable without an item.
+/// AE#616: measures item-time vs presented-frame offset on `nativeRemoteHLS` using injected WebVTT cues.
 struct RemoteHLSCueClock {
-
-    /// Offsets outside this band are a different line with the same text, not a measurement. The gap
-    /// is at most one keyframe interval in the seek direction; the band is wide on purpose.
     static let plausibleOffsets: ClosedRange<Double> = -2.0...30.0
-
-    /// Item seconds minus media seconds of the presented frame. Nil until the first line is matched.
     private(set) var offset: Double?
-
-    /// Whether `offset` was measured since the last time jump. A jump keeps the previous offset as the
-    /// best guess, but the anchor may have moved, so until the next matched line it is only a guess.
     private(set) var isMeasuredSinceJump = false
-
     private var startsByText: [String: [Double]] = [:]
     private var presented: Set<String> = []
-    /// The first delivery after a time jump reports whatever is active at the landing, stamped with
-    /// the landing time rather than the cue's start, so it teaches nothing.
     private var skipNextDelivery = true
 
     var hasCues: Bool { !startsByText.isEmpty }
@@ -44,56 +22,31 @@ struct RemoteHLSCueClock {
         startsByText = index
     }
 
-    /// A seek or an item change: the anchor may move, and the next delivery is a landing.
     mutating func noteTimeJump() {
-        presented = []
-        skipNextDelivery = true
-        isMeasuredSinceJump = false
+        presented = []; skipNextDelivery = true; isMeasuredSinceJump = false
     }
 
-    /// Feed one legible-output delivery. Returns the new offset when this delivery measured one.
     mutating func observe(strings: [String], itemTime: Double) -> Double? {
         let now = Set(strings.map(Self.normalize).filter { !$0.isEmpty })
         let appeared = now.subtracting(presented)
         presented = now
-        if skipNextDelivery {
-            skipNextDelivery = false
-            return nil
-        }
-        // A cue ending changes the set without starting anything; only an appearing line is stamped
-        // with its own start.
+        if skipNextDelivery { skipNextDelivery = false; return nil }
         guard !appeared.isEmpty else { return nil }
-
-        var unique: Double?
-        var ambiguous: [Double] = []
+        var unique: Double? = nil, ambiguous: [Double] = []
         for text in appeared {
-            let candidates = (startsByText[text] ?? [])
-                .map { itemTime - $0 }
-                .filter { Self.plausibleOffsets.contains($0) }
-            if candidates.count == 1 {
-                unique = candidates[0]
-                break
-            }
+            let candidates = (startsByText[text] ?? []).map { itemTime - $0 }.filter { Self.plausibleOffsets.contains($0) }
+            if candidates.count == 1 { unique = candidates[0]; break }
             ambiguous.append(contentsOf: candidates)
         }
         let reference = offset ?? 0
-        guard let measured = unique ?? ambiguous.min(by: { abs($0 - reference) < abs($1 - reference) })
-        else { return nil }
-        offset = measured
-        isMeasuredSinceJump = true
+        guard let measured = unique ?? ambiguous.min(by: { abs($0 - reference) < abs($1 - reference) }) else { return nil }
+        offset = measured; isMeasuredSinceJump = true
         return measured
     }
 
-    /// What the legible output hands back, reduced to what the served `.vtt` said: the rendition's
-    /// text went through `MovTextSampleBuilder.sanitize`, and AVPlayer drops the WebVTT markup and may
-    /// re-break lines.
     static func normalize(_ text: String) -> String {
         let sanitized = MovTextSampleBuilder.sanitize(text)
-        // One forward pass: removing a tag at a time and searching again from the start cost tags x
-        // length, seconds for a crafted 64 KiB cue. Once a `<` finds no `>`, no later one can either.
-        // Scanned by Character, as before, so a `<` carrying a combining mark is still text.
-        var s = ""
-        var rest = sanitized[...]
+        var s = "", rest = sanitized[...]
         while let open = rest.firstIndex(of: "<"), let close = rest[open...].firstIndex(of: ">") {
             s.append(contentsOf: rest[..<open])
             rest = rest[rest.index(after: close)...]
@@ -104,5 +57,67 @@ struct RemoteHLSCueClock {
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&amp;", with: "&")
         return s.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+}
+
+/// Feeds `RemoteHLSCueClock` from a non-suppressing `AVPlayerItemLegibleOutput`.
+@MainActor
+final class RemoteHLSCueClockObserver: NSObject, AVPlayerItemLegibleOutputPushDelegate {
+    private let output = AVPlayerItemLegibleOutput()
+    private weak var item: AVPlayerItem?
+    private let provider: RemoteHLSSubtitleProvider
+    private var clock = RemoteHLSCueClock()
+    private var jumpObserver: NSObjectProtocol?
+    private let onOffset: @MainActor (Double) -> Void
+    private let onTimeJump: @MainActor () -> Void
+
+    init(item: AVPlayerItem, provider: RemoteHLSSubtitleProvider,
+         onOffset: @escaping @MainActor (Double) -> Void,
+         onTimeJump: @escaping @MainActor () -> Void) {
+        self.item = item; self.provider = provider
+        self.onOffset = onOffset; self.onTimeJump = onTimeJump
+        super.init()
+        output.suppressesPlayerRendering = false
+        output.advanceIntervalForDelegateInvocation = 0
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+        jumpObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.clock.noteTimeJump(); self.onTimeJump()
+            }
+        }
+    }
+
+    func detach() {
+        if let jumpObserver { NotificationCenter.default.removeObserver(jumpObserver) }
+        jumpObserver = nil
+        output.setDelegate(nil, queue: nil)
+        item?.remove(output); item = nil
+    }
+
+    nonisolated func legibleOutput(_ output: AVPlayerItemLegibleOutput,
+                                   didOutputAttributedStrings strings: [NSAttributedString],
+                                   nativeSampleBuffers nativeSamples: [Any],
+                                   forItemTime itemTime: CMTime) {
+        let texts = strings.map(\.string), seconds = itemTime.seconds
+        guard seconds.isFinite else { return }
+        MainActor.assumeIsolated { self.deliver(texts: texts, itemTime: seconds) }
+    }
+
+    private func deliver(texts: [String], itemTime: Double) {
+        if !clock.hasCues, provider.isFillFinished { clock.setCues(provider.allCueStarts()) }
+        guard clock.hasCues else { return }
+        let previous = clock.offset
+        guard let offset = clock.observe(strings: texts, itemTime: itemTime) else { return }
+        if previous == nil || abs(offset - (previous ?? 0)) >= 0.05 {
+            EngineLog.emit(
+                "[AetherEngine] AE#616: item time leads the presented frame by \(String(format: "%.3f", offset))s "
+                + "(was \(previous.map { String(format: "%.3f", $0) } ?? "unmeasured")), "
+                + "measured at item \(String(format: "%.3f", itemTime))s", category: .engine)
+        }
+        onOffset(offset)
     }
 }
