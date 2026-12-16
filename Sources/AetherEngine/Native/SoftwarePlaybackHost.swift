@@ -1441,6 +1441,7 @@ final class SoftwarePlaybackHost {
         }
         isPlaying = false; inFlightSeekResumeIntent = false
         if startsLoops, !stopRequested { startLoopsIfNeeded() }
+        if let aOut = audioOutput { _ = renderer.presentedFrameCount(clockSeconds: aOut.currentTimeSeconds) }
         sampleResidentRanges(); updateTimeTimer()
     }
 
@@ -1458,6 +1459,7 @@ final class SoftwarePlaybackHost {
             let clock = aOut.currentTimeSeconds
             let anchor = PausedFirstFrame.presentationAnchor(framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock)
             if let anchor { aOut.seekClock(to: CMTime(seconds: anchor, preferredTimescale: 90000), rate: 0) }
+            self.schedulePausedTickIfIdle()
             EngineLog.emit("[SWHost] #104 first frame in under the pause: pts=\(String(format: "%.3f", pts))s clock=\(String(format: "%.3f", clock))s"
                 + (anchor != nil ? ", stopped clock moved onto the frame" : ", presented where the clock stands"), category: .swPlayback)
         }
@@ -1676,7 +1678,10 @@ final class SoftwarePlaybackHost {
     var keyframeLedgerForTesting: SWKeyframeLedger { keyframeLedger }
     func setLiveForTesting(_ live: Bool) { isLive = live }
     func setVideoDecoderForTesting(_ decoder: any VideoDecodingPipeline) { videoDecoder = decoder }
-    func seekClockForTesting(to seconds: Double) { audioOutput?.seekClock(to: CMTime(seconds: seconds, preferredTimescale: 90000), rate: 0) }
+    func seekClockForTesting(to seconds: Double) {
+        audioOutput?.seekClock(to: CMTime(seconds: seconds, preferredTimescale: 90000), rate: 0)
+        schedulePausedTickIfIdle()
+    }
     func setAudioFedUntilForTesting(_ pts: Double) { demuxDiag.update(lastAudioPts: pts, parked: 0, rebuffering: false, generation: .max) }
     func setAudioFedUntilUnderCurrentGenerationForTesting(_ pts: Double) { demuxDiag.update(lastAudioPts: pts, parked: 0, rebuffering: false, generation: seekGeneration) }
     var audioFedUntilForTesting: Double { demuxDiag.snapshot.lastAudioPts }
@@ -2823,6 +2828,17 @@ final class SoftwarePlaybackHost {
     }
 
     private func stopTimeUpdates() { timeTimer?.cancel(); timeTimer = nil; timeTimerInterval = 0 }
+
+    /// Runs one asynchronous tick when the repeating timer is suspended while paused, so a discrete
+    /// clock move (paused first-frame/seek landing or test clock advance) retires passed frames
+    /// without restarting the 4 Hz timer.
+    private func schedulePausedTickIfIdle() {
+        guard timeTimer == nil, !stopRequested, failure == nil, isReady else { return }
+        Task { @MainActor [weak self] in
+            guard let self, !self.stopRequested, self.failure == nil, self.isReady else { return }
+            self.handleTimeTick()
+        }
+    }
 
     private func handleTimeTick() {
         checkSurfaceVisibilityIfDue(); sampleResidentRanges(); followGrowingDuration()
