@@ -115,7 +115,7 @@ final class GPUFrameConverter: @unchecked Sendable {
                               luma: try dev.makeComputePipelineState(function: lumaFn),
                               chroma: try dev.makeComputePipelineState(function: chromaFn))
             } catch {
-                EngineLog.emit("[GPUFrameConverter] Metal shader compilation failed: \(error)", category: .swPlayback)
+                EngineLog.emitLazy("[GPUFrameConverter] Metal shader compilation failed: \(error)", category: .swPlayback)
                 return nil
             }
         }()
@@ -312,7 +312,7 @@ final class GPUFrameConverter: @unchecked Sendable {
         statsLock.unlock()
 
         if firstFrame {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[GPUFrameConverter] \(encoded.width)x\(encoded.height) yuv420p10le -> P010 on the GPU, "
                 + (encoded.grained ? "AV1 film grain applied here" : "no film grain on the first frame")
                 + (encoded.copied ? ", frame copied to a staging buffer" : ", frame read in place")
@@ -321,7 +321,7 @@ final class GPUFrameConverter: @unchecked Sendable {
         }
         if let report {
             let n = Double(report.frames)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[GPUFrameConverter] last \(report.frames) frames: "
                 + String(format: "encode %.2f ms, GPU %.2f ms, decoder thread held %.2f ms per frame",
                          report.encodeMs / n, report.gpuMs / n, report.heldMs / n)
@@ -402,7 +402,7 @@ final class GPUFrameConverter: @unchecked Sendable {
         loggedFailure = true
         statsLock.unlock()
         if first {
-            EngineLog.emit("[GPUFrameConverter] frame left to sws_scale (logged once): \(why)", category: .swPlayback)
+            EngineLog.emitLazy("[GPUFrameConverter] frame left to sws_scale (logged once): \(why)", category: .swPlayback)
         }
         return nil
     }

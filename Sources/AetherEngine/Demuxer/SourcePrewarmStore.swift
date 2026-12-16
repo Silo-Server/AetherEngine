@@ -78,7 +78,7 @@ final class SourcePrewarmStore: @unchecked Sendable {
             queue: DispatchQueue.global(qos: .utility))
         pressureSource.setEventHandler { [weak self] in
             guard let self, self.retainedBytes > 0 else { return }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[SourcePrewarm] memory pressure: dropping \(self.retainedBytes) warmed bytes (#551)",
                 category: .demux)
             self.clear()

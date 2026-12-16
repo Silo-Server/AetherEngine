@@ -141,7 +141,7 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
         let rpu = pending.removeValue(forKey: Key(pts))
         if rpu == nil { missing += 1 } else { attached += 1 }
         if (rpu != nil && attached == 1) || (rpu == nil && missing == 1) || (attached + missing) % 2400 == 0 {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "\(logPrefix) AV1 Dolby Vision RPU: \(attached) frame(s) attached, \(missing) without an RPU"
                 + (rpu.map { " (latest \($0.count) bytes)" } ?? ""),
                 category: .swPlayback

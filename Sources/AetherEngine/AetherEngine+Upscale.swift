@@ -73,7 +73,7 @@ extension AetherEngine {
         if let plan = decision.plan, let settings = plan.ewa,
            let overrun = EWACostMemory.overrun(covering: plan, settings: settings,
                                                frameInterval: frameRate.map { 1 / $0 }) {
-            EngineLog.emit(String(format: "[Upscale] EWA Lanczos overran on this device earlier (%.1f ms at %.1f ms), "
+            EngineLog.emitLazy(String(format: "[Upscale] EWA Lanczos overran on this device earlier (%.1f ms at %.1f ms), "
                                   + "using Lanczos", overrun.meanMs, overrun.frameInterval * 1000), category: .engine)
             decision = decide(options.upscaleScaler, ewa: nil)
         }
@@ -84,7 +84,7 @@ extension AetherEngine {
             let next = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: isEightBit420,
                                                             mlScaleFactors: mlScaleFactors)?.scaler
             let fallback = next.map { decide($0, preference: true, fullHD: false, ewa: nil) } ?? .notTaken(.stageFailedEarlier)
-            EngineLog.emit(String(format: "[Upscale] line art overran on this device earlier (%.1f ms at %.1f ms), %@",
+            EngineLog.emitLazy(String(format: "[Upscale] line art overran on this device earlier (%.1f ms at %.1f ms), %@",
                                   overrun.meanMs, overrun.frameInterval * 1000,
                                   fallback.plan.map { $0.scaler == .lanczos ? "using Lanczos" : "using the automatic scaler" }
                                     ?? "not upscaling"),
@@ -164,14 +164,14 @@ extension AetherEngine {
         guard !loadInFlight, state == .playing || state == .paused else { return }
         upscaleNativeReturnOwed = nil
         let by = nativeReturnOwedBy
-        EngineLog.emit("\(by) disabled on a session it alone put on the software path: "
+        EngineLog.emitLazy("\(by) disabled on a session it alone put on the software path: "
                        + "reloading at the current position on the native path", category: .engine)
         Task { @MainActor [weak self] in
             guard let self, self.loadGeneration == owed else { return }
             do {
                 try await self.reloadAtCurrentPosition()
             } catch {
-                EngineLog.emit("\(by) native return failed: \(error)", category: .engine)
+                EngineLog.emitLazy("\(by) native return failed: \(error)", category: .engine)
             }
         }
     }

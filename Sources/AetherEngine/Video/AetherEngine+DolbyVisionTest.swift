@@ -26,7 +26,7 @@ extension AetherEngine {
             return true
         }
         guard let config = DoviDisplayMetadataDebug.parse(spec: spec) else {
-            EngineLog.emit("dv-pin: could not parse '\(spec)', expected something like "
+            EngineLog.emitLazy("dv-pin: could not parse '\(spec)', expected something like "
                            + "'darkest:240,period:2' or 'avgpq<=1200,period:2'. Not armed.",
                            category: .engine)
             return false

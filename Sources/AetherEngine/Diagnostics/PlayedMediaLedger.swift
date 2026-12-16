@@ -1,171 +1,139 @@
 import Foundation
+import os
 
-/// AE#514 round 2: the bytes of the media the session plays, keyed by presentation time on the source
-/// axis, so the bitrate fields can be metered from what the playhead crossed rather than from what the
-/// reader transferred.
-///
-/// The transfer counter and playback part ways on every route that reads ahead: VOD prefetches minutes
-/// in front of the playhead, a seek discards a buffer and fetches it again, and a paused live session
-/// keeps draining the origin into its DVR window (AE#443). A rate metered off that counter reported the
-/// prefetch (35 Mbps for a 20 Mbps stream) and climbed without bound through a live pause.
-///
-/// The pump records every packet of the played video and audio streams as it hands them on; the
-/// sampler consumes the span the playhead crossed since its last tick. Thread-safe: the pump records
-/// on its read thread, the sampler consumes on the main actor.
-final class PlayedMediaLedger: @unchecked Sendable {
+/// AE#514: played media bytes keyed by exact source-axis PTS in head-indexed power-of-2 rings
+/// so front consumption is O(1) while preserving exact `(pts, bytes)` semantics.
+final class PlayedMediaLedger: Sendable {
+    enum Track: Int, CaseIterable { case video = 0, audio = 1 }
+    private struct Entry: Sendable { var pts: Double; var bytes: Int }
 
-    enum Track: Int, CaseIterable {
-        case video = 0
-        case audio = 1
+    private struct TrackRing: Sendable {
+        private var storage: [Entry] = []
+        private var head = 0
+        private(set) var count = 0
+        @inline(__always) private var mask: Int { storage.count - 1 }
+        var lastPTS: Double? { count > 0 ? storage[(head + count - 1) & mask].pts : nil }
+
+        @inline(__always)
+        subscript(_ i: Int) -> Entry {
+            get { storage[(head + i) & mask] }
+            set { storage[(head + i) & mask] = newValue }
+        }
+
+        func lowerBound(_ pts: Double) -> Int {
+            var low = 0, high = count
+            while low < high {
+                let mid = (low + high) >> 1
+                if storage[(head + mid) & mask].pts < pts { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
+        mutating func dropFirst(_ n: Int) {
+            guard n > 0 else { return }
+            if n >= count { head = 0; count = 0 } else { head = (head + n) & mask; count -= n }
+        }
+
+        mutating func truncate(to newCount: Int) {
+            if newCount <= 0 { head = 0; count = 0 } else if newCount < count { count = newCount }
+        }
+
+        mutating func insert(_ entry: Entry, at index: Int) {
+            if count == storage.count {
+                let newCap = max(64, storage.count * 2)
+                var next = [Entry](repeating: Entry(pts: 0, bytes: 0), count: newCap)
+                if count > 0 { let m = mask; for i in 0..<count { next[i] = storage[(head + i) & m] } }
+                storage = next; head = 0
+            }
+            let m = mask; var i = count
+            while i > index { storage[(head + i) & m] = storage[(head + i - 1) & m]; i -= 1 }
+            storage[(head + index) & m] = entry; count += 1
+        }
     }
 
-    private struct Entry {
-        let pts: Double
-        var bytes: Int
-    }
-
-    /// A packet this far behind the newest one on its track is a re-read (a seek replaying a range the
-    /// reader already delivered), not B-frame reorder, which stays well under a second.
+    private struct State: Sendable { var video = TrackRing(), audio = TrackRing(); var count = 0 }
     static let rereadThresholdSeconds: Double = 2.0
-
-    /// Entries held across both tracks. A VOD read-ahead of several minutes stays far below it; past
-    /// it the farthest-ahead packets go unrecorded, so the span they cover later reads as unmeasured
-    /// rather than as a lower rate.
     static let maxEntries = 262_144
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private let lock = NSLock()
-    private var tracks: [[Entry]] = Array(repeating: [], count: Track.allCases.count)
-    private var count = 0
-
-    /// Records one played packet. `pts` is in seconds on the source axis, the axis the playhead the
-    /// sampler hands `consume` is on.
     func record(_ track: Track, pts: Double, bytes: Int) {
         guard pts.isFinite, bytes > 0 else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        var entries = tracks[track.rawValue]
-        tracks[track.rawValue] = []
-        defer { tracks[track.rawValue] = entries }
-
-        if let newest = entries.last?.pts, pts < newest - Self.rereadThresholdSeconds {
-            let cut = Self.lowerBound(entries, pts)
-            count -= entries.count - cut
-            entries.removeSubrange(cut...)
-        }
-        var index = entries.count
-        while index > 0, entries[index - 1].pts > pts { index -= 1 }
-        if index > 0, entries[index - 1].pts == pts {
-            entries[index - 1].bytes = bytes
-            return
-        }
-        guard count < Self.maxEntries else { return }
-        entries.insert(Entry(pts: pts, bytes: bytes), at: index)
-        count += 1
-    }
-
-    /// Bytes of every packet presented in `[from, to)`, which leave the ledger with everything before `to`.
-    func consume(from: Double, to: Double) -> Int64 {
-        lock.lock()
-        defer { lock.unlock() }
-        var total: Int64 = 0
-        for track in tracks.indices {
-            let start = Self.lowerBound(tracks[track], from)
-            let end = Self.lowerBound(tracks[track], to)
-            if start < end {
-                for entry in tracks[track][start..<end] { total += Int64(entry.bytes) }
+        state.withLock { s in
+            func push(into ring: inout TrackRing) {
+                if let newest = ring.lastPTS, pts < newest - Self.rereadThresholdSeconds {
+                    let cut = ring.lowerBound(pts)
+                    s.count -= ring.count - cut; ring.truncate(to: cut)
+                }
+                var index = ring.count
+                while index > 0, ring[index - 1].pts > pts { index -= 1 }
+                if index > 0, ring[index - 1].pts == pts { ring[index - 1].bytes = bytes; return }
+                guard s.count < Self.maxEntries else { return }
+                ring.insert(Entry(pts: pts, bytes: bytes), at: index); s.count += 1
             }
-            dropLocked(track, below: end)
+            if track == .video { push(into: &s.video) } else { push(into: &s.audio) }
         }
-        return total
     }
 
-    /// Forgets everything presented before `pts` without charging it: the playhead jumped over it.
+    func consume(from: Double, to: Double) -> Int64 {
+        state.withLock { s in
+            func take(_ ring: inout TrackRing) -> Int64 {
+                let start = ring.lowerBound(from), end = ring.lowerBound(to)
+                var total: Int64 = 0
+                if start < end { for i in start..<end { total += Int64(ring[i].bytes) } }
+                if end > 0 { ring.dropFirst(end); s.count -= end }
+                return total
+            }
+            return take(&s.video) + take(&s.audio)
+        }
+    }
+
     func discard(below pts: Double) {
-        lock.lock()
-        defer { lock.unlock() }
-        for track in tracks.indices {
-            dropLocked(track, below: Self.lowerBound(tracks[track], pts))
+        state.withLock { s in
+            let v = s.video.lowerBound(pts); if v > 0 { s.video.dropFirst(v); s.count -= v }
+            let a = s.audio.lowerBound(pts); if a > 0 { s.audio.dropFirst(a); s.count -= a }
         }
     }
 
-    var entryCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
-    }
-
-    private func dropLocked(_ track: Int, below end: Int) {
-        guard end > 0 else { return }
-        tracks[track].removeFirst(end)
-        count -= end
-    }
-
-    private static func lowerBound(_ entries: [Entry], _ pts: Double) -> Int {
-        var low = 0, high = entries.count
-        while low < high {
-            let mid = (low + high) / 2
-            if entries[mid].pts < pts { low = mid + 1 } else { high = mid }
-        }
-        return low
-    }
+    var entryCount: Int { state.withLock(\.count) }
 }
 
-/// AE#514 round 2: both bitrate fields over the media the playhead crossed. Advanced once per sampler
-/// tick with the playhead on the ledger's axis.
-///
-/// A step forward no larger than playback could have covered in the tick is charged: its bytes from the
-/// ledger, its media seconds as the divisor. Anything else is a seek or a jump and charges nothing, and a
-/// paused playhead does not move, so both values stand still through a pause on every route, live
-/// included. A step whose span the ledger holds no bytes for is left out too (the ledger was not fed
-/// there, or its axis does not line up with this playhead): an unmeasured span is a gap, never a zero.
+/// AE#514: rolling 10-tick instant and lifetime mean bitrate over media crossed by the playhead.
 struct PlayedBitrateMeter {
-
-    /// Fastest playback the charge accepts, as media seconds per wall second, plus a fixed slack for
-    /// tick jitter. Past that the playhead jumped.
-    static let maxRate: Double = 4.0
-    static let stepSlackSeconds: Double = 0.5
-
-    /// Charged ticks the instant value averages over, about the last ten seconds of playback.
+    static let maxRate: Double = 4.0, stepSlackSeconds: Double = 0.5
     static let windowTicks = 10
 
     private var lastPlayhead: Double?
-    private var window: [(bytes: Int64, seconds: Double)] = []
-    private(set) var lifetimeBytes: Int64 = 0
-    private(set) var lifetimeSeconds: Double = 0
+    private var window = Array(repeating: (bytes: Int64(0), seconds: 0.0), count: windowTicks)
+    private var windowIndex = 0, windowCount = 0
+    private(set) var lifetimeBytes: Int64 = 0, lifetimeSeconds: Double = 0
 
     mutating func advance(to playhead: Double?, wallSeconds: Double, ledger: PlayedMediaLedger) {
         guard let playhead, playhead.isFinite else { return }
         defer { lastPlayhead = playhead }
-        guard let last = lastPlayhead else {
-            ledger.discard(below: playhead)
-            return
-        }
+        guard let last = lastPlayhead else { ledger.discard(below: playhead); return }
         let step = playhead - last
         guard step != 0 else { return }
         guard step > 0, step <= max(0, wallSeconds) * Self.maxRate + Self.stepSlackSeconds else {
-            ledger.discard(below: playhead)
-            return
+            ledger.discard(below: playhead); return
         }
         let bytes = ledger.consume(from: last, to: playhead)
         guard bytes > 0 else { return }
-        lifetimeBytes += bytes
-        lifetimeSeconds += step
-        window.append((bytes, step))
-        if window.count > Self.windowTicks { window.removeFirst(window.count - Self.windowTicks) }
+        lifetimeBytes += bytes; lifetimeSeconds += step
+        window[windowIndex] = (bytes, step)
+        windowIndex = (windowIndex + 1) % Self.windowTicks
+        if windowCount < Self.windowTicks { windowCount += 1 }
     }
 
-    /// Mean rate of the last `windowTicks` charged ticks. nil before the first one.
     var instantMbps: Double? {
-        let seconds = window.reduce(0) { $0 + $1.seconds }
-        let bytes = window.reduce(Int64(0)) { $0 + $1.bytes }
+        guard windowCount > 0 else { return nil }
+        var bytes: Int64 = 0, seconds = 0.0
+        for i in 0..<windowCount { bytes += window[i].bytes; seconds += window[i].seconds }
         return Self.mbps(bytes: bytes, seconds: seconds)
     }
 
-    /// Mean rate of everything played this session. nil before the first charged tick.
     var averageMbps: Double? { Self.mbps(bytes: lifetimeBytes, seconds: lifetimeSeconds) }
 
     private static func mbps(bytes: Int64, seconds: Double) -> Double? {
-        guard seconds > 0, bytes > 0 else { return nil }
-        return Double(bytes) * 8.0 / seconds / 1_000_000.0
+        seconds > 0 && bytes > 0 ? Double(bytes) * 8.0 / seconds / 1_000_000.0 : nil
     }
 }

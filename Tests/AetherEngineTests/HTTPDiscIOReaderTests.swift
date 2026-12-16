@@ -114,6 +114,17 @@ struct HTTPDiscIOReaderTests {
         #expect(second.bytes == Array(src[Self.streamStart..<(Self.streamStart + 4096)]))
     }
 
+    @Test("A changed disc image cannot supply the suffix of a partial read")
+    func changedImageStopsRead() throws {
+        let reader = try #require(makeReader([UInt8](repeating: 7, count: 1 << 20), streamRange: 256 * 1024))
+        defer { reader.cancel() }
+        MockRangeURLProtocol.shortBodyOnceFromOffset = Self.streamStart
+        MockRangeURLProtocol.shortBodyBytes = 32 * 1024
+        MockRangeURLProtocol.changeTagAt = Self.streamStart + 32 * 1024
+        let count = readAll(reader, count: 1 << 20).count
+        #expect(count == Self.streamStart + 32 * 1024)
+    }
+
     @Test("#1007: a short body resumes at the next unread byte")
     func shortBodyResumesAtTheFrontier() throws {
         let src = (0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 13) }
@@ -396,6 +407,7 @@ final class MockRangeURLProtocol: URLProtocol, @unchecked Sendable {
     /// `shortBodyBytes`, short of the range it announced.
     nonisolated(unsafe) static var shortBodyOnceFromOffset: Int?
     nonisolated(unsafe) static var shortBodyBytes = 0
+    nonisolated(unsafe) static var changeTagAt: Int?
     /// Every `Range` header received, in order.
     nonisolated(unsafe) static var requestedRanges: [String] = []
     private static let recordLock = NSLock()
@@ -406,7 +418,7 @@ final class MockRangeURLProtocol: URLProtocol, @unchecked Sendable {
         bytesByURL = [:]; disableRangeFor = []; failFirstForURL = [:]
         misrangedFor = []; plain200AfterProbeFor = []
         stallFromOffset = nil; stallAfterBytes = 0
-        shortBodyOnceFromOffset = nil; shortBodyBytes = 0
+        shortBodyOnceFromOffset = nil; shortBodyBytes = 0; changeTagAt = nil
         recordLock.lock(); requestedRanges = []; recordLock.unlock()
     }
 
@@ -454,6 +466,9 @@ final class MockRangeURLProtocol: URLProtocol, @unchecked Sendable {
             status = 200
             headers["Content-Range"] = nil
             slice = data
+        }
+        if let boundary = Self.changeTagAt {
+            headers["ETag"] = lower < boundary ? "\"first\"" : "\"second\""
         }
         headers["Content-Length"] = String(slice.count)
         let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!

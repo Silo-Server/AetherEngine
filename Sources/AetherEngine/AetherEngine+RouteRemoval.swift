@@ -49,7 +49,7 @@ extension AetherEngine {
         guard softwareHost != nil || audioHost != nil else { return }
         // A seek in flight is playing as far as the viewer is concerned and resumes into the new route.
         guard state == .playing || state == .seeking else { return }
-        EngineLog.emit("[AetherEngine] audio route removed while playing; pausing like AVPlayer", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] audio route removed while playing; pausing like AVPlayer", category: .engine)
         pause()
     }
 

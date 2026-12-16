@@ -217,7 +217,7 @@ final class HLSOriginRelay: @unchecked Sendable {
             return false
         } catch {
             guard let code = TransportSecurityFailure.code(in: error) else { return false }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSOriginRelay] \(origin.host ?? "origin") is not trusted by the system "
                     + "(NSURLError \(code)); the relay makes the handshake so the evaluator is asked",
                 category: .hlsServer)
@@ -412,7 +412,7 @@ final class HLSOriginRelay: @unchecked Sendable {
         let headers = credentials.headers(for: origin)
         stateLock.unlock()
         guard permitted else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSOriginRelay] -> 403 origin was never advertised: \(key)", category: .hlsServer)
             return .answer(
                 Response(status: 403, body: Data(), contentType: "text/plain", contentRange: nil))
@@ -764,7 +764,7 @@ final class HLSOriginRelay: @unchecked Sendable {
             let limit = maximumBytes
                 ?? (isPlaylist ? min(Self.maximumHeldPlaylistBytes, heldBodyLimit) : heldBodyLimit)
             guard let body = pump.awaitWholeBody(limit: limit) else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSOriginRelay] \(origin.host ?? "origin") answered \(http.statusCode) with a body over "
                         + "\(limit) bytes; not holding it", category: .hlsServer)
                 if isSuccess { return .complete(.failed) }
@@ -804,13 +804,13 @@ final class HLSOriginRelay: @unchecked Sendable {
             stateLock.lock()
             _upstreamTrustRefusalCode = code
             stateLock.unlock()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSOriginRelay] upstream TLS refused for \(origin.host ?? "origin") "
                     + "(NSURLError \(code)): \(TransportSecurityFailure.sentence(for: code))",
                 category: .hlsServer)
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSOriginRelay] upstream failed for \(origin.host ?? "origin"): "
                 + "\(failure.localizedDescription)", category: .hlsServer)
     }
@@ -1034,7 +1034,7 @@ private final class UpstreamPump: NSObject, URLSessionDataDelegate, @unchecked S
         }
         condition.unlock()
         if newlyCapped {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSOriginRelay] the consumer fell more than \(hardCapBytes >> 20) MiB behind one fetch; "
                 + "cancelling it so the player asks again", category: .hlsServer)
             onCapped()

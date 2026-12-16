@@ -489,7 +489,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
                 cfrRewriter = rewriter
                 if let reason = rewriter.brokenReason {
                     verdictDescription = "stopped (\(reason))"
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[Demuxer] Matroska H.264 CFR reconstruction stopped on stream "
                         + "\(streamIndex): \(reason)", category: .demux)
                     phase = .off
@@ -578,7 +578,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
             || pending.count >= H264MatroskaSlotPermutation.heldPacketCeiling
             || pendingBytes >= H264MatroskaSlotPermutation.sampleByteBudget {
             let reason = sequence?.brokenReason ?? "the lookahead outgrew its ceiling"
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] #511 Matroska slot permutation stopped on stream \(streamIndex): "
                 + "\(reason) (repaired=\(sequence?.repairedPictures ?? 0))",
                 category: .demux)
@@ -613,7 +613,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
             phase = .permuting
             sequence = H264MatroskaSlotPermutation.Sequence(
                 pocStep: pocStep, videoDelay: videoDelay)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] #511 Matroska H.264 slots in coding order confirmed on stream "
                 + "\(streamIndex): \(verdictDescription) samples=\(samples.count) "
                 + "slots=\(samples.first?.pts ?? 0)...\(samples.last?.pts ?? 0)",
@@ -641,7 +641,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
             }
             cfrRewriter = rewriter
             flushPendingUntouched()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] Matroska H.264 clamped CFR timestamps confirmed on stream "
                 + "\(streamIndex): \(verdictDescription) samples=\(samples.count)",
                 category: .demux)
@@ -650,7 +650,7 @@ final class H264MatroskaSlotPermutationSession: H264TimestampRepairSession {
             disarm()
         case .inconclusive(let reason):
             verdictDescription = "inconclusive (\(reason))"
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] #511 Matroska slot probe on stream \(streamIndex) left the stream "
                 + "untouched: \(reason) (samples=\(samples.count))",
                 category: .demux)

@@ -62,7 +62,7 @@ extension AetherEngine {
             // Sodalite#156: which pick this was. A silent forced-subtitle fallback reaches here through
             // the same call as a viewer's own choice, and the two want different answers on a
             // receiver, so the line has to name them apart before anything acts on the difference.
-            EngineLog.emit("[AetherEngine] #156 native rendition re-asserted for track \(index) "
+            EngineLog.emitLazy("[AetherEngine] #156 native rendition re-asserted for track \(index) "
                            + "(hostExplicit=\(hostExplicitSubtitleAction))", category: .engine)
             setNativeSubtitleRendering(true)
         }
@@ -156,7 +156,7 @@ extension AetherEngine {
         startSubtitleDrainer()
         startSubtitleForwardPrefetcher(startAt: startAt)   // #151
         isLoadingSubtitles = false
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] overlay fed by packet-store drainer for stream=\(index) "
             + "(backfill requested)",
             category: .engine
@@ -187,7 +187,7 @@ extension AetherEngine {
             initialTrackID: loadedOptions.initialSubtitleTrackID,
             preferredLanguages: loadedOptions.preferredSubtitleLanguages
         ) else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] preferred-subtitle auto-select stream=\(index) "
             + "initialID=\(loadedOptions.initialSubtitleTrackID.map(String.init) ?? "nil") "
             + "langs=\(loadedOptions.preferredSubtitleLanguages)",
@@ -970,7 +970,7 @@ extension AetherEngine {
                     originPaced: originPaced, originSerial: originSerial
                 ) {
                     if !holdingForMeteredOrigin {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #151 forward prefetch holding: origin is metered "
                             + "(paced=\(originPaced) serial=\(originSerial))",
                             category: .engine)
@@ -980,7 +980,7 @@ extension AetherEngine {
                     continue
                 }
                 if holdingForMeteredOrigin {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #151 forward prefetch resuming: origin is no longer metered",
                         category: .engine)
                     holdingForMeteredOrigin = false
@@ -1004,7 +1004,7 @@ extension AetherEngine {
                 guard outcome.exit.isRestartable, !Task.isCancelled else { return }
 
                 guard let backoff = budget.chargeFailure(harvested: outcome.harvested) else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #151 forward prefetch giving up after \(budget.restarts) "
                         + "restarts (\(budget.consecutiveFailures) consecutive): cues beyond the "
                         + "pump's forward park will not be filled for the rest of this session",
@@ -1015,7 +1015,7 @@ extension AetherEngine {
                 guard let fresh = await MainActor.run(body: { [weak self] in self?.sourceTime })
                 else { return }
                 resumeAt = max(0, fresh)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #151 forward prefetch restarting after a read failure "
                     + "(restart \(budget.restarts)) at \(String(format: "%.2f", resumeAt))s",
                     category: .engine)
@@ -1032,7 +1032,7 @@ extension AetherEngine {
     func cancelSubtitleForwardPrefetcher(reason: SubtitleDrainStopReason) {
         if subtitleForwardPrefetchTask != nil {
             lastSubtitleDrainStopReason = reason
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #151 forward prefetch cancelled (reason=\(reason.rawValue))",
                 category: .engine)
         }
@@ -1190,7 +1190,7 @@ extension AetherEngine {
                                  selectTitleID: selectTitleID)
             }
         } catch {
-            EngineLog.emit("[AetherEngine] #151 forward prefetch open failed: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #151 forward prefetch open failed: \(error)", category: .engine)
             reader?.close()
             return SubtitleForwardPrefetcher.Outcome(exit: .openFailed, harvested: 0)
         }
@@ -1243,7 +1243,7 @@ extension AetherEngine {
         // open and the cue-index prewarm put it, which can be past `startAt`.
         SubtitleForwardPrefetcher.noteRepositionCoverage(landed, at: readFrom, store: store)
         if landed != .seek, !Task.isCancelled {  // AE#944: a cancelled session's positioning is noise
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #151 forward prefetch seek to \(String(format: "%.2f", startAt))s timed out "
                 + "or failed; byte-estimate fallback \(landed == .byteEstimate ? "applied" : "unavailable")",
                 category: .engine)
@@ -1268,7 +1268,7 @@ extension AetherEngine {
             return SubtitleForwardPrefetcher.Outcome(exit: .cancelled, harvested: 0)
         }
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #151 forward prefetch started: streams=\(streams.sorted()) "
             + "pacing=\(pacing) anchor=\(seekAnchor) "
             + "startAt=\(String(format: "%.2f", startAt))s lead=\(leadSeconds)s"
@@ -1296,7 +1296,7 @@ extension AetherEngine {
             playhead: { [weak self] in
                 await MainActor.run(body: { [weak self] in self?.sourceTime })
             })
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #151 forward prefetch exited (reason=\(outcome.exit) "
             + "cancelled=\(Task.isCancelled)) harvested=\(outcome.harvested)",
             category: .engine)
@@ -1403,7 +1403,7 @@ extension AetherEngine {
             // raw, that placeholder reads as a 49.7-day cue and has already been reported as an
             // unsigned-32-bit overflow. Name it for what it is.
             let openEnded = firstCue.endTime - firstCue.startTime >= Self.subtitleOpenEndedWindowSeconds
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[applySubtitleEvent] " +
                 "cueStart=\(String(format: "%.3f", firstCue.startTime))s " +
                 "cueEnd=\(openEnded ? "open-ended (closed by the successor)" : String(format: "%.3fs", firstCue.endTime)) " +
@@ -1902,7 +1902,7 @@ extension AetherEngine {
         activeSubtitleTrackIndex = id
         subtitleCues = cues
         isLoadingSubtitles = false
-        EngineLog.emit("[AetherEngine] external subtitle backfilled from \(source): id=\(id) cues=\(subtitleCues.count)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] external subtitle backfilled from \(source): id=\(id) cues=\(subtitleCues.count)", category: .engine)
     }
 
     /// #600: the load-time store fill is reading this track's sidecar right now. A decode of its own
@@ -1924,7 +1924,7 @@ extension AetherEngine {
         sidecarASSHeader = nil
         isLoadingSubtitles = true
         primaryAwaitingExternalStoreFillID = id
-        EngineLog.emit("[AetherEngine] external subtitle waits for its store fill: id=\(id)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] external subtitle waits for its store fill: id=\(id)", category: .engine)
     }
 
     /// #600: one target's fill is done. A selection waiting on it now backfills from what the fill
@@ -2023,11 +2023,11 @@ extension AetherEngine {
         if Task.isCancelled { return }
         guard job.targets.count > 1 else {
             if !Task.isCancelled { job.targets.forEach { $0.store.markExternalFillFailed() } }
-            EngineLog.emit("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent)", category: .engine)
             await unfilled(job.targets, onFilled: onFilled)
             return
         }
-        EngineLog.emit("[AetherEngine] external native store fill: shared pass over \(job.url.lastPathComponent) failed, retrying \(job.targets.count) targets individually", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] external native store fill: shared pass over \(job.url.lastPathComponent) failed, retrying \(job.targets.count) targets individually", category: .engine)
         // Each retry reads the whole file for one target, so a selection waiting on a later target
         // would sit through every read before its own. Only the first target's read starts now; the
         // others decode on their own, as they did before the fill was shared.
@@ -2043,7 +2043,7 @@ extension AetherEngine {
             }), let result = fill.results.first else {
                 guard !Task.isCancelled else { return }
                 target.store.markExternalFillFailed()
-                EngineLog.emit("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent) stream=\(target.streamIndex.map(String.init) ?? "auto")", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent) stream=\(target.streamIndex.map(String.init) ?? "auto")", category: .engine)
                 await unfilled([target], onFilled: onFilled)
                 continue
             }
@@ -2089,7 +2089,7 @@ extension AetherEngine {
         do {
             return (try await decode(), false)
         } catch SubtitleDecoderError.truncated(let partial, _) {
-            EngineLog.emit("[AetherEngine] external native store fill: \(url.lastPathComponent) ended early, "
+            EngineLog.emitLazy("[AetherEngine] external native store fill: \(url.lastPathComponent) ended early, "
                            + "filling \(partial.map { String($0.cues.count) }.joined(separator: "/")) cues",
                            category: .engine)
             return (partial, true)
@@ -2133,7 +2133,7 @@ extension AetherEngine {
         // embedded selection ends the drainer and the prefetcher with it, and until this line the
         // takeover itself logged nothing at all: a decode that starts and never publishes left the
         // session with no drain target, no cues and no trace of who emptied it.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] sidecar decode start: id=\(externalTrackID.map(String.init) ?? "-") "
             + "stream=\(sourceStreamIndex.map(String.init) ?? "auto") "
             + "replacing embedded stream=\(activeEmbeddedSubtitleStreamIndex)",
@@ -2183,7 +2183,7 @@ extension AetherEngine {
                     }
                 }
             } catch {
-                EngineLog.emit("[AetherEngine] sidecar decode failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] sidecar decode failed: \(error)", category: .engine)
                 await MainActor.run {
                     // Stale-task guard: A->B switch; isSubtitleActive alone doesn't catch it (true again for B by the time A's error lands).
                     guard !Task.isCancelled, let self = self else { return }
@@ -2199,7 +2199,7 @@ extension AetherEngine {
                 // #921: a bitmap sidecar is drained like an embedded track, from its own packets.
                 if let source = result.bitmapSource {
                     self.isLoadingSubtitles = false
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] overlay fed by sidecar packets: id="
                         + "\(externalTrackID.map(String.init) ?? "-") "
                         + "stream=\(sourceStreamIndex.map(String.init) ?? "auto") "
@@ -2218,7 +2218,7 @@ extension AetherEngine {
                 // line. Without it a whole-file publish is invisible, and a static `subCues` in
                 // the memprobe reads as a drainer that stopped filling rather than as a complete
                 // track that needs no filling.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] overlay fed by sidecar decode: id="
                     + "\(externalTrackID.map(String.init) ?? "-") "
                     + "stream=\(sourceStreamIndex.map(String.init) ?? "auto") "
@@ -2268,12 +2268,12 @@ extension AetherEngine {
             // too, but a first fetch that never got anywhere fails the way it always has.
             guard truncated else { throw failure }
             guard attempt < delays.count else {
-                EngineLog.emit("[AetherEngine] \(label) still incomplete after \(attempt) refetches, "
+                EngineLog.emitLazy("[AetherEngine] \(label) still incomplete after \(attempt) refetches, "
                                + "keeping \(best?.cues.count ?? 0) cues: \(failure)", category: .engine)
                 if let best { return (best, false) }
                 throw failure
             }
-            EngineLog.emit("[AetherEngine] \(label) download ended early (\(failure)); refetching in "
+            EngineLog.emitLazy("[AetherEngine] \(label) download ended early (\(failure)); refetching in "
                            + "\(delays[attempt])s (\(attempt + 1)/\(delays.count))", category: .engine)
             try await Task.sleep(for: .seconds(delays[attempt]))
             attempt += 1
@@ -2398,7 +2398,7 @@ extension AetherEngine {
                     }
                 }
             } catch {
-                EngineLog.emit("[AetherEngine] secondary sidecar decode failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] secondary sidecar decode failed: \(error)", category: .engine)
                 await MainActor.run {
                     guard !Task.isCancelled, let self = self else { return }
                     guard self.loadGeneration == sessionGeneration else { return }
@@ -2515,7 +2515,7 @@ extension AetherEngine {
                 self.currentAVPlayer?.appliesMediaSelectionCriteriaAutomatically = false
                 guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
                 item.select(nil, in: group)
-                EngineLog.emit("[AetherEngine] subtitles off: legible selection cleared", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] subtitles off: legible selection cleared", category: .engine)
             }
         } else {
             Self.liftNativeSilence(pendingLift)
@@ -2592,7 +2592,7 @@ extension AetherEngine {
         guard Self.nativeSubtitleReadersAllowed(
             isCustomSource: isCustomSource,
             originSerial: OriginRequestBudget.shared.requiresSerialRequests(url)) else {
-            EngineLog.emit("[AetherEngine] AE#937 native subtitle readers skipped: one-request origin, "
+            EngineLog.emitLazy("[AetherEngine] AE#937 native subtitle readers skipped: one-request origin, "
                            + "the pump tap covers the produced region", category: .engine)
             return
         }
@@ -2625,7 +2625,7 @@ extension AetherEngine {
         // serves empty .vtt for the window the receiver is actually asking for, which is a caption
         // box with nothing in it. These two numbers disagreeing is that defect; them agreeing means
         // the reader simply has not caught up yet, which is a different problem with a different fix.
-        EngineLog.emit("[AetherEngine] #156 reader anchor: startAt=\(String(format: "%.2f", startAt))s "
+        EngineLog.emitLazy("[AetherEngine] #156 reader anchor: startAt=\(String(format: "%.2f", startAt))s "
                        + "sourceTime=\(String(format: "%.2f", sourceTime))s "
                        + "clock=\(String(format: "%.2f", currentTime))s "
                        + "explicit=\(startAtSeconds.map { String(format: "%.2f", $0) } ?? "nil")",
@@ -2662,7 +2662,7 @@ extension AetherEngine {
                     for pair in pairs { pair.store.markFinished() }
                     return
                 case .giveUp:
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] native subtitle readers giving up after \(budget.restarts) "
                         + "restarts (\(budget.consecutiveFailures) consecutive)",
                         category: .engine)
@@ -2679,7 +2679,7 @@ extension AetherEngine {
                         }) else { return }
                         attemptReader = clone
                     }
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] native subtitle readers restarting after a read failure "
                         + "(restart \(budget.restarts)) at \(String(format: "%.2f", resumeAt))s",
                         category: .engine)
@@ -2750,7 +2750,7 @@ extension AetherEngine {
             guard !Task.isCancelled, let self else { return }
             guard self.nativeSubtitleReadersTask == nil,
                   let params = self.nativeSubtitleReaderParams else { return }
-            EngineLog.emit("[AetherEngine] deferred native subtitle readers starting (restart settled)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] deferred native subtitle readers starting (restart settled)", category: .engine)
             self.startNativeSubtitleReaders(url: params.url, stores: params.stores)
         }
     }
@@ -2806,7 +2806,7 @@ extension AetherEngine {
                 try demuxer.open(url: url, extraHeaders: headers, profile: openProfile, selectTitleID: selectTitleID)
             }
         } catch {
-            EngineLog.emit("[AetherEngine] native subtitle readers open failed: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] native subtitle readers open failed: \(error)", category: .engine)
             reader?.close()
             return NativeSubtitleReaderOutcome(exit: .openFailed, cues: 0, resumeSeconds: nil)
         }
@@ -2851,7 +2851,7 @@ extension AetherEngine {
             let fellBack = demuxer.seekByteEstimate(
                 to: seekTo, knownDuration: duration > 0 ? duration : engineDisplayDuration,
                 timeout: Self.sideReaderSeekBudgetSeconds)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] native subtitle readers seek to \(String(format: "%.2f", seekTo))s timed out "
                 + "or failed; byte-estimate fallback \(fellBack ? "applied" : "unavailable")",
                 category: .engine)
@@ -2868,7 +2868,7 @@ extension AetherEngine {
                       preserveASSMarkup: false
                   )
             else {
-                EngineLog.emit("[AetherEngine] native subtitle decoder open failed for stream=\(pair.streamIndex)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] native subtitle decoder open failed for stream=\(pair.streamIndex)", category: .engine)
                 continue
             }
             // Bitmap codecs excluded at load-time, but guard here too: bitmap bodies cannot become mov_text samples.
@@ -2897,7 +2897,7 @@ extension AetherEngine {
         let pacing = readToEOF ? -1 : demuxer.prefetchPacingStreamIndex()
         demuxer.discardAllStreamsExcept(Set(routes.keys), pacing: pacing)
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] native subtitle readers started: streams=\(routes.keys.sorted()) " +
             "startAt=\(String(format: "%.2f", startAt))s effectiveStart=\(String(format: "%.2f", effectiveStart))s " +
             "seekTo=\(String(format: "%.2f", seekTo))s anchor=\(seekAnchor)",
@@ -2930,7 +2930,7 @@ extension AetherEngine {
                 if waited.tookValve {
                     // Same line the #151 prefetcher emits, because a grant that is not logged
                     // reads from the outside like a reader taking the link without permission.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] native subtitle readers yielded the link for "
                         + "\(Int(waited.seconds))s; taking \(Int(link.valveGrantSeconds))s of it back "
                         + "(the video path is not releasing it)",
@@ -2940,7 +2940,7 @@ extension AetherEngine {
             let pkt: UnsafeMutablePointer<AVPacket>
             switch SideReaderLoop.readNext(demuxer) {
             case .failed(let error):
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] native subtitle readers read failed after \(totalCues) cues: \(error)",
                     category: .engine)
                 exit = .readFailed
@@ -3001,7 +3001,7 @@ extension AetherEngine {
                     if pktSeconds <= playheadSnapshot + Self.nativeSubtitleReadAheadSeconds { break }
                     if !parkLogged {
                         parkLogged = true
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] native subtitle readers parked: " +
                             "demuxPos=\(String(format: "%.1f", pktSeconds))s " +
                             "playhead=\(String(format: "%.1f", playheadSnapshot))s",
@@ -3013,7 +3013,7 @@ extension AetherEngine {
             }
         }
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] native subtitle readers exited (cancelled=\(Task.isCancelled)) exit=\(exit) "
             + "totalCues=\(totalCues) readToEOF=\(readToEOF)",
             category: .engine
@@ -3048,7 +3048,7 @@ extension AetherEngine {
                 coverageStart: self.nativeSubtitleReaderCoverageStart,
                 readMax: readMax
             ) { return }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] native subtitle readers re-anchoring: playhead "
                 + "\(String(format: "%.2f", position))s outside coverage "
                 + "(start=\(self.nativeSubtitleReaderCoverageStart.map { String(format: "%.2f", $0) } ?? "none") "
@@ -3161,7 +3161,7 @@ extension AetherEngine {
                 selected = group.options[ordinal]
             }
             guard let option = selected else {
-                EngineLog.emit("[AetherEngine] native subtitle select: no matching option for ordinal=\(ordinal) lang=\(ordinal < tracks.count ? (tracks[ordinal].language ?? "nil") : "?") groupOpts=\(group.options.count)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] native subtitle select: no matching option for ordinal=\(ordinal) lang=\(ordinal < tracks.count ? (tracks[ordinal].language ?? "nil") : "?") groupOpts=\(group.options.count)", category: .engine)
                 publishNativeSubtitleSelectionState(.refused(ordinal: ordinal), generation: generation)
                 return
             }
@@ -3185,7 +3185,7 @@ extension AetherEngine {
                 }
                 item.select(option, in: group)
                 let held = item.currentMediaSelection.selectedMediaOption(in: group)
-                EngineLog.emit("[AetherEngine] AE#1052 native subtitle marker: ordinal=\(ordinal) "
+                EngineLog.emitLazy("[AetherEngine] AE#1052 native subtitle marker: ordinal=\(ordinal) "
                                + "selected=\(held?.displayName ?? "nil"), served empty", category: .engine)
                 guard currentAVPlayer?.currentItem === item else { return }
                 publishNativeSubtitleSelectionState(
@@ -3203,7 +3203,7 @@ extension AetherEngine {
                 let exit = await awaitSubtitleOCRCoverage(ordinal: ordinal, store: store, item: item,
                                                           generation: generation)
                 let waited = Int(Date().timeIntervalSince(began) * 1000)
-                EngineLog.emit("[AetherEngine] native subtitle OCR pre-fill done: ordinal=\(ordinal) "
+                EngineLog.emitLazy("[AetherEngine] native subtitle OCR pre-fill done: ordinal=\(ordinal) "
                                + "cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms", category: .engine)
                 guard exit != "superseded" else { return }
                 prefilledCues = store.cueCount
@@ -3219,7 +3219,7 @@ extension AetherEngine {
                     serve: { store.wholeProgramServe },
                     isCurrent: { [weak self] in generation == self?.nativeSubtitleSelectGeneration })
                 guard outcome != .superseded else { return }
-                EngineLog.emit("[AetherEngine] AE#984: native subtitle pre-fill waited for the sidecar of "
+                EngineLog.emitLazy("[AetherEngine] AE#984: native subtitle pre-fill waited for the sidecar of "
                                + "ordinal=\(ordinal): \(outcome) cues=\(store.cueCount) "
                                + "waited=\(Int(Date().timeIntervalSince(began) * 1000))ms", category: .engine)
                 prefilledCues = store.cueCount
@@ -3252,7 +3252,7 @@ extension AetherEngine {
                 }
                 if exit == "target", store.readMaxCueEnd() < target { exit = "deadline" }
                 let waited = Int(Date().timeIntervalSince(began) * 1000)
-                EngineLog.emit("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readMaxCueEnd())) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readMaxCueEnd())) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
                 prefilledCues = store.cueCount
             }
             // Sodalite#156: never hand AVKit an EMPTY rendition. The comment above says why the
@@ -3274,7 +3274,7 @@ extension AetherEngine {
             // AE#1052: the pre-fill can take seconds; a marker or another pick may have replaced this one.
             guard generation == nativeSubtitleSelectGeneration else { return }
             if prefilledCues == 0 {
-                EngineLog.emit("[AetherEngine] native subtitle select refused: rendition ordinal=\(ordinal) "
+                EngineLog.emitLazy("[AetherEngine] native subtitle select refused: rendition ordinal=\(ordinal) "
                                + "is empty at the playhead, and AVKit caches what it is handed. "
                                + "Leaving it deselected; the readers' re-anchor retries once it has cues",
                                category: .engine)
@@ -3286,7 +3286,7 @@ extension AetherEngine {
             // drawn until re-asserted. Deselect, hop one runloop, then reselect to force the renderer to attach
             // (documented workaround; the same effect a PiP round-trip had). Needs the manual-criteria pin above.
             let itemID = String(UInt(bitPattern: ObjectIdentifier(item).hashValue) & 0xffff, radix: 16)
-            EngineLog.emit("[AetherEngine] native subtitle select: item=\(itemID) opt=\(option.displayName) groupOpts=\(group.options.count) criteriaAuto=\(currentAVPlayer?.appliesMediaSelectionCriteriaAutomatically ?? true) itemIsCurrent=\(currentAVPlayer?.currentItem === item)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] native subtitle select: item=\(itemID) opt=\(option.displayName) groupOpts=\(group.options.count) criteriaAuto=\(currentAVPlayer?.appliesMediaSelectionCriteriaAutomatically ?? true) itemIsCurrent=\(currentAVPlayer?.currentItem === item)", category: .engine)
             item.select(nil, in: group)
             try? await Task.sleep(nanoseconds: 100_000_000)
             // AE#1141: an Off or a newer pick inside the hop wins.
@@ -3294,7 +3294,7 @@ extension AetherEngine {
             releaseInjectedRenditionSuppression()
             item.select(option, in: group)
             let after = item.currentMediaSelection.selectedMediaOption(in: group)?.displayName ?? "nil"
-            EngineLog.emit("[AetherEngine] native subtitle select done: selected=\(after) itemIsCurrent=\(currentAVPlayer?.currentItem === item)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] native subtitle select done: selected=\(after) itemIsCurrent=\(currentAVPlayer?.currentItem === item)", category: .engine)
             // Sodalite#32: a select landing inside a stall recovery gets dropped outright by AVFoundation
             // (device: PiP entry 0.1s after waitingToPlay -> playing read back nil and STAYED nil; the same
             // select succeeded on the previous entry). Re-assert briefly until it sticks or the item changes.
@@ -3307,7 +3307,7 @@ extension AetherEngine {
                 guard generation == nativeSubtitleSelectGeneration else { return }
                 item.select(option, in: group)
                 let retried = item.currentMediaSelection.selectedMediaOption(in: group)?.displayName ?? "nil"
-                EngineLog.emit("[AetherEngine] native subtitle select retry #\(retries): selected=\(retried)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] native subtitle select retry #\(retries): selected=\(retried)", category: .engine)
             }
             // An item swapped out under the retries gets the pick replayed onto its successor.
             guard currentAVPlayer?.currentItem === item else { return }
@@ -3324,7 +3324,7 @@ extension AetherEngine {
     func setNativeSubtitleSelectionState(_ state: NativeSubtitleSelectionState) {
         guard nativeSubtitleSelectionState != state else { return }
         nativeSubtitleSelectionState = state
-        EngineLog.emit("[AetherEngine] AE#1141 native subtitle selection state: \(state)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] AE#1141 native subtitle selection state: \(state)", category: .engine)
     }
 
     /// The state for the select `generation` names. A newer call owns the state otherwise.
@@ -3675,7 +3675,7 @@ extension AetherEngine {
             currentOrdinal: nativeSubtitleReapplyOrdinal,
             table: nativeSubtitleTrackTable
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #170 re-applying native subtitle ordinal=\(ordinal) after session-preserving reload",
                 category: .engine
             )
@@ -3722,7 +3722,7 @@ extension AetherEngine {
                   self.currentAVPlayer?.currentItem === item {
                 if attempts == 0 || item.currentMediaSelection.selectedMediaOption(in: group) != nil {
                     item.select(nil, in: group)
-                    EngineLog.emit("[AetherEngine] Sodalite#38 native legible force-deselected (attempt \(attempts))", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] Sodalite#38 native legible force-deselected (attempt \(attempts))", category: .engine)
                 }
                 attempts += 1
                 try? await Task.sleep(nanoseconds: 40_000_000)
@@ -3759,7 +3759,7 @@ extension AetherEngine {
                 }
                 guard let selected = pinned.currentMediaSelection.selectedMediaOption(in: group) else { return }
                 guard self.nativeLegibleDeselectPinBurst.admit(now: Date().timeIntervalSinceReferenceDate) else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] Sodalite#65: the system keeps re-selecting legible option "
                         + "\"\(selected.displayName)\"; standing down, the caption box stays",
                         category: .engine)
@@ -3773,7 +3773,7 @@ extension AetherEngine {
                         optionLanguageTags: group.options.map { $0.extendedLanguageTag },
                         tracks: self.nativeSubtitleTracks, table: self.nativeSubtitleTrackTable)
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] Sodalite#65: legible option \"\(selected.displayName)\" was selected "
                     + "from outside the engine (iOS automatic captions); deselected again, "
                     + "publishing the request (lang=\(selected.extendedLanguageTag ?? "none") "
@@ -3872,7 +3872,7 @@ extension AetherEngine {
             let injected = Set(self.injectedSubtitleRenditionNames.values)
             self.subtitleTracks = RemoteHLSMediaSelection.mergedSubtitleTracks(
                 existing: self.subtitleTracks, legible: snapshots, injectedNames: injected)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#154: remote-HLS legible group surfaced \(group.options.count) subtitle "
                 + "rendition(s)\(injected.isEmpty ? "" : ", \(injected.count) of them engine-injected (#316)")",
                 category: .engine)
@@ -3905,7 +3905,7 @@ extension AetherEngine {
             activeSubtitleTrackIndex = id
             isSubtitleActive = true
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] AE#154: mirrored auto-selected legible option ordinal=\(ordinal)",
             category: .engine)
     }
@@ -4009,7 +4009,7 @@ extension AetherEngine {
             }
             let seen = snapshots.map(RemoteHLSMediaSelection.injectionKey)
             guard let index = RemoteHLSMediaSelection.injectedRenditionIndex(named: name, in: snapshots) else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #316: injected rendition \"\(name)\" is not in the item's legible "
                     + "group (\(seen.joined(separator: ", ")))",
                     category: .engine)
@@ -4031,7 +4031,7 @@ extension AetherEngine {
                     item.select(nil, in: group)
                 }
                 if ownsLoading { self.isLoadingSubtitles = true }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] AE#984: injected rendition \"\(name)\" waits for its sidecar before "
                     + "AVPlayer sees it", category: .engine)
                 let began = Date()
@@ -4044,12 +4044,12 @@ extension AetherEngine {
                     // Nothing to draw, and selecting it would hand AVPlayer an empty file it keeps for
                     // the session. A later pick of the same track fetches the sidecar again. The pick
                     // stays published, as on the overlay path when a sidecar decode fails.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#984: the sidecar for injected rendition \"\(name)\" could not be "
                         + "read after \(waitedSeconds)s; leaving it unselected", category: .engine)
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] AE#984: sidecar for injected rendition \"\(name)\" ready after \(waitedSeconds)s",
                     category: .engine)
             }
@@ -4083,7 +4083,7 @@ extension AetherEngine {
             }
             item.select(group.options[index], in: group)
             self.injectedRenditionSelection = InjectedRenditionSelection(item: item, group: group)
-            EngineLog.emit("[AetherEngine] #316: selected injected rendition \"\(name)\" for external id=\(id)"
+            EngineLog.emitLazy("[AetherEngine] #316: selected injected rendition \"\(name)\" for external id=\(id)"
                            + (nativeRendering ? "" : ", drawn by the host overlay (rendition suppressed)"),
                            category: .engine)
         }
@@ -4179,7 +4179,7 @@ extension AetherEngine {
             self.releaseInjectedRenditionSuppression()
             self.injectedRenditionSelection = nil
             item.select(group.options[ordinal], in: group)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#154: remote-HLS legible select ordinal=\(ordinal) (\(group.options[ordinal].displayName))",
                 category: .engine)
         }

@@ -228,7 +228,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// The `open failed` line of a still request. A permanent failure was logged once when it was
     /// kept (`ensureOpen`), so every later request logs it at verbose only.
     static func logOpenFailure(_ error: any Error) {
-        EngineLog.emit("[FrameExtractor] open failed: \(error)", category: .swPlayback,
+        EngineLog.emitLazy("[FrameExtractor] open failed: \(error)", category: .swPlayback,
                        level: isPermanentOpenFailure(error) ? .verbose : .info)
     }
 
@@ -254,7 +254,7 @@ final class FrameDecodeContext: @unchecked Sendable {
             if Self.isPermanentOpenFailure(error), let failure = error as? FrameDecodeError {
                 permanentOpenFailure = failure
                 // Logged once here; later requests rethrow it without a log line (see FrameExtractor).
-                EngineLog.emit("[FrameExtractor] open failed permanently, stills off for this source: \(failure)", category: .swPlayback)
+                EngineLog.emitLazy("[FrameExtractor] open failed permanently, stills off for this source: \(failure)", category: .swPlayback)
             }
             throw error
         }
@@ -435,7 +435,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         hardwareDecodeDisabled = true
         if !loggedHardwareFallback {
             loggedHardwareFallback = true
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[FrameDecode] VideoToolbox unavailable; using software (\(reason))",
                 category: .swPlayback)
         }
@@ -448,7 +448,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     ) {
         hardwareDecoderName = hardware
         guard let ctx = codecContext else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[FrameDecode] Opened \(codecpar.pointee.width)x\(codecpar.pointee.height) "
             + "codec=\(String(cString: codec.pointee.name)) threads=\(ctx.pointee.thread_count) "
             + "hw=\(hardware)",
@@ -547,7 +547,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                                               videoStartSeconds: presentationStartSeconds)
         let seekSeconds = Self.clampSeekSeconds(requested: seconds, duration: demuxer.duration, start: containerStart)
         if seekSeconds != seconds {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[FrameExtractor] still past duration: t=\(String(format: "%.2f", seconds))s "
                 + "> duration=\(String(format: "%.2f", demuxer.duration))s; clamped to "
                 + "\(String(format: "%.2f", seekSeconds))s",

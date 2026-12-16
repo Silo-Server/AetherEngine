@@ -170,7 +170,7 @@ final class AudioShapingGraph {
         let parsed = avfilter_graph_parse_ptr(g, chain, &inputs, &outputs, nil)
         let configured = parsed >= 0 ? avfilter_graph_config(g, nil) : parsed
         guard configured >= 0 else {
-            EngineLog.emit("[AudioShaping] filter graph refused (\(configured)): \(chain)", category: .session)
+            EngineLog.emitLazy("[AudioShaping] filter graph refused (\(configured)): \(chain)", category: .session)
             return false
         }
         inputSamples = 0
@@ -191,10 +191,10 @@ final class AudioShapingGraph {
         }
         builtFull = false
         if build(passthroughChain, latency: 0) {
-            EngineLog.emit("[AudioShaping] filter graph could not be rebuilt; audio passes unshaped", category: .session)
+            EngineLog.emitLazy("[AudioShaping] filter graph could not be rebuilt; audio passes unshaped", category: .session)
         } else {
             free()
-            EngineLog.emit("[AudioShaping] filter graph could not be rebuilt, not even unshaped; audio drops until the next rebuild", category: .session)
+            EngineLog.emitLazy("[AudioShaping] filter graph could not be rebuilt, not even unshaped; audio drops until the next rebuild", category: .session)
         }
     }
 
@@ -245,7 +245,7 @@ final class AudioShapingGraph {
         inputSamples += Int64(frames)
         let ret = av_buffersrc_add_frame_flags(source, frame, 0)
         if ret < 0 {
-            EngineLog.emit("[AudioShaping] filter graph rejected \(frames) samples (\(ret))", category: .session)
+            EngineLog.emitLazy("[AudioShaping] filter graph rejected \(frames) samples (\(ret))", category: .session)
         }
     }
 

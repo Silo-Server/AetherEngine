@@ -59,13 +59,13 @@ extension AetherEngine {
         // its `AetherPlayerView`, if any, is not what is on screen.
         guard let view: any HeldStillSurface = boundStillView ?? boundView else {
             heldPictureLastSkip = "no surface bound"
-            EngineLog.emit("[AetherEngine] held picture: skipped (no surface bound)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] held picture: skipped (no surface bound)", category: .engine)
             return
         }
         // AE#1113: the host's outgoing picture is on it; a swap's still would replace it.
         guard view !== outgoingPictureView else {
             heldPictureLastSkip = "surface holds the host's outgoing picture"
-            EngineLog.emit("[AetherEngine] held picture: skipped (surface holds the host's outgoing picture)",
+            EngineLog.emitLazy("[AetherEngine] held picture: skipped (surface holds the host's outgoing picture)",
                            category: .engine)
             return
         }
@@ -91,7 +91,7 @@ extension AetherEngine {
                 pictureInPictureActive: pictureInPictureActive,
                 externalPlaybackActive: Self.externalPlaybackActive(nativeSource)) {
             heldPictureLastSkip = skip
-            EngineLog.emit("[AetherEngine] \(logLabel): skipped (\(skip))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): skipped (\(skip))", category: .engine)
             return nil
         }
         heldPictureLastSkip = nil
@@ -135,21 +135,21 @@ extension AetherEngine {
         }
         guard let held else {
             heldPictureLastSkip = "no frame from the outgoing picture"
-            EngineLog.emit("[AetherEngine] \(logLabel): no frame from the outgoing picture", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): no frame from the outgoing picture", category: .engine)
             return nil
         }
         guard loadGeneration == generation, nativeHost === nativeSource, softwareHost === softwareSource,
               isCurrent() else {
             heldPictureLastSkip = "superseded while the frame was read"
-            EngineLog.emit("[AetherEngine] \(logLabel): superseded while the frame was read", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): superseded while the frame was read", category: .engine)
             return nil
         }
         guard view.showStill(held.frame, gravity: effectiveVideoGravity, isHDR: held.isHDR) else {
             heldPictureLastSkip = "frame could not be wrapped for display"
-            EngineLog.emit("[AetherEngine] \(logLabel): frame could not be wrapped for display", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): frame could not be wrapped for display", category: .engine)
             return nil
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms "
             + "(\(held.route), \(CVPixelBufferGetWidth(held.frame))x\(CVPixelBufferGetHeight(held.frame)), "
             + "hdr=\(held.isHDR))",
@@ -172,7 +172,7 @@ extension AetherEngine {
         }.value
         guard let built else {
             heldPictureLastSkip = "no frame from the outgoing picture"
-            EngineLog.emit("[AetherEngine] \(logLabel): no resident segment for the compositor hold", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): no resident segment for the compositor hold", category: .engine)
             return false
         }
         // The file sits in the session's cache, which the next load() deletes. A hold that outlives
@@ -184,7 +184,7 @@ extension AetherEngine {
                 .appendingPathComponent("aether-outgoing-hold-\(UUID().uuidString).mp4")
             guard (try? FileManager.default.moveItem(at: built.url, to: moved)) != nil else {
                 heldPictureLastSkip = "no frame from the outgoing picture"
-                EngineLog.emit("[AetherEngine] \(logLabel): the compositor hold file could not be kept", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] \(logLabel): the compositor hold file could not be kept", category: .engine)
                 return false
             }
             hold = (moved, built.offsetSeconds)
@@ -198,16 +198,16 @@ extension AetherEngine {
                                                    deletesFileOnClear: ownedFile != nil)
         guard shown else {
             heldPictureLastSkip = "no frame from the outgoing picture"
-            EngineLog.emit("[AetherEngine] \(logLabel): the compositor hold did not become displayable", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): the compositor hold did not become displayable", category: .engine)
             return false
         }
         guard loadGeneration == generation, nativeHost === host, isCurrent() else {
             view.clearStill()
             heldPictureLastSkip = "superseded while the frame was read"
-            EngineLog.emit("[AetherEngine] \(logLabel): superseded while the frame was read", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(logLabel): superseded while the frame was read", category: .engine)
             return false
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms "
             + "(Dolby Vision compositor, item \(String(format: "%.3f", itemSeconds))s)",
             category: .engine)
@@ -280,7 +280,7 @@ extension AetherEngine {
         outgoingPictureView = nil
         outgoingPictureLastRelease = reason
         if let reason, let shownAt = outgoingPictureShownAt {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] outgoing picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))",
                 category: .engine)
         }
@@ -302,7 +302,7 @@ extension AetherEngine {
                           self.outgoingPictureToken == token, !self.outgoingPictureSawNextFrame else { return }
                     self.outgoingPictureSawNextFrame = true
                     if let shownAt = self.outgoingPictureShownAt {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] outgoing picture: next item's first frame after "
                             + "\(Self.milliseconds(ContinuousClock.now - shownAt))ms, left to the host",
                             category: .engine)
@@ -462,7 +462,7 @@ extension AetherEngine {
         heldPictureView = nil
         heldPictureLastRelease = reason
         if let reason, let shownAt = heldPictureShownAt {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] held picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))",
                 category: .engine)
         }

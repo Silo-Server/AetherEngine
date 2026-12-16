@@ -68,7 +68,7 @@ extension AetherEngine {
         let transcodeBefore = transcodeRouteReceiverAtLoad
         if interlaceBefore != nil { interlaceRouteReceiverAtLoad = receiverNow }
         if transcodeBefore != nil { transcodeRouteReceiverAtLoad = receiverNow }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             transcodeBefore != nil
             ? "[AirPlay] a video receiver \(receiverNow ? "now holds" : "let go of") the route; reloading "
               + (receiverNow ? "onto the transcode route so it gets the picture" : "off the transcode route")
@@ -90,7 +90,7 @@ extension AetherEngine {
                     interlaceRouteReceiverAtLoad = interlaceBefore
                     transcodeRouteReceiverAtLoad = transcodeBefore
                 }
-                EngineLog.emit("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
             }
         }
         #endif

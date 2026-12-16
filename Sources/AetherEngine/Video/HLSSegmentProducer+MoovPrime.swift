@@ -19,7 +19,7 @@ extension HLSSegmentProducer {
         // the scan plus the hunt again on every revive attempt buys the same answer for a few hundred
         // MiB of reads, which on a remote source is minutes of black screen before the host is told.
         guard !audioMoovPrimeKnownUnobtainable else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] AE#366 skipping the moov-prime search: this session already "
                 + "searched the whole source for an audio frame and found none",
                 category: .session
@@ -73,7 +73,7 @@ extension HLSSegmentProducer {
         for target in positions {
             if checkShouldStop() || Date() > deadline { break }
             guard demuxer.seek(to: target) else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] AE#366 prime hunt: seek to "
                     + "\(String(format: "%.1f", target))s failed; source is not seekable, giving up",
                     category: .session
@@ -90,7 +90,7 @@ extension HLSSegmentProducer {
             if let frame = result.frame { return frame }
             if !result.mayRetryElsewhere { return nil }
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSSegmentProducer] AE#366 prime hunt: no audio packet at any probe position; "
             + "the selected track cannot prime the moov in this session",
             category: .session
@@ -122,7 +122,7 @@ extension HLSSegmentProducer {
         while true {
             if checkShouldStop() { return (nil, false) }
             if bytesRead >= byteCap || Date() > deadline {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] \(label) gave up after \(packetsRead) packet(s) / "
                     + "\(bytesRead / (1024 * 1024)) MiB without an audio packet",
                     category: .session
@@ -133,14 +133,14 @@ extension HLSSegmentProducer {
             do {
                 pkt = try demuxer.readPacket()
             } catch {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] \(label) read failed: \(error)",
                     category: .session
                 )
                 return (nil, false)
             }
             guard let packet = pkt else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSSegmentProducer] \(label) hit EOF after \(packetsRead) packet(s) "
                     + "without an audio packet",
                     category: .session
@@ -158,7 +158,7 @@ extension HLSSegmentProducer {
             else { continue }
 
             let frame = [UInt8](UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)))
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSSegmentProducer] \(label) captured a \(frame.count) B audio frame after "
                 + "\(packetsRead) packet(s) / \(bytesRead / (1024 * 1024)) MiB "
                 + "(srcDts=\(packet.pointee.dts))",

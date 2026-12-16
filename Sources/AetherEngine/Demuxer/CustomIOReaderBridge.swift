@@ -152,7 +152,7 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
         // including every in-place rebuild. Named rather than corrected, because the axis a host
         // means is not knowable from here (`docs/formats.md`, custom byte sources).
         if preservesSourcePosition, here > 0, landed >= 0, landed != here {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] custom source: the reader reported byte \(here) and answered a seek back "
                 + "to it with \(landed), so its position report and its SEEK_SET argument are not on "
                 + "the same axis; the source has been repositioned by the seekability probe",

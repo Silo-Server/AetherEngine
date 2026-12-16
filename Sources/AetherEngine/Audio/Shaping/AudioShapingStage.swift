@@ -111,7 +111,7 @@ final class AudioShapingStage {
         renderer = next
         av_channel_layout_uninit(&rendererLayout)
         if next != nil { av_channel_layout_copy(&rendererLayout, &bed) }
-        EngineLog.emit("[AudioShaping] binaural: " + (next.map { "\($0.inputChannels)ch bed -> 2ch at \(rate) Hz" }
+        EngineLog.emitLazy("[AudioShaping] binaural: " + (next.map { "\($0.inputChannels)ch bed -> 2ch at \(rate) Hz" }
                        ?? "the spatial mixer refused the bed, folding to stereo instead"), category: .session)
     }
 
@@ -165,7 +165,7 @@ final class AudioShapingStage {
                                                outputFormat: outputFormat, normalizer: old.normalizer) else {
                 let keeps = !old.ended && newRate == sampleRate && av_channel_layout_compare(&outputLayout, newLayout) == 0
                 if !keeps { graph = nil }
-                EngineLog.emit("[AudioShaping] filter graph could not follow a source layout change; "
+                EngineLog.emitLazy("[AudioShaping] filter graph could not follow a source layout change; "
                                + (keeps ? "the previous graph keeps serving" : "audio passes unshaped"),
                                category: .session)
                 return graph != nil
@@ -190,7 +190,7 @@ final class AudioShapingStage {
             if channels != Int(outputLayout.nb_channels) {
                 if !mismatchLogged {
                     mismatchLogged = true
-                    EngineLog.emit("[AudioShaping] \(channels)ch input with no renderer for it; dropped",
+                    EngineLog.emitLazy("[AudioShaping] \(channels)ch input with no renderer for it; dropped",
                                    category: .session)
                 }
                 return

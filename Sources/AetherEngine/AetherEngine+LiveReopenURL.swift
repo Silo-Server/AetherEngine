@@ -7,10 +7,10 @@ extension AetherEngine {
     func urlForLiveReopen(of url: URL, site: String) -> URL {
         guard loadedOptions.isLive, !isCustomSource, let provider = liveReopenURL else { return url }
         guard let fresh = provider(url) else {
-            EngineLog.emit("[AetherEngine] AE#1100 \(site): liveReopenURL kept the loaded URL", category: .session)
+            EngineLog.emitLazy("[AetherEngine] AE#1100 \(site): liveReopenURL kept the loaded URL", category: .session)
             return url
         }
-        EngineLog.emit("[AetherEngine] AE#1100 \(site): reopening the live source on the URL the host handed over",
+        EngineLog.emitLazy("[AetherEngine] AE#1100 \(site): reopening the live source on the URL the host handed over",
                        category: .session)
         return fresh
     }

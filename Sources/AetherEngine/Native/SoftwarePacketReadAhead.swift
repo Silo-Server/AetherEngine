@@ -265,7 +265,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         let changed = lastCoverageDiagnosticFlags != flags
         lastCoverageDiagnosticFlags = flags
         defer {
-            if changed { EngineLog.emit("[SWCacheCoverage] flags=\(flags)", category: .swPlayback) }
+            if changed { EngineLog.emitLazy("[SWCacheCoverage] flags=\(flags)", category: .swPlayback) }
         }
         guard !closed, !sourceRepositioning, !resetPending, retainedPacketsUsableLocked,
               fifo.retainsConsumedPackets, !cacheTimingInvalid else { condition.unlock(); return [] }
@@ -354,7 +354,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         }
         pendingVideoSkip = nil
         condition.unlock()
-        if let audioLine { EngineLog.emit(audioLine, category: .swPlayback) }
+        if let audioLine { EngineLog.emitLazy(audioLine, category: .swPlayback) }
 
         if let restore {
             do {
@@ -521,12 +521,12 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         if waitExpired, count == 0, !ended, failure == nil, !seeking,
            token == generation, isCurrent() {
             condition.unlock()
-            if let starvationLine { EngineLog.emit(starvationLine, category: .swPlayback) }
+            if let starvationLine { EngineLog.emitLazy(starvationLine, category: .swPlayback) }
             throw ReadError.idle
         }
         let hadPackets = count > 0
         condition.unlock()
-        if let starvationLine { EngineLog.emit(starvationLine, category: .swPlayback) }
+        if let starvationLine { EngineLog.emitLazy(starvationLine, category: .swPlayback) }
 
         if hadPackets { beforeConsumerOperation?() }
         operations.lock()
@@ -963,7 +963,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         condition.lock(); reportedProducerQoS = requested; condition.unlock()
         // Read the class back: a thread opted out of the QoS system keeps the old one silently, and
         // then the whole mechanism is a no-op that still looks configured.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SWReadAhead] producer qos -> \(QoSClass.name(requested)) "
             + "(now=\(QoSClass.name(qos_class_self())) "
             + "reservoir=\(reservoir.map { String(format: "%.1f", $0) } ?? "n/a")s "

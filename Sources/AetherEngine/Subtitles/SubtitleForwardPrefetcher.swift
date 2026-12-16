@@ -333,7 +333,7 @@ enum SubtitleForwardPrefetcher {
                 if waited.seconds > 0 { SubtitlePrefetchTelemetry.recordLinkYield(false, seconds: waited.seconds) }
                 if waited.tookValve {
                     SubtitlePrefetchTelemetry.recordLinkValveGrant()
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #151 forward prefetch yielded the link for "
                         + "\(Int(waited.seconds))s; taking \(Int(link.valveGrantSeconds))s of it back "
                         + "(the video path is not releasing it)",
@@ -353,7 +353,7 @@ enum SubtitleForwardPrefetcher {
                                                   anchorCandidates: reanchor.anchorCandidates,
                                                   fallbackDuration: reanchor.fallbackDuration,
                                                   timeout: reanchor.seekTimeout)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #151 forward prefetch re-anchored in place at "
                     + "\(String(format: "%.2f", target.seconds))s (\(landed)) anchor=\(anchor)",
                     category: .engine)
@@ -376,7 +376,7 @@ enum SubtitleForwardPrefetcher {
             case .failed(let error):
                 // #231: a transport failure on the side reader, a stall that exhausts the read
                 // deadline, a reconnect that gives up. Distinct from EOF, and restartable.
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #151 forward prefetch read failed after \(harvested) packets: "
                     + "\(error)",
                     category: .engine)
@@ -413,7 +413,7 @@ enum SubtitleForwardPrefetcher {
                 timeBaseFailures += 1
                 SubtitlePrefetchTelemetry.recordTimeBaseFallback()
                 if timeBaseFailures == 1 {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #151 forward prefetch: no usable time base for stream "
                         + "\(streamIdx); packet dropped (logged once)",
                         category: .engine)

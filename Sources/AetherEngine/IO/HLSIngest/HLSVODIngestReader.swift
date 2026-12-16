@@ -189,7 +189,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVODIngest] carriage probe inconclusive: \(EngineLog.summary(of: error))",
                 category: .engine
             )
@@ -308,7 +308,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
 
         let targetText = String(format: "%.2f", seconds)
         let startText = String(format: "%.2f", resolved.starts[startIndex])
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVODIngest] seek elapsed=\(targetText)s "
                 + "segment=\(startIndex) segmentStart=\(startText)s",
             category: .engine
@@ -448,7 +448,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                     return
                 }
                 let durationText = String(format: "%.2f", media.duration)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVODIngest] resolved \(media.isGrowing ? "growing EVENT playlist" : "finite MPEG-TS VOD") "
                         + "segments=\(media.segments.count) duration=\(durationText)s",
                     category: .engine
@@ -553,7 +553,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                     freezeRecording(because: EngineLog.summary(of: error))
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVODIngest] EVENT refresh miss \(misses)/\(Self.maximumRefreshFailures): "
                         + EngineLog.summary(of: error),
                     category: .engine
@@ -593,13 +593,13 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             guard applied else { return }
             let durationText = String(format: "%.2f", grown.duration)
             if !grown.isGrowing {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVODIngest] EVENT playlist complete segments=\(grown.segments.count) duration=\(durationText)s",
                     category: .engine)
                 return
             }
             if added {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[HLSVODIngest] EVENT grew segments=\(grown.segments.count) duration=\(durationText)s",
                     category: .engine)
             }
@@ -619,7 +619,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             return true
         }
         guard frozen else { return }
-        EngineLog.emit("[HLSVODIngest] EVENT growth ended, playing what is listed: \(reason)", category: .engine)
+        EngineLog.emitLazy("[HLSVODIngest] EVENT growth ended, playing what is listed: \(reason)", category: .engine)
     }
 
     /// AE#1249: a seek is about to take the demuxer's lock, which a read parked at the recording's edge
@@ -919,7 +919,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 return try await operation()
             } catch {
                 guard attempt < attempts, isTransientSegmentFailure(error) else { throw error }
-                EngineLog.emit("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))), "
+                EngineLog.emitLazy("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))), "
                                + "attempt \(attempt)/\(attempts); retrying", category: .engine)
                 let pause = delay(attempt)
                 if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
@@ -961,7 +961,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         producer = nil
         condition.broadcast()
         condition.unlock()
-        EngineLog.emit("[HLSVODIngest] terminal: \(EngineLog.summary(of: error))", category: .engine)
+        EngineLog.emitLazy("[HLSVODIngest] terminal: \(EngineLog.summary(of: error))", category: .engine)
     }
 
     /// `allowsGrowth`: AE#1249, an EVENT playlist without ENDLIST is taken as a running recording. Only

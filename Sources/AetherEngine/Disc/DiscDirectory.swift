@@ -323,7 +323,7 @@ extension DiscReader {
             return readAll(reader, [(offset: 0, length: entry.size)])
         }
         guard let set = dvdTitleSet(files: files, selectTitleID: selectTitleID, readFile: readFile) else {
-            EngineLog.emit("[disc] VIDEO_TS folder: no title VOBs among \(entries.count) files", category: .demux)
+            EngineLog.emitLazy("[disc] VIDEO_TS folder: no title VOBs among \(entries.count) files", category: .demux)
             return nil
         }
         let segments = set.vobs.compactMap { vob in
@@ -331,7 +331,7 @@ extension DiscReader {
         }
         guard !segments.isEmpty else { return nil }
         let (cellTimeline, timeMap) = set.selectedIFO.map(dvdCellTimeline) ?? ([], nil)
-        EngineLog.emit("[disc] DVD-Video folder recognized: \(set.titles.count) title(s), selected \(set.selectedIndex) "
+        EngineLog.emitLazy("[disc] DVD-Video folder recognized: \(set.titles.count) title(s), selected \(set.selectedIndex) "
                        + "VOBs=\(segments.map(\.path)) bytes=\(segments.reduce(0) { $0 + $1.size })", category: .demux)
         return DiscInfo(reader: MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) }),
                         formatHint: "mpeg", titles: set.titles, selectedTitleIndex: set.selectedIndex,
@@ -356,7 +356,7 @@ extension DiscReader {
             if let hit = file("BDMV/PLAYLIST/\(preferred)") {
                 playlists = [hit]
             } else {
-                EngineLog.emit("[disc] BDMV folder: preferred playlist \(preferred) is not in the listing; scanning all", category: .demux)
+                EngineLog.emitLazy("[disc] BDMV folder: preferred playlist \(preferred) is not in the listing; scanning all", category: .demux)
             }
         }
         let parsed = scanPlaylists(playlists,
@@ -369,7 +369,7 @@ extension DiscReader {
                                    })
         let titles = BDTitleSelector.enumerateTitles(parsed)
         guard !titles.isEmpty else {
-            EngineLog.emit("[disc] BDMV folder: no parseable .mpls (\(playlists.count) PLAYLIST entries, \(parsed.count) parsed)", category: .demux)
+            EngineLog.emitLazy("[disc] BDMV folder: no parseable .mpls (\(playlists.count) PLAYLIST entries, \(parsed.count) parsed)", category: .demux)
             return nil
         }
         let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
@@ -399,7 +399,7 @@ extension DiscReader {
         let segments = assembled.pieces
         var clipTimeline = assembled.clipTimeline
         guard !segments.isEmpty else {
-            EngineLog.emit("[disc] BDMV folder: title \(selectedIndex) clips=\(selected.bdClipIDs ?? []) resolved no file in BDMV/STREAM", category: .demux)
+            EngineLog.emitLazy("[disc] BDMV folder: title \(selectedIndex) clips=\(selected.bdClipIDs ?? []) resolved no file in BDMV/STREAM", category: .demux)
             return nil
         }
         // As on an image: a single clip, or clips that already continue each other, need no folding.
@@ -407,7 +407,7 @@ extension DiscReader {
             clipTimeline = []
         }
         let totalBytes = segments.reduce(Int64(0)) { $0 + $1.size }
-        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
+        EngineLog.emitLazy("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         // The selected title's duration and chapters as its cut parts play (AE#1169).
         var published = titles

@@ -143,7 +143,7 @@ final class FelCurveLookahead {
             if isVideo, isFolding == nil {
                 isFolding = Self.rpuElementType(packet, framing: framing) == "FEL"
                 if isFolding == true {
-                    EngineLog.emit("[FelCurves] FEL source: mapping kept in the Profile 8.1 RPU, enhancement-layer "
+                    EngineLog.emitLazy("[FelCurves] FEL source: mapping kept in the Profile 8.1 RPU, enhancement-layer "
                                    + "luma residual folded into its luma curve per scene", category: .session)
                     // Decided before the first report: a source opening on an unseen panel reports paused, and a
                     // base decoder that cannot open reports failed, never active first. Nothing is held yet,
@@ -184,7 +184,7 @@ final class FelCurveLookahead {
         bypassing = unseen
         carried = nil
         carriedValid = false
-        EngineLog.emit(unseen
+        EngineLog.emitLazy(unseen
             ? "[FelCurves] fold paused: the panel presents HDR without Dolby Vision, so the RPU does not reach "
               + "the picture; packets pass through with the stream's mapping, no GOP held back"
             : "[FelCurves] fold resumed at a keyframe", category: .session)
@@ -205,7 +205,7 @@ final class FelCurveLookahead {
             packet, framing: framing, rewrite: luma.map { curve in { curve.apply(to: $0, component: 0) } }) {
             conversionFailures += 1
             if conversionFailures == 1 {
-                EngineLog.emit("[FelCurves] DV P7->8.1 conversion failed for a packet; dropped the RPU, "
+                EngineLog.emitLazy("[FelCurves] DV P7->8.1 conversion failed for a packet; dropped the RPU, "
                                + "degrading affected frames to the HDR10 base", category: .session)
             }
         }
@@ -443,13 +443,13 @@ final class FelCurveLookahead {
             reopenFailures += 1
             if baseDecoderOpened, reopenFailures < Self.maxReopenFailures {
                 if reopenFailures == 1 {
-                    EngineLog.emit("[FelCurves] base-layer decoder failed to reopen: \(error); this fit keeps "
+                    EngineLog.emitLazy("[FelCurves] base-layer decoder failed to reopen: \(error); this fit keeps "
                                    + "the stream's mapping", category: .session)
                 }
                 return nil
             }
             baseDecoderFailed = true
-            EngineLog.emit("[FelCurves] base-layer decoder failed to open: \(error); scenes keep the mode 2 mapping",
+            EngineLog.emitLazy("[FelCurves] base-layer decoder failed to open: \(error); scenes keep the mode 2 mapping",
                            category: .session)
             reportState()
             return nil
@@ -503,7 +503,7 @@ final class FelCurveLookahead {
         }
         if let streamError, !baseOpenedFromRecord {
             baseOpensFromParameterSets = true
-            EngineLog.emit("[FelCurves] base-layer decoder opened from the keyframe's in-band parameter sets; "
+            EngineLog.emitLazy("[FelCurves] base-layer decoder opened from the keyframe's in-band parameter sets; "
                            + "the stream's configuration record did not open one (\(streamError))",
                            category: .session)
         }

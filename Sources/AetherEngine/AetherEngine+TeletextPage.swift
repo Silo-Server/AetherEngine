@@ -35,12 +35,12 @@ extension AetherEngine {
         if rebuilt.isEmpty {
             // Stating the no-op matters: a host that changed the page and saw nothing happen cannot
             // otherwise tell "no teletext track is showing" from "the change did not arrive".
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #364: teletext page = \(target), no active teletext track to re-decode",
                 category: .engine
             )
         } else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #364: teletext page = \(target), re-decoding \(rebuilt.count) channel(s)",
                 category: .engine
             )

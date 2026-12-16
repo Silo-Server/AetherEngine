@@ -532,7 +532,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         loggedFailure = true
         lock.unlock()
         if first {
-            EngineLog.emit("[SubtitleCompositor] degraded to passthrough: \(reason)", category: .swPlayback)
+            EngineLog.emitLazy("[SubtitleCompositor] degraded to passthrough: \(reason)", category: .swPlayback)
         }
     }
 

@@ -277,7 +277,7 @@ final class OrderedDelivery: @unchecked Sendable {
             // already backed up behind it are not stalled forever
             // (dolby-vision-fel.md §5.7). This costs exactly the one frame at `nextToEmit`.
             if !stallLogPending {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[OrderedDelivery] stall guard: ticket \(nextToEmit) never arrived with \(pending.count) frames pending; skipping",
                     category: .swPlayback)
                 stallLogPending = true

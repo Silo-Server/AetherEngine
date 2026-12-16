@@ -393,7 +393,7 @@ public actor FrameExtractor: StillSource {
         // Elective thumbnails/previews yield to a starved playback pipeline (snapshots are deliberate
         // one-shot user actions and stay ungated). Checked after the cache: hits are free.
         if mode.isElective, yieldWhile?() == true {
-            EngineLog.emit("[FrameExtractor] \(mode) yielded: playback pipeline starved",
+            EngineLog.emitLazy("[FrameExtractor] \(mode) yielded: playback pipeline starved",
                            category: .swPlayback, level: .verbose)
             return .yielded
         }
@@ -419,7 +419,7 @@ public actor FrameExtractor: StillSource {
                 // (#93 post-recovery lag diagnosis). bytes = link bandwidth this miss consumed.
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
                 let bytes = context.bytesFetched - bytesBefore
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[FrameExtractor] miss mode=\(mode) t=\(String(format: "%.2f", seconds))s "
                     + "took=\(String(format: "%.0f", ms))ms bytes=\(bytes) "
                     + "reopened=\(wasOpen ? "n" : "y") image=\(image == nil ? "nil" : "ok") "

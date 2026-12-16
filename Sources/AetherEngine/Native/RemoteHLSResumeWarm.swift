@@ -158,12 +158,12 @@ extension RemoteHLSResumeWarm {
         let position = String(format: "%.1f", startPosition)
         switch outcome {
         case .answered(let status, let seconds):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#1122: resume segment \(target.index) (start \(position) s) answered "
                 + "HTTP \(status) after \(String(format: "%.2f", seconds)) s; the variant goes out now, "
                 + "so the player asks for the init after the job runs at the resume point", category: .engine)
         case .failed(let reason, let seconds):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#1122: resume segment \(target.index) (start \(position) s) did not "
                 + "answer (\(reason), \(String(format: "%.2f", seconds)) s); the variant goes out as before",
                 category: .engine)

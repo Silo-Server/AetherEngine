@@ -65,7 +65,7 @@ extension AetherEngine {
         }
         // No session / no audio track / backend .none: nothing will ever yield, finish now.
         if !controller.hasDeliverySource { controller.teardown() }
-        EngineLog.emit("[AetherEngine] audio tap installed (backend=\(playbackBackend.rawValue) "
+        EngineLog.emitLazy("[AetherEngine] audio tap installed (backend=\(playbackBackend.rawValue) "
             + "channels=\(channels) live=\(controller.hasDeliverySource))", category: .engine)
         return stream
     }
@@ -95,7 +95,7 @@ extension AetherEngine {
               let yield = controller.makeYield() else { return nil }
         // Video-only source: no audio pipeline was built, nothing to tap.
         guard session.audioPipelineDescription != nil else {
-            EngineLog.emit("[AudioTap] source has no audio track", category: .engine)
+            EngineLog.emitLazy("[AudioTap] source has no audio track", category: .engine)
             return nil
         }
         let decoder = AudioTapSegmentDecoder(channels: channels)

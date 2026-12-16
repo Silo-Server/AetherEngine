@@ -68,7 +68,7 @@ final class SoftwareAPACProducer: SoftwareAudioProducing, @unchecked Sendable {
             loggedFeedError = true
             lock.unlock()
             if first {
-                EngineLog.emit("[SWHost] ERROR: object-audio bridge refused a packet (\(error)); later ones are not logged",
+                EngineLog.emitLazy("[SWHost] ERROR: object-audio bridge refused a packet (\(error)); later ones are not logged",
                                category: .swPlayback)
             }
             return []

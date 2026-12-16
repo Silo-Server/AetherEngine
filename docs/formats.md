@@ -814,6 +814,8 @@ HEVC **Profile 8.2** and AV1 **Profile 10.2** carry a Rec.709 base layer that no
 
 ### HDR10+ dynamic metadata
 
+The HDR10+ probe checks parsed packet side data even when the container declares SDR.
+
 HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered ITU-T T.35 SEI NALs. The HLS-fMP4 stream copy keeps the SEI all the way to `AVPlayer`, which forwards it to the system compositor. HDR10+-capable TVs apply the per-scene tone-mapping curves. HDR10-only TVs fall back to the static HDR10 base.
 
 **The `videoFormat` label.** The published `videoFormat` starts at `.hdr10` for any BT.2020 / PQ source, and flips to `.hdr10Plus` the first time the producer validates a packet's HDR10+ metadata.
@@ -1227,6 +1229,8 @@ Net effect: EAC3 / AC3 from Matroska direct-play stream-copies cleanly with vali
 The box then describes a bare 5.1 bed, and an Atmos receiver reports multichannel PCM (AE#728). FFmpegBuild's `patch_ffmpeg_eac3_dec3` fixes both in the muxer. Measured on a 5.1.2 source with `chanmap = 0xA010`, the payload goes from `14 00 0C 0F 02 00` to `14 00 0C 0F 02 40 01 10` (`chan_loc` `0x040` is Lvh/Rvh; `01 10` states the extension and 16 objects). A track whose objects sit in the independent substream already gets a correct box and is unchanged.
 
 ### TrueHD Atmos with heights
+
+The TrueHD probe counts only packets with payloads toward its target stream budget.
 
 **The problem.** Apple TV cannot bitstream TrueHD, and no Apple platform hands a third-party app a compressed bitstream output. So the audio bridge decodes a TrueHD track and re-encodes its 7.1 channel presentation (`audioBridgeMode`). For TrueHD Atmos that loses every height and every object position before the audio leaves the engine.
 
@@ -2048,6 +2052,8 @@ A clip without a readable EP map, or a title with more than 256 distinct clips, 
 - This applies to folders as well.
 
 ### Remote disc images (AE#860)
+
+Disc image playback sends the strong ETag or last modification date with range refills when available. A changed validator stops the stream. Without a validator, the origin must keep the image stable.
 
 A remote disc image is recognized by:
 

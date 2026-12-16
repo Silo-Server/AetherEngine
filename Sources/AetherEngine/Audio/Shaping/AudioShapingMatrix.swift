@@ -155,7 +155,7 @@ enum AudioShapingMatrix {
         guard let matrix = plainFold(input: input, output: output, normalized: normalized) else { return }
         let ret = matrix.withUnsafeBufferPointer { swr_set_matrix(swr, $0.baseAddress, input.pointee.nb_channels) }
         if ret < 0 {
-            EngineLog.emit("[AudioShaping] swr_set_matrix refused the wide-pair fold (\(ret)); "
+            EngineLog.emitLazy("[AudioShaping] swr_set_matrix refused the wide-pair fold (\(ret)); "
                            + "the default downmix stands", category: .session)
         }
     }
@@ -194,7 +194,7 @@ enum AudioShapingMatrix {
             swr_set_matrix(swr, buf.baseAddress, input.pointee.nb_channels)
         }
         if ret < 0 {
-            EngineLog.emit("[AudioShaping] swr_set_matrix refused the shaping matrix (\(ret)); "
+            EngineLog.emitLazy("[AudioShaping] swr_set_matrix refused the shaping matrix (\(ret)); "
                            + "the default downmix stands", category: .session)
             return false
         }

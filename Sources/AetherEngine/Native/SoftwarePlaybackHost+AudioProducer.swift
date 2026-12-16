@@ -20,7 +20,7 @@ extension SoftwarePlaybackHost {
         let rendering = HLSVideoEngine.objectAudioRendering(
             objectAudioRendering, codecID: par.pointee.codec_id, rendersDTSX: rendersDTSXObjectAudio)
         if rendering != objectAudioRendering, !isLive {
-            EngineLog.emit("[SWHost] audio: DTS:X rendering is off for this load (rendersDTSXObjectAudio false)",
+            EngineLog.emitLazy("[SWHost] audio: DTS:X rendering is off for this load (rendersDTSXObjectAudio false)",
                            category: .swPlayback)
         }
         let shapes = audioShaping.isActive(forSourceChannels: par.pointee.ch_layout.nb_channels)
@@ -40,7 +40,7 @@ extension SoftwarePlaybackHost {
         let shapedObjects = audioShaping.shapesBedInPlace && rendering != .off && !isLive
             && [AV_CODEC_ID_TRUEHD, AV_CODEC_ID_DTS, AV_CODEC_ID_EAC3].contains(par.pointee.codec_id)
         if shapes, !binauralObjects, !shapedObjects {
-            EngineLog.emit("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps the track on the PCM decode",
+            EngineLog.emitLazy("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps the track on the PCM decode",
                            category: .swPlayback)
             return try pcm()
         }
@@ -48,7 +48,7 @@ extension SoftwarePlaybackHost {
             if let note = Self.eac3PCMRouteNote(
                 codecID: par.pointee.codec_id, rendering: rendering, isLive: isLive,
                 dualLayerRoute: decodesDualLayer) {
-                EngineLog.emit(note, category: .swPlayback)
+                EngineLog.emitLazy(note, category: .swPlayback)
             }
             return try pcm()
         }
@@ -80,7 +80,7 @@ extension SoftwarePlaybackHost {
             }.value
             try stillLive()
             if peek.isAtmos == true { par.pointee.profile = AV_PROFILE_TRUEHD_ATMOS }
-            EngineLog.emit("[SWHost] audio: \(peek.summary)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] audio: \(peek.summary)", category: .swPlayback)
         }
         let joc = probe.entry
         let route = SoftwareAtmosRoute.route(
@@ -92,19 +92,19 @@ extension SoftwarePlaybackHost {
         switch route {
         case .pcm:
             if par.pointee.codec_id == AV_CODEC_ID_EAC3 {
-                EngineLog.emit("[SWHost] audio: E-AC-3 stays PCM (\(probe.pcmReason(channels: par.pointee.ch_layout.nb_channels)))",
+                EngineLog.emitLazy("[SWHost] audio: E-AC-3 stays PCM (\(probe.pcmReason(channels: par.pointee.ch_layout.nb_channels)))",
                                category: .swPlayback)
             } else if let reason = SoftwareAtmosRoute.apacRefusal(
                 codecID: par.pointee.codec_id, profile: par.pointee.profile,
                 sampleRate: par.pointee.sample_rate, rendering: rendering) {
-                EngineLog.emit("[SWHost] audio: stays PCM (\(reason))", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio: stays PCM (\(reason))", category: .swPlayback)
             }
             return try pcm()
         case .compressedEAC3JOC:
             guard let joc else { return try pcm() }
             if shapes {
                 // The renderer decodes this one itself, so nothing could shape it.
-                EngineLog.emit("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps E-AC-3 JOC on the PCM "
+                EngineLog.emitLazy("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps E-AC-3 JOC on the PCM "
                                + "decode: the compressed hand-off has no PCM to shape", category: .swPlayback)
                 return try pcm()
             }
@@ -112,11 +112,11 @@ extension SoftwarePlaybackHost {
                 let producer = try SoftwareEAC3Passthrough(stream: stream, formatDescription: joc.formatDescription)
                 // The registration takes a moment; it runs while the rest of the load does.
                 AtmosDecoderPrimer.shared.begin()
-                EngineLog.emit("[SWHost] audio: E-AC-3 JOC goes to the renderer compressed (Atmos decode)",
+                EngineLog.emitLazy("[SWHost] audio: E-AC-3 JOC goes to the renderer compressed (Atmos decode)",
                                category: .swPlayback)
                 return (producer, route)
             } catch {
-                EngineLog.emit("[SWHost] audio: E-AC-3 JOC passthrough unavailable (\(error)); PCM decode",
+                EngineLog.emitLazy("[SWHost] audio: E-AC-3 JOC passthrough unavailable (\(error)); PCM decode",
                                category: .swPlayback)
                 return try pcm()
             }
@@ -134,12 +134,12 @@ extension SoftwarePlaybackHost {
                 let producer = try SoftwareEAC3AtmosDecoder(
                     stream: stream, entry: joc, layout: layout,
                     shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
-                EngineLog.emit("[SWHost] audio: E-AC-3 JOC decoded by the system into \(layout.rawValue) as PCM for the renderer",
+                EngineLog.emitLazy("[SWHost] audio: E-AC-3 JOC decoded by the system into \(layout.rawValue) as PCM for the renderer",
                                category: .swPlayback)
                 return (producer, route)
             } catch {
                 // The PCM decode, not the compressed hand-off: on this platform that plays silent.
-                EngineLog.emit("[SWHost] audio: E-AC-3 JOC system decode unavailable (\(error)); PCM decode",
+                EngineLog.emitLazy("[SWHost] audio: E-AC-3 JOC system decode unavailable (\(error)); PCM decode",
                                category: .swPlayback)
                 return try pcm()
             }
@@ -237,7 +237,7 @@ extension SoftwarePlaybackHost {
                 #if TrueHDObjectAudio
                 decoder = try TrueHDObjectAudioDecoder()
                 #else
-                EngineLog.emit("[SWHost] audio: built without the TrueHDObjectAudio trait; PCM decode", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio: built without the TrueHDObjectAudio trait; PCM decode", category: .swPlayback)
                 return nil
                 #endif
             case .dtsHDMasterAudio:
@@ -250,15 +250,15 @@ extension SoftwarePlaybackHost {
                 }.value
                 guard !stopRequested, !Task.isCancelled else { return nil }
                 guard case .renders(let presentation) = verdict else {
-                    EngineLog.emit("[SWHost] audio: DTS-HD MA track is not DTS:X this build renders; PCM decode",
+                    EngineLog.emitLazy("[SWHost] audio: DTS-HD MA track is not DTS:X this build renders; PCM decode",
                                    category: .swPlayback)
                     return nil
                 }
-                EngineLog.emit("[SWHost] audio: DTS-HD MA track is DTS:X \(presentation)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio: DTS-HD MA track is DTS:X \(presentation)", category: .swPlayback)
                 dtsx.reset()
                 decoder = dtsx
                 #else
-                EngineLog.emit("[SWHost] audio: built without the DTSXObjectAudio trait; PCM decode", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio: built without the DTSXObjectAudio trait; PCM decode", category: .swPlayback)
                 return nil
                 #endif
             }
@@ -266,16 +266,16 @@ extension SoftwarePlaybackHost {
                 srcTimeBase: stream.pointee.time_base, layout: layout, decoder: decoder, format: format,
                 binaural: binaural, shaping: shaping)
             bridge.onDecoderProducedNothing = { stats in
-                EngineLog.emit("[SWHost] ERROR: \(source.name) object decoder produced nothing: \(stats.summary)",
+                EngineLog.emitLazy("[SWHost] ERROR: \(source.name) object decoder produced nothing: \(stats.summary)",
                                category: .swPlayback)
             }
-            EngineLog.emit("[SWHost] audio: \(source.name) rendered into \(layout.rawValue) as "
+            EngineLog.emitLazy("[SWHost] audio: \(source.name) rendered into \(layout.rawValue) as "
                            + (binaural ? "binaural stereo PCM" : format == .lpcm ? "PCM" : "APAC") + " for the renderer"
                            + (bridge.shapesBed ? ", AE#923 shaped on the bed (\(shaping?.summary ?? ""))" : ""),
                            category: .swPlayback)
             return SoftwareAPACProducer(bridge: bridge, stream: stream)
         } catch {
-            EngineLog.emit("[SWHost] audio: \(source.name) APAC route unavailable (\(error)); PCM decode",
+            EngineLog.emitLazy("[SWHost] audio: \(source.name) APAC route unavailable (\(error)); PCM decode",
                            category: .swPlayback)
             return nil
         }
@@ -287,7 +287,7 @@ extension SoftwarePlaybackHost {
         demuxer dem: Demuxer, stream: UnsafeMutablePointer<AVStream>, streamIndex: Int32,
         layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool, shaping: AudioShaping?
     ) async -> (any SoftwareAudioProducing)? {
-        EngineLog.emit("[SWHost] audio: built without an object-audio trait; PCM decode", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] audio: built without an object-audio trait; PCM decode", category: .swPlayback)
         return nil
     }
 #endif

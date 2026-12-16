@@ -221,7 +221,7 @@ extension AetherEngine: SharedNowPlayingClient {
         // AE#1110: an opted-in native host owns no AVKit view that would do it.
         if rendererAudioSessionActivationEnabled || nativeAudioSessionActivationEnabled, state != .playing {
             do { try AVAudioSession.sharedInstance().setActive(true) }
-            catch { EngineLog.emit("[NowPlaying] audio session reactivation failed: \(error)", category: .engine) }
+            catch { EngineLog.emitLazy("[NowPlaying] audio session reactivation failed: \(error)", category: .engine) }
         }
         #endif
         play()

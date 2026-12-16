@@ -81,7 +81,7 @@ extension AetherEngine {
             ) else { return }
             guard let landed = AetherEngine.writeRendererChannelPreference(
                 wanted: wanted, maxOutput: session.maximumOutputNumberOfChannels, reason: reason) else { return }
-            EngineLog.emit("[AetherEngine] \(reason): channel preference -> \(landed) (wanted=\(wanted) source=\(sources?.formatted() ?? "unknown") max=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(reason): channel preference -> \(landed) (wanted=\(wanted) source=\(sources?.formatted() ?? "unknown") max=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels))", category: .engine)
         }
     }
     #endif

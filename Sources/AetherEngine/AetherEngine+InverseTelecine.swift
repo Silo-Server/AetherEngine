@@ -41,7 +41,7 @@ extension AetherEngine {
         if let carried = options.inverseTelecineCarryover {
             // Said only when it runs: every reload of every session carries a decision, mostly "off".
             if carried {
-                EngineLog.emit("[Deinterlace] inverse telecine on: the decision of the session this reload rebuilds (#853)",
+                EngineLog.emitLazy("[Deinterlace] inverse telecine on: the decision of the session this reload rebuilds (#853)",
                                category: .swPlayback)
             }
             return carried
@@ -56,17 +56,17 @@ extension AetherEngine {
         case .skip(let reason):
             // Said only for a source that could have been a candidate, so a progressive load stays quiet.
             if fieldOrder != AV_FIELD_PROGRESSIVE, fieldOrder != AV_FIELD_UNKNOWN {
-                EngineLog.emit("[Deinterlace] inverse telecine off: \(reason) (#853)", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] inverse telecine off: \(reason) (#853)", category: .swPlayback)
             }
             return false
         case .force:
             let rate = probe.stream(at: probe.videoStreamIndex).map { DeinterlaceConfig.SourceFrameRate(stream: $0) }
                 ?? DeinterlaceConfig.SourceFrameRate()
             if let missing = Self.inverseTelecineUnbuildable(rate: rate) {
-                EngineLog.emit("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
                 return false
             }
-            EngineLog.emit("[Deinterlace] inverse telecine on: LoadOptions.inverseTelecine is .force (#853)",
+            EngineLog.emitLazy("[Deinterlace] inverse telecine on: LoadOptions.inverseTelecine is .force (#853)",
                            category: .swPlayback)
             return true
         case .sample:
@@ -77,7 +77,7 @@ extension AetherEngine {
         let rate = probe.stream(at: videoIndex).map { DeinterlaceConfig.SourceFrameRate(stream: $0) }
             ?? DeinterlaceConfig.SourceFrameRate()
         if let missing = Self.inverseTelecineUnbuildable(rate: rate) {
-            EngineLog.emit("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
+            EngineLog.emitLazy("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
             return false
         }
         let started = DispatchTime.now()
@@ -98,7 +98,7 @@ extension AetherEngine {
             try checkLoadCurrent(gen)
         }
         lastInverseTelecineVerdict = verdict
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Deinterlace] inverse telecine \(verdict.isFilm ? "on" : "off"): \(verdict.label), "
             + "\(verdict.report.summary), \(totalMs) ms with the rewind (#853)",
             category: .swPlayback)

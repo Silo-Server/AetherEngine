@@ -96,7 +96,7 @@ extension AetherEngine {
                 || !isCustomSource ? nil : Self.canForkCustomReader(customReader)
         )
         if case .atOpen(let reason) = plan, !options.readsContainerAttachmentsAtOpen {
-            EngineLog.emit("[Attachments] read at open: \(reason)", category: .demux)
+            EngineLog.emitLazy("[Attachments] read at open: \(reason)", category: .demux)
         }
         return plan
     }
@@ -133,7 +133,7 @@ extension AetherEngine {
         }
         let reader: IOReader? = isCustomSource ? customReader?.makeIndependentReader() : nil
         if isCustomSource, reader == nil {
-            EngineLog.emit("[Attachments] skipped: the custom reader gave no independent cursor", category: .demux)
+            EngineLog.emitLazy("[Attachments] skipped: the custom reader gave no independent cursor", category: .demux)
             attachmentReadState = .failed
             return
         }
@@ -159,7 +159,7 @@ extension AetherEngine {
             // An origin the budget lowered to one request since the load (429 / 503 on the pump)
             // would take this read as one more refusal, or stall the pump behind it.
             if let budgetURL, OriginRequestBudget.shared.requiresSerialRequests(budgetURL) {
-                EngineLog.emit("[Attachments] skipped: the origin dropped to one request at a time; "
+                EngineLog.emitLazy("[Attachments] skipped: the origin dropped to one request at a time; "
                     + "fontAttachments stays empty", category: .demux)
                 reader?.close()
                 self.attachmentReadState = .failed
@@ -177,7 +177,7 @@ extension AetherEngine {
             guard !Task.isCancelled, self.deferredAttachmentToken == token else { return }
             let ms = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             guard let result else {
-                EngineLog.emit("[Attachments] side read failed after \(ms) ms; fontAttachments stays empty",
+                EngineLog.emitLazy("[Attachments] side read failed after \(ms) ms; fontAttachments stays empty",
                                category: .demux)
                 self.attachmentReadState = .failed
                 return
@@ -187,7 +187,7 @@ extension AetherEngine {
             let finished = Self.finishedAttachmentRead(result.fonts)
             self.attachmentReadState = finished
             guard case .finished(_, let bytes) = finished else { return }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Attachments] side read: \(result.fonts.count) font(s), \(bytes) B, "
                     + "cover=\(result.artwork == nil ? "no" : "yes"), \(ms) ms",
                 category: .demux)

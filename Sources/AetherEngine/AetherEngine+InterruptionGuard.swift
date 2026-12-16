@@ -27,12 +27,12 @@ extension AetherEngine {
         if playDeferredByInterruption {
             audioInterruptionActive = false
             playDeferredByInterruption = false
-            EngineLog.emit("[AetherEngine] play() pressed again during an interruption: reactivating the session, then playing", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] play() pressed again during an interruption: reactivating the session, then playing", category: .engine)
             playAfterReactivatingSession()
             return true
         }
         playDeferredByInterruption = true
-        EngineLog.emit("[AetherEngine] play() held: an audio interruption is active; it runs when the interruption ends", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] play() held: an audio interruption is active; it runs when the interruption ends", category: .engine)
         return true
     }
 

@@ -146,7 +146,7 @@ final class VideoTranscoder: @unchecked Sendable {
             throw error
         }
         self.session = session
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[Transcode] hardware \(configuration.codec.rawValue) encoder ready: "
             + "\(configuration.width)x\(configuration.height) \(configuration.isTenBit ? "10" : "8")-bit "
             + "@\(String(format: "%.2f", configuration.frameRate)) fps, "
@@ -270,7 +270,7 @@ final class VideoTranscoder: @unchecked Sendable {
         guard let freshRecord = try? Self.primedConfigurationRecord(session: fresh, configuration: configuration),
               freshRecord == record else {
             VTCompressionSessionInvalidate(fresh)
-            EngineLog.emit("[Transcode] the encoder was invalidated and its replacement writes another "
+            EngineLog.emitLazy("[Transcode] the encoder was invalidated and its replacement writes another "
                            + "configuration record; the session cannot go on", category: .session)
             return nil
         }
@@ -286,7 +286,7 @@ final class VideoTranscoder: @unchecked Sendable {
         let rebuilds = sessionRebuilds
         lock.unlock()
         VTCompressionSessionInvalidate(dead)
-        EngineLog.emit("[Transcode] the system invalidated the encoder; rebuilt it with the same record "
+        EngineLog.emitLazy("[Transcode] the system invalidated the encoder; rebuilt it with the same record "
                        + "(rebuild \(rebuilds)), the stream goes on from a keyframe", category: .session)
         return fresh
     }
@@ -342,7 +342,7 @@ final class VideoTranscoder: @unchecked Sendable {
         lock.lock()
         forceNextKeyframe = true
         lock.unlock()
-        EngineLog.emit("[Transcode] the encoder dropped the frame at tick \(ptsTicks); the next one is a keyframe",
+        EngineLog.emitLazy("[Transcode] the encoder dropped the frame at tick \(ptsTicks); the next one is a keyframe",
                        category: .session)
     }
 
@@ -432,7 +432,7 @@ final class VideoTranscoder: @unchecked Sendable {
         func set(_ key: CFString, _ value: CFTypeRef) {
             let result = VTSessionSetProperty(session, key: key, value: value)
             if result != noErr {
-                EngineLog.emit("[Transcode] encoder property \(key) not set (\(result))",
+                EngineLog.emitLazy("[Transcode] encoder property \(key) not set (\(result))",
                                category: .session, level: .verbose)
             }
         }

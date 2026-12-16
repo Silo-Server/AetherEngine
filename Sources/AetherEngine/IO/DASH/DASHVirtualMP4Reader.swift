@@ -176,7 +176,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             if size == 1, head.count >= 16 { size = Int64(bitPattern: MP4Box.u64(head, 8)) }
             if size == 0 { size = piece.size - state.next }
             guard size >= 8, size <= piece.size - state.next else {
-                EngineLog.emit("[DASH] piece \(index): a box at +\(state.next) runs past its subsegment; "
+                EngineLog.emitLazy("[DASH] piece \(index): a box at +\(state.next) runs past its subsegment; "
                                + "the rest of it is served unpatched", category: .demux)
                 state.next = piece.size
                 break
@@ -437,7 +437,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             lock.unlock()
             if ordinal <= Self.tracedFetches {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
-                EngineLog.emit("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) "
+                EngineLog.emitLazy("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) "
                                + "(\(length / 1024) KiB\(prefetch ? ", ahead" : "")): "
                                + (bytes.map { "\($0.count) B" } ?? (stop?.isStopped == true ? "stopped" : "failed"))
                                + " in \(String(format: "%.0f", ms)) ms", category: .demux)

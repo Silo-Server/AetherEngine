@@ -48,7 +48,7 @@ extension SessionDirectoryLiveness {
             let removed = result.segments.removedCount + result.packetSpool.removedCount
             let failures = result.segments.failureCount + result.packetSpool.failureCount
             guard removed > 0 || failures > 0 else { return }
-            EngineLog.emit("[AetherEngine] AE#1148: stale sweep at load removed=\(removed) failures=\(failures)",
+            EngineLog.emitLazy("[AetherEngine] AE#1148: stale sweep at load removed=\(removed) failures=\(failures)",
                            category: .session)
         }
     }

@@ -32,7 +32,7 @@ final class DeinterlaceHardwareWarmup: @unchecked Sendable {
         let operation = operation
         let task = BlockingWork.detached(priority: .userInitiated) {
             let started = DispatchTime.now()
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Deinterlace] hardware warm-up started",
                 category: .swPlayback
             )
@@ -40,7 +40,7 @@ final class DeinterlaceHardwareWarmup: @unchecked Sendable {
             let elapsed = Double(
                 DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
             ) / 1_000_000_000
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Deinterlace] hardware warm-up \(outcome.rawValue) "
                 + "after \(String(format: "%.3f", elapsed))s",
                 category: .swPlayback

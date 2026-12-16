@@ -28,6 +28,6 @@ extension AetherEngine {
             streamIndex: streamIndex,
             playhead: playhead,
             tally: tally)
-        EngineLog.emit(SubtitleDeliveryStatement.format(statement), category: .engine)
+        EngineLog.emitLazy(SubtitleDeliveryStatement.format(statement), category: .engine)
     }
 }

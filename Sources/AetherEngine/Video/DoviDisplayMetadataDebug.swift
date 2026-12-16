@@ -53,7 +53,7 @@ final class DoviPinTest: @unchecked Sendable {
     /// Log sink. The default writes to `EngineLog`; it is only ever called with the lock released.
     private let emit: @Sendable (String) -> Void
 
-    init(emit: @escaping @Sendable (String) -> Void = { EngineLog.emit($0, category: .engine) }) {
+    init(emit: @escaping @Sendable (String) -> Void = { EngineLog.emitLazy($0, category: .engine) }) {
         self.emit = emit
     }
 

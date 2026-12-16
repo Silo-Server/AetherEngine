@@ -95,7 +95,7 @@ extension AetherEngine {
     private func noteFirstBitmapTextRead(_ read: SubtitleRecognizedText, after seconds: TimeInterval) {
         guard !bitmapTextFirstReadLogged else { return }
         bitmapTextFirstReadLogged = true
-        EngineLog.emit("[SubtitleOCR] overlay text: first cue read in " + String(format: "%.2f", seconds) + "s, "
+        EngineLog.emitLazy("[SubtitleOCR] overlay text: first cue read in " + String(format: "%.2f", seconds) + "s, "
                        + "lines=\(read.lines.count) level=\(read.level) "
                        + "language=\(read.language ?? "unpinned")", category: .engine)
     }
