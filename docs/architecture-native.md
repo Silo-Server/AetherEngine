@@ -39,11 +39,6 @@ Contents:
 - [Shared outputs and the display switch](#shared-outputs-and-the-display-switch)
 - [Live sources](#live-sources): reconnect overlap, replay boundary, playlist renewal, recording
 
-During a resume, the video pump takes priority over subtitle reads before it seeks to the starting segment.
-Stopping interrupts reads immediately. Cleanup waits for preview setup, producer construction and restart work to finish
-before releasing the codec parameters and audio bridge. A scrub can read a cached keyframe without waiting
-for the source reader, so cache reads, replacement and eviction share a separate lock.
-
 ## Native AVPlayer pipeline (default)
 
 The native path works in four steps:
@@ -73,7 +68,7 @@ With `LoadOptions.transcodesVideoForAirPlayReceiver` on and a video receiver on 
 
 - **Where it sits.** `VideoTranscodeStage` stands between the Demuxer and the pump of `HLSSegmentProducer`, where `H264FieldPairJoiner` stands for field-coded H.264. Video packets go in as the source's codec and come out as the encoder's; everything downstream (the muxer, the cache, the playlists, the AirPlay hand-off) is the path's own.
 - **Decode.** `SoftwareVideoDecoder`, the decoder of the software host, with the host's `deinterlaceMode` and `deinterlaceFieldRate`: the GPU deinterlacer at field rate puts out one frame a field, the software one one a frame. Inverse telecine stays off on this route.
-- **Encoder reuse.** A successful hardware probe holds one encoder for a matching transcode. The engine releases an unused encoder after 30 seconds, even if playback was cancelled.
+- **Encoder reuse.** A successful hardware probe holds one encoder for a matching transcode. If playback is cancelled before the encoder is claimed, it expires automatically.
 - **Encode.** `VideoTranscoder`, one hardware `VTCompressionSession` for the session, shared by every producer so they all emit samples for one `init.mp4`. HEVC Main, Main10 for a 10-bit or HDR source with its colour tags and HDR10 static metadata, H.264 High as the rung below for SDR. No frame reordering, so `dts == pts`.
 - **Segments.** Any frame can be a keyframe, so the plan is the uniform 4 s grid and the stage forces a keyframe on the first frame that reaches each boundary. It decides that with a copy of the producer's own `VODSegmentCutter`, fed the timestamps the producer will see.
 - **Seeks.** A restart seeks to the keyframe before its target, decodes up to it, and encodes from the target on; the first frame out is a keyframe.
@@ -186,6 +181,10 @@ So the gate compares a packet on the plan's own axis (`PlanBoundaryAxis`, picked
 - **Recovery.** The existing `SoftwarePathEscalation` takeover rebuilds the session on the software path, under its normal route and host opt-in constraints. The rebuild starts from the pending user seek or the actual playhead, never from the producer's read-ahead position.
 
 ### Restarts keep the same timeline
+
+When resuming, the video pump takes priority over subtitle reads before it seeks to the starting segment.
+Stop interrupts reads immediately. Cleanup waits for preview setup, producer construction and restart work
+to finish before releasing the codec parameters and audio bridge.
 
 A restarted producer must write segments on the same media timeline an uninterrupted run would have given them. The loopback server's contract with AVPlayer is "static VOD server", and AVPlayer places fMP4 segments by their `tfdt` (the fragment's base decode time).
 
@@ -706,6 +705,7 @@ the waiter would have started (PR #1178).
 
 Scrub images (the thumbnails shown while the viewer drags the timeline) come from bytes the session already holds wherever it can, so they cost no second connection. Host API: [api.md, Stills and thumbnails](api.md#stills-and-thumbnails).
 
+- **Concurrent scrubbing.** A scrub can read a cached keyframe without waiting for the source reader. Cache reads, replacement and eviction share a separate lock.
 - **Cache-backed stills.** `scrubThumbnail` decodes what the session holds: the loopback segment cache on the native route (`AetherEngine+ScrubThumbnail.swift`), and the DVR packet ring (the buffer of recent live packets) or the packet cache on the software host (`SoftwareStillExtractor`). The software extractor drives a real `SoftwareVideoDecoder`, so deinterlacing and pixel aspect match the picture on screen.
 - **The segment's init is named by a number.** A cache-backed still names its source by the segment and the init it decodes with. The init is named by a generation the segment cache bumps whenever the init changes (`SegmentCache.peekInitWithGeneration`), not by a base64 copy of the init, so a still request no longer encodes a few KB into a string.
 - **The HDR tone-map graph is kept.** An HDR still goes through a libavfilter graph (zscale, tonemap, zscale). `HDRToneMapper` keeps one built graph and reuses it while every input it was built for stays the same: size, pixel format, colour tags, pixel aspect, time base, output width and quality. Anything else builds a new graph, and an error drops it. The cache-backed scrub extractors get one extractor per segment, so they all share the engine's `scrubToneMapper`; `releaseScrubPreviewDecoders()` and the session's end free its graph. A mapper busy on another thread is not waited for, the caller builds a one-off graph. A kept graph gives the same pixels a fresh one gives (`HDRToneMapGraphReuseTests`). Building the graph was about 3.6 of the 4.1 ms a 1080p still took ([measured](measurements.md#hdr-still-tone-map-graph)).
