@@ -2802,7 +2802,7 @@ public final class AetherEngine: ObservableObject {
         let detectedFieldOrder = video?.fieldOrder ?? AV_FIELD_UNKNOWN
         let detectedDVBaseLayerPresentable = video?.dvBaseLayerPresentable ?? false
         let measuredFrameRate = probeOutput?.measuredFrameRate
-        var detectedRate = measuredFrameRate.map { Double($0.num) / Double($0.den) } ?? video?.rawFrameRate
+        let detectedRate = measuredFrameRate.map { Double($0.num) / Double($0.den) } ?? video?.rawFrameRate
         if let probeOutput, !options.isLive, probeOutput.declaredRate.num > 0, probeOutput.declaredRate.den > 0,
            !SourceFrameRateMeasurement.isStandard(probeOutput.declaredRate) {
             EngineLog.emit("[AetherEngine] Sodalite#236 declared frame rate \(probeOutput.declaredRate.num)/\(probeOutput.declaredRate.den) is not a standard rate; "

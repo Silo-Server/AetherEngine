@@ -102,7 +102,7 @@ enum SessionOptionCorrection {
     private struct IdentityDescriptor: Sendable {
         let name: String
         let differs: @Sendable (LoadOptions, LoadOptions) -> Bool
-        init<T: Equatable>(_ name: String, _ read: @escaping @Sendable (LoadOptions) -> T) {
+        init<T: Equatable & Sendable>(_ name: String, _ read: @escaping @Sendable (LoadOptions) -> T) {
             self.name = name; self.differs = { read($0) != read($1) }
         }
     }

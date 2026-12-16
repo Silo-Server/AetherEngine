@@ -803,8 +803,32 @@ extension AetherEngine {
         #endif
         let liveIngest = customReader as? LiveIngestSourceInfo, companionAudioReader = liveIngest?.companionAudioReader
         if let liveIngest { surfaceLiveSubtitleRenditions(liveIngest.subtitleRenditions) }
-        let ingestReopenFactory: HLSVideoEngine.CustomSourceReopenFactory? =
-            (isLive ? (customReader as? HLSLiveIngestReader) : nil).map { r in { r.makeFreshMainReader().map { (reader: $0 as IOReader, formatHint: "mpegts") } } }
+        let ingestReopenFactory: HLSVideoEngine.CustomSourceReopenFactory?
+        if isLive, let ingestReader = customReader as? HLSLiveIngestReader {
+            ingestReopenFactory = { () -> (reader: IOReader, formatHint: String?)? in
+                guard let fresh = ingestReader.makeFreshMainReader() else { return nil }
+                return (reader: fresh, formatHint: "mpegts")
+            }
+        } else {
+            ingestReopenFactory = nil
+        }
+        let liveCadenceObs: (@Sendable () -> Double?)?
+        let liveClosedCadenceObs: (@Sendable () -> Double?)?
+        let liveUpstreamSegDurObs: (@Sendable () -> Double?)?
+        let liveJoinBacklogObs: (@Sendable () -> Double?)?
+        let liveJoinSpentObs: (@Sendable () -> Bool?)?
+        if let liveIngest {
+            liveCadenceObs = { [weak liveIngest] in liveIngest?.observedLiveCadenceSeconds }
+            liveClosedCadenceObs = { [weak liveIngest] in liveIngest?.closedLiveCadenceSeconds }
+            liveUpstreamSegDurObs = { [weak liveIngest] in liveIngest?.upstreamSegmentDurationSeconds }
+            liveJoinBacklogObs = { [weak liveIngest] in liveIngest?.joinBacklogSeconds }
+            liveJoinSpentObs = { [weak liveIngest] in liveIngest?.joinIsSpent }
+        } else {
+            liveCadenceObs = nil; liveClosedCadenceObs = nil; liveUpstreamSegDurObs = nil
+            liveJoinBacklogObs = nil; liveJoinSpentObs = nil
+        }
+        let liveReopenURLArg: (@Sendable (URL) -> URL?)? = (loadedOptions.isLive && !isCustomSource) ? liveReopenURL : nil
+        let refusalBooksURL = (customReader as? HLSVODIngestReader)?.budgetOriginURL
 
         let session = HLSVideoEngine(
             url: url, sourceHTTPHeaders: sourceHTTPHeaders,
@@ -823,15 +847,12 @@ extension AetherEngine {
             diagnosticContext: loadedOptions.sourceDiagnosticsContext, liveStartupGraceSeconds: loadedOptions.liveStartupGraceSeconds,
             liveStartupSingleSegmentMinimumSeconds: loadedOptions.liveStartupSingleSegmentMinimumSeconds,
             liveEdgeCushionSeconds: loadedOptions.liveEdgeCushionSeconds, blockingReloadOverride: loadedOptions.liveBlockingReload,
-            liveCadenceObservation: liveIngest.map { i in { [weak i] in i?.observedLiveCadenceSeconds } },
-            liveClosedCadenceObservation: liveIngest.map { i in { [weak i] in i?.closedLiveCadenceSeconds } },
-            liveUpstreamSegmentDurationObservation: liveIngest.map { i in { [weak i] in i?.upstreamSegmentDurationSeconds } },
-            liveJoinBacklogObservation: liveIngest.map { i in { [weak i] in i?.joinBacklogSeconds } },
-            liveJoinSpentObservation: liveIngest.map { i in { [weak i] in i?.joinIsSpent } },
+            liveCadenceObservation: liveCadenceObs, liveClosedCadenceObservation: liveClosedCadenceObs,
+            liveUpstreamSegmentDurationObservation: liveUpstreamSegDurObs, liveJoinBacklogObservation: liveJoinBacklogObs,
+            liveJoinSpentObservation: liveJoinSpentObs,
             upstreamSelfReportedTargetDuration: liveIngest?.upstreamTargetDuration, preopenedDemuxer: preopenedDemuxer,
             sourceReopenableByURL: !isCustomSource, customSourceReopenFactory: ingestReopenFactory,
-            liveReopenURL: loadedOptions.isLive && !isCustomSource ? liveReopenURL : nil,
-            refusalBooksURL: (customReader as? HLSVODIngestReader)?.budgetOriginURL,
+            liveReopenURL: liveReopenURLArg, refusalBooksURL: refusalBooksURL,
             companionAudioReader: companionAudioReader, liveSourceAnnouncesDiscontinuities: liveIngest != nil,
             probesize: loadedOptions.probesize, maxAnalyzeDuration: loadedOptions.maxAnalyzeDuration,
             sequentialOrigin: loadedOptions.sequentialOrigin, heldSourceConnection: loadedOptions.heldSourceConnection,
@@ -892,7 +913,7 @@ extension AetherEngine {
         let served = airPlayAdjustedPlayback(url: playbackURL, session: session); playbackURL = served.url
         if loadGeneration != generation { session.stop(reason: .sourceChanged); try checkLoadCurrent(generation) }
         if let failure = session.pendingVODSourceFailure { session.stop(reason: .loadFailed); throw Self.hostFacingLoadError(failure) }
-        nativeVideoSession = session; videoTranscode = session.videoTranscodeStatus; outputRouteHandedOver = true
+        nativeVideoSession = session; self.videoTranscode = session.videoTranscodeStatus; outputRouteHandedOver = true
         if let event = session.pendingVODVideoConfigurationMismatch {
             await handleVODVideoConfigurationChange(session: session, epoch: event.epoch, summary: event.summary, generation: generation, reportRefusal: false)
             try checkLoadCurrent(generation)
@@ -1404,7 +1425,7 @@ extension AetherEngine {
         let reapplyOrdinal: Int?
         let reapplyMatchesActiveTrack: Bool
         let markerOrdinal: Int?
-        let secondary: (externalID: Int?, sidecarURL: URL?, sidecarHeaders: [String: String]?, embeddedIndex: Int32)
+        let secondary: (externalID: Int?, sidecarURL: URL?, embeddedIndex: Int32, sidecarHeaders: [String: String]?)
         var sourceTime: Double
         var preservedImageCues: [SubtitleCue]
     }
