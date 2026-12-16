@@ -175,9 +175,13 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         anchorCond.lock(); timestampAnchor = .resolved(anchor); anchorCond.broadcast(); anchorCond.unlock()
     }
 
+    private func currentAnchorTask() -> Task<Void, Never>? {
+        anchorCond.lock(); defer { anchorCond.unlock() }
+        return anchorTask
+    }
+
     func awaitTimestampAnchor() async {
-        anchorCond.lock(); let task = anchorTask; anchorCond.unlock()
-        await task?.value
+        await currentAnchorTask()?.value
     }
 
     private func anchorSnapshotLocked() -> (pending: Bool, held: Bool, seconds: Double?) {

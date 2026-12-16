@@ -78,7 +78,12 @@ enum SoftwareNowPlayingPolicy {
         }
     }
 
-    static func showsCard(state: PlaybackState) -> Bool { state != .idle && state != .error }
+    static func showsCard(state: PlaybackState) -> Bool {
+        switch state {
+        case .idle, .error: return false
+        case .loading, .playing, .paused, .seeking, .ended: return true
+        }
+    }
 
     static func info(state: PlaybackState, elapsed: Double, duration: Double, isLive: Bool,
                      isBuffering: Bool, requestedRate: Float, identity: [String: Any]) -> [String: Any]? {
@@ -216,7 +221,7 @@ enum SoftwareNowPlayingIdentity {
             case .commonIdentifierAlbumName: if let v = try? await item.load(.stringValue) { info[MPMediaItemPropertyAlbumTitle] = v }
             case .commonIdentifierArtwork:
                 if let data = try? await item.load(.dataValue),
-                   let art = await BlockingWork.detached { ArtworkBox(artwork: artwork(from: data)) }.value.artwork {
+                   let art = await BlockingWork.detached(operation: { ArtworkBox(artwork: artwork(from: data)) }).value.artwork {
                     info[MPMediaItemPropertyArtwork] = art
                 }
             default: break

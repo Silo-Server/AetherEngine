@@ -2205,7 +2205,9 @@ final class SoftwarePlaybackHost {
                 rebuffering = false; resumePlacement = nil; liveJoinPending = false; liveJoinAlignSince = nil
             }
             if liveJoinPending {
-                switch ctx.host?.observeLiveJoin() ?? .fromStart {
+                let decision: SoftwareLiveJoinPolicy.Decision?
+                if let host = ctx.host { decision = host.observeLiveJoin() } else { decision = .fromStart }
+                switch decision {
                 case nil:
                     if ctx.sourceEnded { liveJoinPending = false }
                     else { ctx.waitOnce(timeout: 0.05) { ctx.feederMayRun && !ctx.sourceEnded }; return true }
