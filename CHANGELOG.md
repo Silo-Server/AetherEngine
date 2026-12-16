@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Silo fork
 
+- **Lower CPU, memory, and idle wakeup overhead across playback and probing.** Replaced polling
+  loops in the display controller, audio output, software playback host, subtitle drainer, and
+  deferred attachment reader with event-driven wakeups; eliminated per-frame allocations and
+  full-packet scans across bitstream, NAL, Dolby Vision RPU, HDR10+, A53 SEI, audio bridge and
+  normalization, and Metal upscaling and tone-mapping hot paths; coalesced `EAC3JOCObjectsProbe`
+  retries onto `AtmosDecoderPrimer` lifecycle; enabled VideoToolbox hardware decode for upscaled
+  H.264 and HEVC sessions; and consolidated internal helpers across the engine and `aetherctl`
+  without changing public APIs.
 - **PGS lettering stays visible on white backgrounds.** On PQ video, the decoder keeps the
   original colors when conversion would make the opaque lettering and white background identical.
 - **Native subtitle tracks keep distinct names.** A title such as "Signs 2" can no longer
