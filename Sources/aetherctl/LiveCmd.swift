@@ -354,11 +354,14 @@ private func liveFreezeTest(
     let restoreLog = chainEngineLogHandler { line in counters.withLock { $0.note(line) } }
     defer { restoreLog() }
 
-    guard let engine = await loadLiveSession(url: url, dvrWindow: liveOnly ? nil : dvrWindow, label: "live-freeze") { options in
-        if liveOnly { print("  live-only: LoadOptions.dvrWindowSeconds = nil (the session advertises no rewind)") }
-        options.prepareNativeSubtitles = forceMaster; options.liveBlockingReload = blockingReload
-        if let blockingReload { print("  blocking reload forced \(blockingReload ? "ON" : "OFF") for this leg") }
-    } else { return 1 }
+    guard let engine = await loadLiveSession(
+        url: url, dvrWindow: liveOnly ? nil : dvrWindow, label: "live-freeze",
+        configure: { options in
+            if liveOnly { print("  live-only: LoadOptions.dvrWindowSeconds = nil (the session advertises no rewind)") }
+            options.prepareNativeSubtitles = forceMaster; options.liveBlockingReload = blockingReload
+            if let blockingReload { print("  blocking reload forced \(blockingReload ? "ON" : "OFF") for this leg") }
+        }
+    ) else { return 1 }
 
     let handoff = OSAllocatedUnfairLock(initialState: [HandoffSample]())
     let handoffSampler = Task { @MainActor in
