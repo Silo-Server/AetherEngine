@@ -146,7 +146,8 @@ extension AetherEngine {
     @MainActor
     func updateClosedCaptionCues(_ snapshot: [SubtitleCue], seq: Int, ccStreamIndex: Int32, from tap: ClosedCaptionTap) {
         guard closedCaptionTap === tap, seq > ccLastSnapshotSeq else { return }
-        ccLastSnapshotSeq = seq; ccCueSnapshot = snapshot; ccNativeStore?.replaceCues(snapshot)
+        ccLastSnapshotSeq = seq; ccCueSnapshot = snapshot
+        if let ccNativeStore { ccNativeStore.replaceCues(snapshot); nativeVideoSession?.notifySubtitleUpdate() }
         if isSubtitleActive(for: .primary), activeEmbeddedSubtitleStreamIndex == ccStreamIndex { subtitleCues = snapshot }
     }
 

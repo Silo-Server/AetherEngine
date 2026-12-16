@@ -9,8 +9,9 @@ extension AetherEngine {
         guard let store = nativeStore(atOrdinal: ordinal) else { return }
         subtitleOCRArmedOrdinal = ordinal; subtitleOCRArmedStore = store; store.fillStarted()
         let language = ordinal < nativeSubtitleTrackTable.count ? nativeSubtitleTrackTable[ordinal].language : nil
+        let session = nativeVideoSession
         EngineLog.emit("[SubtitleOCR] worker armed: ordinal=\(ordinal) stream=\(streamIndex)", category: .engine)
-        subtitleOCRWorkerTask = BlockingWork.detached(priority: .utility) { [weak self] in
+        subtitleOCRWorkerTask = BlockingWork.detached(priority: .utility) { [weak self, weak session] in
             while !Task.isCancelled {
                 guard self != nil else { return }
                 let planned = await MainActor.run { [weak self] () -> SubtitleOCRTickPlan? in
@@ -23,6 +24,7 @@ extension AetherEngine {
                 }
                 if !batch.isEmpty {
                     await SubtitleImageOCR.appendRecognized(cues: batch, language: language, to: store)
+                    session?.notifySubtitleUpdate()
                     await MainActor.run { [weak self] in if !Task.isCancelled { self?.subtitleOCRBatchInFlight = false } }
                 }
                 try? await Task.sleep(nanoseconds: AetherEngine.subtitleDrainTickNanoseconds)
@@ -135,13 +137,17 @@ extension AetherEngine {
         guard let id = externalTrackID, let ordinal = Self.nativeSubtitleOrdinal(forActiveTrack: id, in: nativeSubtitleTrackTable),
               nativeSubtitleTrackTable[ordinal].needsOCR, let store = nativeStore(atOrdinal: ordinal), !store.isFinished else { return }
         let language = nativeSubtitleTrackTable[ordinal].language
+        let session = nativeVideoSession
         subtitleOCRSidecarFillTask?.cancel()
         EngineLog.emit("[SubtitleOCR] sidecar fill starting: track=\(id) packets=\(source.packetCount)", category: .engine)
         store.fillStarted()
-        subtitleOCRSidecarFillTask = BlockingWork.detached(priority: .utility) {
+        subtitleOCRSidecarFillTask = BlockingWork.detached(priority: .utility) { [weak session] in
             defer { store.fillEnded() }
-            await source.forEachDecodedBatch(isCancelled: { Task.isCancelled }) { await SubtitleImageOCR.appendRecognized(cues: $0, language: language, to: store) }
-            if !Task.isCancelled { store.markFinished() }
+            await source.forEachDecodedBatch(isCancelled: { Task.isCancelled }) { [weak session] cues in
+                await SubtitleImageOCR.appendRecognized(cues: cues, language: language, to: store)
+                session?.notifySubtitleUpdate()
+            }
+            if !Task.isCancelled { store.markFinished(); session?.notifySubtitleUpdate() }
         }
     }
 

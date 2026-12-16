@@ -932,6 +932,7 @@ extension AetherEngine {
 
     func externalStoreFillFinished(_ outcome: ExternalSubtitleFillOutcome, generation: UInt64) {
         guard generation == externalStoreFillGeneration else { return }
+        nativeVideoSession?.notifySubtitleUpdate()
         runningExternalStoreFillIDs.remove(outcome.externalID)
         if outcome.complete {
             completedExternalStoreFillIDs.insert(outcome.externalID)
@@ -968,7 +969,8 @@ extension AetherEngine {
             defaultHeaders: loadedOptions.httpHeaders, mediaURL: loadedURL, preserveASSMarkup: loadedOptions.preserveASSMarkup)
         let generation = externalStoreFillGeneration
         runningExternalStoreFillIDs = Set(jobs.flatMap(\.targets).filter { !$0.store.isFinished }.compactMap(\.externalID))
-        externalNativeStoreFillQueue.start(jobs, holdingUnpicked: false) { [weak self] outcome in
+        externalNativeStoreFillQueue.start(jobs, holdingUnpicked: false) { [weak self, weak session] outcome in
+            session?.notifySubtitleUpdate()
             await self?.externalStoreFillFinished(outcome, generation: generation)
         }
         resumeSelectionAwaitingExternalStoreFill()
@@ -1297,7 +1299,8 @@ extension AetherEngine {
         EngineLog.emit("[AetherEngine] #156 reader anchor: startAt=\(String(format: "%.2f", startAt))s sourceTime=\(String(format: "%.2f", sourceTime))s clock=\(String(format: "%.2f", currentTime))s explicit=\(startAtSeconds.map { String(format: "%.2f", $0) } ?? "nil")", category: .engine)
         let reader = customClone, probesize = loadedOptions.probesize, maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let titleID = activeDiscTitleID, link = SideReaderLinkArbiter(gate: sideReaderLinkGate), isCustom = isCustomSource
-        nativeSubtitleReadersTask = BlockingWork.detached(priority: .utility) { [weak self] in
+        let session = nativeVideoSession
+        nativeSubtitleReadersTask = BlockingWork.detached(priority: .utility) { [weak self, weak session] in
             var budget = AetherEngine.makeSideReaderRestartBudget(), resumeAt = startAt, attemptReader = reader
             while !Task.isCancelled {
                 guard let self else { return }
@@ -1305,13 +1308,21 @@ extension AetherEngine {
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers, headerStore: headerStore,
                     decryption: decryption, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
                     callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration, selectTitleID: titleID,
-                    readToEOF: readToEOF, link: link)
+                    readToEOF: readToEOF, link: link,
+                    onCueAppended: { [weak session] in session?.notifySubtitleUpdate() })
                 switch Self.nativeReaderDisposition(outcome, readToEOF: readToEOF, budget: &budget, cancelled: Task.isCancelled) {
                 case .stop: return
-                case .markFinished: pairs.forEach { $0.store.markFinished() }; return
+                case .markFinished:
+                    pairs.forEach { $0.store.markFinished() }
+                    session?.notifySubtitleUpdate()
+                    return
                 case .giveUp:
                     EngineLog.emit("[AetherEngine] native subtitle readers giving up after \(budget.restarts) restarts (\(budget.consecutiveFailures) consecutive)", category: .engine)
-                    if readToEOF { pairs.forEach { $0.store.markExternalFillFailed() } }; return
+                    if readToEOF {
+                        pairs.forEach { $0.store.markExternalFillFailed() }
+                        session?.notifySubtitleUpdate()
+                    }
+                    return
                 case .restart(let backoff):
                     do { try await Task.sleep(nanoseconds: backoff) } catch { return }
                     guard let fresh = await MainActor.run(body: { [weak self] in self?.sourceTime }) else { return }
@@ -1377,7 +1388,7 @@ extension AetherEngine {
         decryption: ClearKeyDecryption? = nil, pairs: [(streamIndex: Int32, store: NativeSubtitleCueStore)],
         startAt: Double, videoWidth: Int32, videoHeight: Int32, callerProbesize: Int64? = nil,
         callerMaxAnalyzeDuration: Int64? = nil, selectTitleID: Int? = nil, readToEOF: Bool = false,
-        link: SideReaderLinkArbiter? = nil
+        link: SideReaderLinkArbiter? = nil, onCueAppended: (@Sendable () -> Void)? = nil
     ) async -> NativeSubtitleReaderOutcome {
         let config = SubtitleSideReader.OpenConfig(
             url: url, reader: reader, formatHint: formatHint, headers: headers, headerStore: headerStore,
@@ -1428,7 +1439,7 @@ extension AetherEngine {
                     if let pktSec { s.lastPosition = pktSec }
                     var notify = false
                     if let route = routesBox.map[idx], let event = route.decoder.decode(packet: pkt, streamTimeBase: route.tb), !event.cues.isEmpty {
-                        s.totalCues += event.cues.count; route.store.appendCues(event.cues); notify = route.store.cueCount > 0
+                        s.totalCues += event.cues.count; route.store.appendCues(event.cues); onCueAppended?(); notify = route.store.cueCount > 0
                     }
                     return .init(position: pktSec, notify: notify)
                 },

@@ -511,7 +511,7 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] #65 spurious pause during stall recovery; re-asserting play (\(stallRecoveryReasserts)/\(Self.maxStallRecoveryReasserts))", category: .engine)
             host.play(); return
         }
-        playIntentMirror.set(status != .paused)
+        setPlayIntentMirror(status != .paused)
         if status == .playing { hasRenderedFirstFrameMirror.set(true) }
         let startedPlaying = state == .playing || state == .paused
         setBufferingIfChanged(startedPlaying && Self.nativeWaitIsRebuffer(status: status, reason: waitingReason))
@@ -927,7 +927,7 @@ extension AetherEngine {
             host, mode: .nativeLoopback, generation: generation,
             settlePausedAtReadiness: Self.readinessSettlesPaused(autostarts: autostarts),
             cancellables: &nativeCancellables, getDelegate: { $0.hostDelegate }, setDelegate: { $0.hostDelegate = $1 })
-        playIntentMirror.set(host.timeControlStatus != .paused)
+        setPlayIntentMirror(host.timeControlStatus != .paused)
         startLiveWindowTimer(host: host)
 
         if !isLive, loadedOptions.sequentialOrigin { pendingPreReadySeek = PendingPreReadySeek(seconds: 0.0, origin: .host) }

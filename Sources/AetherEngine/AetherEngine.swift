@@ -1185,6 +1185,12 @@ public final class AetherEngine: ObservableObject {
     let consumerContiguousBufferMirror = AtomicOptionalDouble(nil), playIntentMirror = AtomicBool(true)
     let hasRenderedFirstFrameMirror = AtomicBool(false)
 
+    func setPlayIntentMirror(_ playing: Bool) {
+        let changed = playIntentMirror.get() != playing
+        playIntentMirror.set(playing)
+        if changed { nativeVideoSession?.notifyPlayIntentChanged() }
+    }
+
     static let nativeSeekReconcileBudgetSeconds: Double = 8.0, nativeSeekMaxDeadlineExtensions = 4
     static let nativeSeekExtensionBudgetSeconds: Double = 4.0, nativeSeekProgressIslandFloorSeconds: Double = 1.0
 
@@ -1882,7 +1888,7 @@ public final class AetherEngine: ObservableObject {
         let recovered = Self.seekRecoveredState(transportIntentIsPlaying: intent, statusIsPaused: statusIsPaused, shouldReassertPausedStatus: reassert)
         state = recovered
         isBuffering = recovered == .playing && liveStatus == .waitingToPlayAtSpecifiedRate
-        if reassert { stallRecoveryReasserts += 1; playIntentMirror.set(true); host.play() }
+        if reassert { stallRecoveryReasserts += 1; setPlayIntentMirror(true); host.play() }
     }
 
     nonisolated static let endOfMediaEpsilonSeconds: Double = 0.5, endOfMediaParkGraceTicks = 3
@@ -3607,6 +3613,7 @@ public final class AetherEngine: ObservableObject {
 
     private func resumeTransport() {
         activeTransportHost?.play()
+        setPlayIntentMirror(true)
         if state == .paused || state == .loading { state = .playing }
         if let softwareHost { isBuffering = state == .playing && softwareHost.isRebuffering }
         atmosOutputActivator?.refresh()
@@ -3620,6 +3627,7 @@ public final class AetherEngine: ObservableObject {
         playRequestedDuringLoad = false
         userPauseCount &+= 1
         activeTransportHost?.pause()
+        setPlayIntentMirror(false)
         isBuffering = false
         if state == .playing { state = .paused } else { requestBackgroundDecision(.paused) }
     }
@@ -4868,6 +4876,7 @@ public final class AetherEngine: ObservableObject {
             return
         }
         activeTransportHost?.setRate(clamped)
+        setPlayIntentMirror(clamped != 0)
         atmosOutputActivator?.refresh()
     }
 

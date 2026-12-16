@@ -203,7 +203,7 @@ private final class DemuxContext: @unchecked Sendable {
         Task { @MainActor [weak host] in
             guard let host, !host.stopRequested, host.seekGeneration == generation,
                   let target = host.liveSessionSeconds(forSource: targetPts) else { return }
-            host.liveResumeCatchUp.send(target); host.hostDelegate?.playbackHost(host, didRequestLiveResumeCatchUp: target)
+            host.hostDelegate?.playbackHost(host, didRequestLiveResumeCatchUp: target)
         }
     }
     func onError(_ message: String, generation: UInt64, kind: PlaybackErrorKind? = nil) {
@@ -400,19 +400,18 @@ final class SoftwarePlaybackHost {
     var demuxerBytesFetched: Int64? { demuxer?.avioBytesFetched }
     nonisolated let playedMediaLedger = PlayedMediaLedger()
 
-    @Published private(set) var isReady: Bool = false
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var sourceClockSeconds: Double = 0
-    @Published private(set) var isRebuffering: Bool = false
-    @Published private(set) var rebufferProgress: RebufferProgress?
-    let liveResumeCatchUp = PassthroughSubject<Double, Never>()
-    @Published private(set) var duration: Double = 0
+    private(set) var isReady: Bool = false
+    private(set) var currentTime: Double = 0
+    private(set) var sourceClockSeconds: Double = 0
+    private(set) var isRebuffering: Bool = false
+    private(set) var rebufferProgress: RebufferProgress?
+    private(set) var duration: Double = 0
     @Published private(set) var rate: Float = 0
     @Published private(set) var failure: PlaybackErrorInfo?
-    @Published private(set) var didReachEnd: Bool = false
+    private(set) var didReachEnd: Bool = false
     @Published private(set) var isVideoReadyForDisplay: Bool = false
-    @Published private(set) var videoDisplaySize: CGSize?
-    @Published private(set) var residentRanges: [ClosedRange<Double>] = []
+    private(set) var videoDisplaySize: CGSize?
+    private(set) var residentRanges: [ClosedRange<Double>] = []
     private var lastPublishedBufferedPosition: Double = .nan
 
     private func publishReady(_ value: Bool) {

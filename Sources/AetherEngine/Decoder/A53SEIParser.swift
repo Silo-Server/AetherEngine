@@ -25,11 +25,35 @@ enum A53SEIParser {
         size >= 4 && ga94Needle.withUnsafeBufferPointer { memmem(data, size, $0.baseAddress, $0.count) != nil }
     }
 
+    /// Framing-aware prefilter: for length-prefixed packets, walks NAL headers in O(NAL count) and
+    /// scans only SEI NAL payloads (skipping VCL video slices); for Annex-B, scans the whole buffer.
+    static func mayContainA53(_ data: UnsafePointer<UInt8>, _ size: Int, codec: CodecKind, framing: NALFraming) -> Bool {
+        switch framing {
+        case .annexB:
+            return mayContainA53(data, size)
+        case .lengthPrefixed:
+            let headerLen = codec == .h264 ? 1 : 2
+            var found = false
+            forEachNALUnit(data, size, framing) { nal, nalSize in
+                let isSEI = codec == .h264
+                    ? (nalSize > 1 && (nal[0] & 0x1F) == 6)
+                    : (nalSize > 2 && (((nal[0] >> 1) & 0x3F) == 39 || ((nal[0] >> 1) & 0x3F) == 40))
+                guard isSEI else { return true }
+                if mayContainA53(nal + headerLen, nalSize - headerLen) {
+                    found = true
+                    return false
+                }
+                return true
+            }
+            return found
+        }
+    }
+
     /// All A53 `cc_data` triplets in decode order (zero-alloc stack RBSP unescape via `Video/AnnexB.swift`).
     static func triplets(in data: UnsafePointer<UInt8>, size: Int, codec: CodecKind, framing: NALFraming) -> [CCDataParser.CCTriplet] {
-        guard mayContainA53(data, size) else { return [] }
+        if framing == .annexB, !mayContainA53(data, size) { return [] }
         var out: [CCDataParser.CCTriplet] = []
-        forEachSEIRBSPBuffer(data, size, codec: codec, framing: framing) { rbsp in
+        forEachSEIRBSPBuffer(data, size, codec: codec, framing: framing, seiPrefilter: { mayContainA53($0, $1) }) { rbsp in
             RBSP.forEachSEIMessage(rbsp) { type, _, payload in
                 if type == 4, !payload.isEmpty { parseT35(rbsp, payload: payload, into: &out) }
                 return true
@@ -45,13 +69,16 @@ enum A53SEIParser {
     }
 
     private static func forEachSEIRBSPBuffer(_ data: UnsafePointer<UInt8>, _ size: Int, codec: CodecKind,
-                                             framing: NALFraming, _ body: (UnsafeBufferPointer<UInt8>) -> Bool) {
+                                             framing: NALFraming,
+                                             seiPrefilter: ((UnsafePointer<UInt8>, Int) -> Bool)? = nil,
+                                             _ body: (UnsafeBufferPointer<UInt8>) -> Bool) {
         forEachNALUnit(data, size, framing) { nal, nalSize in
             let headerLen = codec == .h264 ? 1 : 2
             let isSEI = codec == .h264
                 ? (nalSize > 1 && (nal[0] & 0x1F) == 6)
                 : (nalSize > 2 && (((nal[0] >> 1) & 0x3F) == 39 || ((nal[0] >> 1) & 0x3F) == 40))
             guard isSEI else { return true }
+            if let seiPrefilter, !seiPrefilter(nal + headerLen, nalSize - headerLen) { return true }
             return !(RBSP.withUnescaped(nal + headerLen, count: nalSize - headerLen, body) ?? false)
         }
     }

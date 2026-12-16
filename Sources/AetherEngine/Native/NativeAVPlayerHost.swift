@@ -20,30 +20,30 @@ final class NativeAVPlayerHost {
     weak var hostDelegate: (any PlaybackHostDelegate)?
 
     @Published private(set) var isReady: Bool = false
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var renderedTime: Double = 0
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var rate: Float = 0
-    @Published private(set) var failure: PlaybackErrorInfo?
-    @Published private(set) var didReachEnd: Bool = false
+    private(set) var currentTime: Double = 0
+    private(set) var renderedTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var rate: Float = 0
+    private(set) var failure: PlaybackErrorInfo?
+    private(set) var didReachEnd: Bool = false
     @Published private(set) var isVideoReadyForDisplay: Bool = false
-    @Published private(set) var timeControlStatus: AVPlayer.TimeControlStatus = .paused
-    @Published private(set) var waitingReason: AVPlayer.WaitingReason?
+    private(set) var timeControlStatus: AVPlayer.TimeControlStatus = .paused
+    private(set) var waitingReason: AVPlayer.WaitingReason?
     @Published private(set) var stallCount: Int = 0
-    @Published private(set) var endFailureCount: Int = 0
-    @Published private(set) var seekableEnd: Double = 0
-    @Published private(set) var seekableStart: Double = 0
+    private(set) var endFailureCount: Int = 0
+    private(set) var seekableEnd: Double = 0
+    private(set) var seekableStart: Double = 0
     @Published private(set) var pendingDisplayRejection: DisplayRejection?
-    @Published private(set) var pendingSoftwarePathEscalation: SoftwarePathEscalation.Request?
-    @Published private(set) var pendingStereoRefusal: String?
-    @Published private(set) var detectedVideoFormat: VideoFormat?
-    @Published private(set) var detectedVideoFrameRate: Double?
-    @Published private(set) var detectedVideoCodecName: String?
-    @Published private(set) var detectedVideoDescription: RemoteHLSStreamDescription.Video?
-    @Published private(set) var detectedAudioTracks: [RemoteHLSStreamDescription.AudioReading] = []
-    @Published private(set) var remoteHLSVideoCarriageRejected = false
-    @Published private(set) var remoteHLSOriginRefused = false
-    @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
+    private(set) var pendingSoftwarePathEscalation: SoftwarePathEscalation.Request?
+    private(set) var pendingStereoRefusal: String?
+    private(set) var detectedVideoFormat: VideoFormat?
+    private(set) var detectedVideoFrameRate: Double?
+    private(set) var detectedVideoCodecName: String?
+    private(set) var detectedVideoDescription: RemoteHLSStreamDescription.Video?
+    private(set) var detectedAudioTracks: [RemoteHLSStreamDescription.AudioReading] = []
+    private(set) var remoteHLSVideoCarriageRejected = false
+    private(set) var remoteHLSOriginRefused = false
+    private(set) var loadedVideoRanges: [(Double, Double)] = []
 
     // MARK: - Output, hooks & session state
 
