@@ -1,48 +1,33 @@
 import Darwin
 import Foundation
 
-/// AE#451: the liveness half of the `aether-segments/` stale-session sweep. A session directory's
-/// creation date is its session's START time, so age alone cannot tell a session an hour in from one
-/// that crashed an hour ago; an flock(2) held on `<dir>/session.lock` for the owner's lifetime can.
-///
-/// flock and not fcntl: flock locks belong to the open file description, so a second owner in the
-/// SAME process fails to take it too. fcntl locks are per-process and a process never blocks itself.
-/// The kernel drops the lock when the process dies, so a crashed session leaves an unheld marker and
-/// sweeps as before.
-///
-/// Audit SEG-105: shared by `SegmentCache` and the software DVR ring, which lives under the same base
-/// directory and was swept an hour into a DVR session because its directory carried no marker.
+/// AE#451 / SEG-105: flock(2) liveness marker (`session.lock`) and bounded crash-remnant sweep
+/// shared by `SegmentCache` and the software packet spool (compiled standalone by packet-spool scripts).
 enum SessionDirectoryLiveness {
     static let markerName = "session.lock"
+    static let staleAge: TimeInterval = 3600
 
-    /// What one bounded sweep did, shared by the segment cache and the software packet spool.
     struct SweepResult: Sendable, Equatable {
         let inspectedCount: Int
         let removedCount: Int
         let failureCount: Int
     }
 
-    /// The held marker's descriptor, or -1 when open or flock failed (such a directory is swept by
-    /// age, the pre-AE#451 behaviour rather than a new failure).
     static func acquire(sessionDir: URL, logPrefix: String) -> Int32 {
         let path = sessionDir.appendingPathComponent(markerName).path
         let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
-            EngineLog.emitLazy("\(logPrefix) live marker open failed at \(path): errno=\(errno)",
-                           category: .session)
+            EngineLog.emitLazy("\(logPrefix) live marker open failed at \(path): errno=\(errno)", category: .session)
             return -1
         }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            EngineLog.emitLazy("\(logPrefix) live marker lock failed at \(path): errno=\(errno)",
-                           category: .session)
+            EngineLog.emitLazy("\(logPrefix) live marker lock failed at \(path): errno=\(errno)", category: .session)
             Darwin.close(fd)
             return -1
         }
         return fd
     }
 
-    /// Whether some open file description still holds `entry`'s marker. A missing marker answers
-    /// false: it is a directory from a build without one, and the age check decides it as before.
     static func isLive(_ entry: URL) -> Bool {
         let path = entry.appendingPathComponent(markerName).path
         let fd = open(path, O_RDONLY | O_CLOEXEC)
@@ -55,9 +40,6 @@ enum SessionDirectoryLiveness {
         return true
     }
 
-    /// A new session directory's marker, created exclusively: an existing name (a planted file or a
-    /// symlink) fails the open instead of being followed. The caller keeps the descriptor for the
-    /// session's life.
     static func acquireExclusive(sessionDir: URL) throws -> Int32 {
         let path = sessionDir.appendingPathComponent(markerName).path
         let fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -70,17 +52,6 @@ enum SessionDirectoryLiveness {
         return fd
     }
 
-    /// Age a crash remnant must reach before a sweep may take it. The held marker is the proof of
-    /// abandonment; the age only keeps a sweep off a directory a sibling is still creating.
-    static let staleAge: TimeInterval = 3600
-
-    /// Bounded crash-remnant cleanup for the session directories under `base`, shared by the segment
-    /// cache and the software packet spool (audit NAT-201, NAT-R203). Only direct-child directories
-    /// that `isCandidate` accepts count against `maxEntries` and are considered, so unrelated
-    /// entries in a shared temporary directory cannot starve the sweep. A directory is removed only
-    /// when it is `staleAge` old by creation date AND its marker can be locked here: the lock is
-    /// held through the removal, and the directory's identity is rechecked after it, so a replaced
-    /// directory or marker symlink is never followed.
     static func sweepStale(
         base: URL, currentSession: String?, now: Date = Date(),
         maxEntries: Int, maxRemovals: Int,
@@ -113,14 +84,12 @@ enum SessionDirectoryLiveness {
             let dirFD = open(entry.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard dirFD >= 0 else { failures += 1; continue }
             defer { Darwin.close(dirFD) }
-            // O_CREAT also leases a root abandoned between mkdir and marker creation, or from a build without one.
             let markerFD = openat(dirFD, markerName, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard markerFD >= 0 else { failures += 1; continue }
             defer { Darwin.close(markerFD) }
             guard flock(markerFD, LOCK_EX | LOCK_NB) == 0 else {
                 if errno != EWOULDBLOCK && errno != EAGAIN { failures += 1 }
-                EngineLog.emitLazy("\(logPrefix) sweep spared live session dir \(name)", category: .session,
-                               level: .verbose)
+                EngineLog.emitLazy("\(logPrefix) sweep spared live session dir \(name)", category: .session, level: .verbose)
                 continue
             }
             var held = stat()
@@ -131,10 +100,7 @@ enum SessionDirectoryLiveness {
                 failures += 1
                 continue
             }
-            do {
-                try FileManager.default.removeItem(at: entry)
-                removed += 1
-            } catch { failures += 1 }
+            do { try FileManager.default.removeItem(at: entry); removed += 1 } catch { failures += 1 }
         }
         return SweepResult(inspectedCount: inspected, removedCount: removed, failureCount: failures)
     }

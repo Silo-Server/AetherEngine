@@ -211,7 +211,7 @@ enum FelCheckMetric {
         return ITP(i: 0.5 * l + 0.5 * m, t: 0.5 * (6610 * l - 13613 * m + 7003 * s) / 4096, p: (17933 * l - 17390 * m - 543 * s) / 4096)
     }
 
-    struct Picture {
+    struct Picture: @unchecked Sendable {
         let buffer: CVPixelBuffer, width: Int, height: Int, y: UnsafeRawPointer, uv: UnsafeRawPointer
         let yStride: Int, uvStride: Int, chromaShiftX: Int, chromaShiftY: Int
 

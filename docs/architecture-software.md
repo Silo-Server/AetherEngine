@@ -115,7 +115,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 
 ### Hardware decode for H.264 and HEVC
 
-H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. By default that is libavcodec on the CPU. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
 - A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
@@ -190,6 +190,8 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
 - A paused intent cancels a pending preroll start, even while the synchronizer still reports rate zero.
+- Pause publishes the stopped clock. A live ring, growing recording or VOD packet cache still samples once a second for changes to the live edge, duration or retained packets. Other paused sessions suspend the timer.
+- When playback switches to background audio, the host wakes any pending audio start because it no longer needs video preroll.
 
 **Explicit pause.** The software host's `pause()` also calls `AudioOutput.setPlaybackEnabled(false)`, which owns every clock write under the output lock. Stale feeder arms, rebuffer releases and preroll completions then cannot start the clock, even without a command revision.
 

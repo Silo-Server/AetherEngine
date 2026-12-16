@@ -208,6 +208,18 @@ struct CFRFrameGridTests {
         }
     }
 
+    @Test("After a retimer passes through an off-grid packet, the next frame can rejoin the grid")
+    func resumeGridAfterPassThrough() throws {
+        let rate = AVRational(num: 24000, den: 1001)
+        let grid = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: rate, startPts: 0)).trackingCopy()
+        let retimer = try #require(PulldownCadenceRetimer(grid: grid))
+        let stamps: [Int64] = [0, 42, 90, 125, 167, 209]
+        let placed = stamps.map {
+            grid.placePacket(pts: $0, dts: $0, shift: 0, segment: 0, retimer: retimer).pts
+        }
+        #expect(placed == [0, 1001, nil, 3003, 4004, 5005])
+    }
+
     @Test("The duration follows the pulldown retimer's actual decode time")
     func durationUnderPulldown() throws {
         let grid = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0)).trackingCopy()
