@@ -187,8 +187,13 @@ struct CFRFrameGrid {
     func placePacket(pts: Int64, dts: Int64, shift: Int64, segment: Int,
                      retimer: PulldownCadenceRetimer?) -> PacketPlacement {
         beginSegment(segment)
-        let placed = retimer?.place(pts: pts, dts: dts, duration: 0, shift: shift)
-            ?? place(pts: pts, dts: dts, duration: 0, shift: shift)
+        // A nil result from the retimer passes the packet through. Retrying can record it twice.
+        let placed: (pts: Int64, dts: Int64, duration: Int64)?
+        if let retimer {
+            placed = retimer.place(pts: pts, dts: dts, duration: 0, shift: shift)
+        } else {
+            placed = place(pts: pts, dts: dts, duration: 0, shift: shift)
+        }
         return PacketPlacement(pts: placed?.pts, dts: placed?.dts ?? (dts == Int64.min ? dts : rescale(dts)),
                                retimed: retimer?.lastOutcome == .retimed)
     }
