@@ -1693,8 +1693,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
         EngineLog.emitLazy("[HLSSegmentProducer] pump thread qos=\(QoSClass.name(qos_class_self()))", category: .session)
         if restartTargetVideoPts > Int64.min { bumpRestartCount() }
         rpuGapFiller?.reset()
-        if let position = positionBeforeFirstRead { positionBeforeFirstRead = nil; if !checkShouldStop() { position() } }
-        sideReaderLinkGate?.videoFetchBegan(); defer { sideReaderLinkGate?.videoFetchEnded() }
+        sideReaderLinkGate?.videoFetchBegan()
+        defer { sideReaderLinkGate?.videoFetchEnded() }
+        if let position = positionBeforeFirstRead {
+            positionBeforeFirstRead = nil
+            if !checkShouldStop() { position() }
+        }
         let pumpStart = DispatchTime.now()
         var packetsRead = 0, lastError: Int32 = 0, exitReason: PumpExitReason = .eof
         if isLive { startNoCutWatchdog() }
@@ -2618,29 +2622,28 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 lengthPrefixSize: spec.lengthPrefixSize, isHEVC: spec.isHEVC, framingConfirmed: spec.framingConfirmed)
             nalSummary = summary
             if case .lengthPrefixed(let width) = a53NALFraming, width == spec.lengthPrefixSize,
-               count >= width, summary.truncatedAt == nil {
-                let startsAnnexB = (count >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1)
-                    || (count >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1)
-                trustedLPSummary = !startsAnnexB
+               count >= width, summary.walkedComplete {
+                trustedLPSummary = true
             }
         }
-        let packetMayHaveSEI = !trustedLPSummary || (nalSummary?.hasSEI ?? true)
+        let packetMayHaveHDR10Plus = !trustedLPSummary || (nalSummary?.hasHDR10PlusSEI ?? true)
+        let packetMayHaveA53 = !trustedLPSummary || (nalSummary?.hasA53SEI ?? true)
         let hasSideData = packet.pointee.side_data_elems > 0
 
-        if strippedThisCodec, packetMayHaveSEI || hasSideData {
+        if strippedThisCodec, packetMayHaveHDR10Plus || hasSideData {
             if HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: videoCodec, framing: a53NALFraming) > 0 {
                 nalSummary = nil
             }
         }
-        if !hdr10PlusDetected, !strippedThisCodec, shouldScanHDR10Plus, packetMayHaveSEI || hasSideData,
+        if !hdr10PlusDetected, !strippedThisCodec, (shouldScanHDR10Plus && packetMayHaveHDR10Plus) || hasSideData,
            HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecParameters: videoConfig.codecpar, framing: a53NALFraming) {
             hdr10PlusDetected = true
             onFirstHDR10PlusDetected?()
         }
-        if packetMayHaveSEI, let kind = a53CodecKind, let observe = a53CaptionObserver,
+        if packetMayHaveA53, let kind = a53CodecKind, let observe = a53CaptionObserver,
            let data = packet.pointee.data, packet.pointee.pts != Int64.min {
             let size = Int(packet.pointee.size)
-            if A53SEIParser.mayContainA53(data, size) {
+            if trustedLPSummary || A53SEIParser.mayContainA53(data, size, codec: kind, framing: a53NALFraming) {
                 let extracted = A53SEIParser.triplets(in: data, size: size, codec: kind, framing: a53NALFraming)
                 if !extracted.isEmpty {
                     observe(extracted, Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts),

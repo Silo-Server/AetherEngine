@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Silo fork
 
+- **Playback does less work while paused.** The software player publishes the stopped clock
+  and keeps tracking live windows, recordings and packet caches that can change during a pause.
+- **Upscaling and picture processing use less CPU.** Eligible progressive 8-bit H.264 sessions
+  try VideoToolbox automatically. The existing HEVC routing rules still apply.
+- **Faster startup and resume.** Atmos probing overlaps startup. The video producer positions
+  the source during playlist loading and keeps its resources until a restart finishes.
+- **More reliable playlist and preview loading.** The player checks each remote HLS route
+  separately. Scrubbing and prefetching share a synchronized keyframe cache.
 - **RealVideo B pictures keep their presentation times.** FFmpegBuild 4.1.4
   parses RV30 and RV40 timestamps and avoids reporting Atmos for E-AC-3
   frames that lack the second JOC byte.

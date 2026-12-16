@@ -3,109 +3,93 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
+/// Resolves container language tags (ISO 639-1, 639-2/B, 639-2/T, 639-3, BCP-47) to ISO 639-2/T for
+/// fMP4 `mdhd` and HLS `EXT-X-MEDIA:TYPE=AUDIO` (AE#458). Fails closed on prose/non-tag labels.
+enum AudioLanguageMap {
+    private static let terminologicalByBibliographic: [String: String] = [
+        "alb": "sqi", "arm": "hye", "baq": "eus", "bur": "mya", "chi": "zho",
+        "cze": "ces", "dut": "nld", "fre": "fra", "geo": "kat", "ger": "deu",
+        "gre": "ell", "ice": "isl", "mac": "mkd", "mao": "mri", "may": "msa",
+        "per": "fas", "rum": "ron", "slo": "slk", "tib": "bod", "wel": "cym",
+    ]
+    private static let languageNameReferenceLocale = Locale(identifier: "en_US")
+
+    static func iso639_2T(forSourceLanguage language: String?) -> String? {
+        guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
+        if let t = terminologicalByBibliographic[raw] { return t }
+        if let a3 = alpha3(of: raw) { return a3 }
+        guard hasLanguageSubtagShape(raw) else { return nil }
+        let canonical = Locale.canonicalLanguageIdentifier(from: raw)
+        if canonical != raw, let aliased = alpha3(of: canonical) { return aliased }
+        return namedThreeLetterTag(raw)
+    }
+
+    private static func namedThreeLetterTag(_ raw: String) -> String? {
+        let primary = String(raw.prefix { $0 != "-" && $0 != "_" })
+        guard primary.count == 3, primary != "und",
+              let name = languageNameReferenceLocale.localizedString(forLanguageCode: primary),
+              name != primary else { return nil }
+        return primary
+    }
+
+    private static func alpha3(of identifier: String) -> String? {
+        guard let code = Locale.Language(identifier: identifier).languageCode?.identifier(.alpha3),
+              code.count == 3, code != "und" else { return nil }
+        return code
+    }
+
+    private static func hasLanguageSubtagShape(_ raw: String) -> Bool {
+        let primary = raw.prefix { $0 != "-" && $0 != "_" }
+        return (2...3).contains(primary.count) && primary.allSatisfy { $0.isASCII && $0.isLetter }
+    }
+}
+
 extension HLSVideoEngine {
 
-    /// Audio codec routing: stream-copy (fMP4-legal, preserves Atmos/DTS-HD) vs AudioBridge (decode to PCM, then FLAC or EAC3, for non-fMP4-legal codecs; TrueHD-MAT Atmos object metadata lost in the PCM intermediate unless `objectAudioRendering`, in a build with the object-audio traits, sends it to `SpatialAudioBridge`).
     enum AudioCodecCompat {
-        case aac, ac3, eac3, flac, alac, mp3, opus
-        case truehd, dts
-        case vorbis, pcm, mp2
-        /// LATM/LOAS-framed AAC (DVB-T2/IPTV, typically HE-AAC); no ADTS headers, no ASC in extradata, always bridges via aac_latm decoder.
-        case aacLatm
-        /// Every Windows Media audio flavour (Standard, Pro, Lossless, Voice), which arrives with the
-        /// native .wmv / .asf support of FFmpegBuild 3.1.0. None is fMP4-legal, so all bridge. One case
-        /// rather than five: nothing downstream distinguishes them.
-        case wma
-        /// The Flash era's own audio, which arrives with the native `.flv` decoders of FFmpegBuild
-        /// 3.2.0. Three cases rather than one family, unlike `wma` above: these are unrelated codecs
-        /// that only share a container, and the routing log prints this name, so an operator reading
-        /// `codec=nellymoser` learns what the file carries. None is fMP4-legal, so all three bridge.
-        case nellymoser, adpcmSwf, speex
-        /// Every RealAudio an `.rm` / `.rmvb` carries (Cook, ATRAC3, Sipro, RealAudio Lossless and the
-        /// 14.4 / 28.8 speech codecs), which arrive with the RealMedia support of FFmpegBuild 3.8.0. One
-        /// family like `wma`: they share a container and nothing downstream tells them apart.
-        case realAudio
-        /// AMR narrowband and wideband, the speech audio of a feature phone's 3GP (FFmpegBuild 3.8.0).
-        case amr
-        /// What this case costs is the STREAM-COPY decision, not the audio. Since the bridge cascade
-        /// was rewired (2026-05-13) it asks libavcodec for a decoder by id and never consults this
-        /// table, so a codec that lands here still plays if the build carries its decoder; measured
-        /// 2026-09-10 on Nellymoser-in-FLV before its entry existed. Silence has one cause and it is
-        /// the FFmpeg build: no decoder, `AudioBridge` init fails, and the cascade ends in
-        /// `droppedNoPipeline`. That is why a format chain ships whole, decoders and all.
-        case unsupported
+        case aac, ac3, eac3, flac, alac, mp3, opus, truehd, dts, vorbis, pcm, mp2, aacLatm
+        case wma, nellymoser, adpcmSwf, speex, realAudio, amr, unsupported
 
         static func from(_ codecID: AVCodecID) -> AudioCodecCompat {
             switch codecID {
-            case AV_CODEC_ID_AAC:    return .aac
+            case AV_CODEC_ID_AAC: return .aac
             case AV_CODEC_ID_AAC_LATM: return .aacLatm
-            case AV_CODEC_ID_AC3:    return .ac3
-            case AV_CODEC_ID_EAC3:   return .eac3
-            case AV_CODEC_ID_FLAC:   return .flac
-            case AV_CODEC_ID_ALAC:   return .alac
-            case AV_CODEC_ID_MP3:    return .mp3
-            case AV_CODEC_ID_OPUS:   return .opus
+            case AV_CODEC_ID_AC3: return .ac3
+            case AV_CODEC_ID_EAC3: return .eac3
+            case AV_CODEC_ID_FLAC: return .flac
+            case AV_CODEC_ID_ALAC: return .alac
+            case AV_CODEC_ID_MP3: return .mp3
+            case AV_CODEC_ID_OPUS: return .opus
             case AV_CODEC_ID_TRUEHD: return .truehd
-            case AV_CODEC_ID_DTS:    return .dts
+            case AV_CODEC_ID_DTS: return .dts
             case AV_CODEC_ID_VORBIS: return .vorbis
-            // MP1 is Layer I of the same MPEG audio family and bridges the same way.
             case AV_CODEC_ID_MP2, AV_CODEC_ID_MP1: return .mp2
-            case AV_CODEC_ID_WMAV1,
-                 AV_CODEC_ID_WMAV2,
-                 AV_CODEC_ID_WMAPRO,
-                 AV_CODEC_ID_WMALOSSLESS,
-                 AV_CODEC_ID_WMAVOICE:
-                return .wma
+            case AV_CODEC_ID_WMAV1, AV_CODEC_ID_WMAV2, AV_CODEC_ID_WMAPRO, AV_CODEC_ID_WMALOSSLESS, AV_CODEC_ID_WMAVOICE: return .wma
             case AV_CODEC_ID_NELLYMOSER: return .nellymoser
-            case AV_CODEC_ID_ADPCM_SWF:  return .adpcmSwf
-            case AV_CODEC_ID_SPEEX:      return .speex
-            case AV_CODEC_ID_COOK,
-                 AV_CODEC_ID_ATRAC3,
-                 AV_CODEC_ID_SIPR,
-                 AV_CODEC_ID_RALF,
-                 AV_CODEC_ID_RA_144,
-                 AV_CODEC_ID_RA_288:
-                return .realAudio
+            case AV_CODEC_ID_ADPCM_SWF: return .adpcmSwf
+            case AV_CODEC_ID_SPEEX: return .speex
+            case AV_CODEC_ID_COOK, AV_CODEC_ID_ATRAC3, AV_CODEC_ID_SIPR, AV_CODEC_ID_RALF, AV_CODEC_ID_RA_144, AV_CODEC_ID_RA_288: return .realAudio
             case AV_CODEC_ID_AMR_NB, AV_CODEC_ID_AMR_WB: return .amr
-            // G.711 A-law / mu-law sit here rather than in a case of their own: libavcodec spells
-            // them pcm_alaw / pcm_mulaw, they decode to the same S16 the raw shapes do, and nothing
-            // downstream of the bridge tells them apart. FLV is where they turn up.
-            case AV_CODEC_ID_PCM_S16LE,
-                 AV_CODEC_ID_PCM_S24LE,
-                 AV_CODEC_ID_PCM_F32LE,
-                 AV_CODEC_ID_PCM_S16BE,
-                 AV_CODEC_ID_PCM_S24BE,
-                 AV_CODEC_ID_PCM_S32LE,
-                 AV_CODEC_ID_PCM_S32BE,
-                 AV_CODEC_ID_PCM_F32BE,
-                 AV_CODEC_ID_PCM_F64LE,
-                 AV_CODEC_ID_PCM_F64BE,
-                 AV_CODEC_ID_PCM_U8,
-                 AV_CODEC_ID_PCM_S8,
-                 AV_CODEC_ID_PCM_ALAW,
-                 AV_CODEC_ID_PCM_MULAW,
-                 AV_CODEC_ID_PCM_DVD:
-                return .pcm
+            case AV_CODEC_ID_PCM_S16LE, AV_CODEC_ID_PCM_S24LE, AV_CODEC_ID_PCM_F32LE, AV_CODEC_ID_PCM_S16BE,
+                 AV_CODEC_ID_PCM_S24BE, AV_CODEC_ID_PCM_S32LE, AV_CODEC_ID_PCM_S32BE, AV_CODEC_ID_PCM_F32BE,
+                 AV_CODEC_ID_PCM_F64LE, AV_CODEC_ID_PCM_F64BE, AV_CODEC_ID_PCM_U8, AV_CODEC_ID_PCM_S8,
+                 AV_CODEC_ID_PCM_ALAW, AV_CODEC_ID_PCM_MULAW, AV_CODEC_ID_PCM_DVD: return .pcm
             default: return .unsupported
             }
         }
 
-        /// CODECS attribute for the master playlist. Empty for bridged codecs (engine computes `fLaC` from the encoded stream).
         var hlsCodecsString: String {
             switch self {
-            case .aac:    return "mp4a.40.2"
-            case .ac3:    return "ac-3"
-            case .eac3:   return "ec-3"
-            case .flac:   return "fLaC"
-            case .alac:   return "alac"
+            case .aac: return "mp4a.40.2"
+            case .ac3: return "ac-3"
+            case .eac3: return "ec-3"
+            case .flac: return "fLaC"
+            case .alac: return "alac"
             case .mp3, .opus, .truehd, .dts, .vorbis, .pcm, .mp2, .aacLatm, .wma,
-                 .nellymoser, .adpcmSwf, .speex, .realAudio, .amr, .unsupported:
-                // mp3: theoretically mp4a.40.34, but AVPlayer treats any mp4a as AAC and fails; bridge to FLAC.
-                return ""
+                 .nellymoser, .adpcmSwf, .speex, .realAudio, .amr, .unsupported: return ""
             }
         }
 
-        /// Codecs that must go through AudioBridge. Opus is fMP4-spec-legal but AVPlayer rejects it in HLS-fMP4 in practice (only CAF/WebM paths work). MP3 writes `mp4a.40.34` but AVPlayer treats any mp4a as AAC, failing with -11829/-12848.
         var requiresBridge: Bool {
             switch self {
             case .opus, .mp3, .truehd, .dts, .vorbis, .pcm, .mp2, .aacLatm, .wma,
@@ -115,403 +99,405 @@ extension HLSVideoEngine {
         }
     }
 
-    /// AE#1120: a FLAC track whose layout CoreMedia would misread from the fMP4 (see `FLACChannelLabels`),
-    /// so it cannot be stream-copied and goes out as PCM instead.
     static func flacNeedsRelabel(_ codecpar: UnsafeMutablePointer<AVCodecParameters>) -> Bool {
         codecpar.pointee.codec_id == AV_CODEC_ID_FLAC && !FLACChannelLabels.carries(&codecpar.pointee.ch_layout)
     }
-
-    /// #165: ordered bridge-encoder cascade. The configured mode's encoder for this source is attempted
-    /// first; if it is absent from the FFmpeg build (`AudioBridgeError.encoderNotFound`, which names the
-    /// missing one), fall through to the other encoder rather than dropping to silent video-only. Both
-    /// decode everywhere on Apple devices (EAC3 -> HDMI bitstream, FLAC -> LPCM), so either is a valid
-    /// rescue; the only loss is the configured mode's channel/quality trade-off.
-    ///
-    /// AE#395 made this an ENCODER cascade rather than the mode cascade it started as. A mode no longer
-    /// names an encoder on its own (`.surroundCompat` takes FLAC for a source with no surround to carry),
-    /// so on a stereo source both modes resolve to the same encoder, and a mode list would have retried
-    /// the absent one against itself and landed on exactly the silent video-only fallback #165 exists to
-    /// prevent.
-    static func bridgeEncoderCascade(firstAttempt: AVCodecID) -> [AVCodecID] {
-        [firstAttempt, AudioBridge.alternateEncoder(to: firstAttempt)]
-    }
-
-    /// libavcodec's own name for a codec id ("eac3", "flac"), for log lines that used to print a bridge
-    /// MODE and would now name the wrong thing.
-    static func encoderLabel(_ id: AVCodecID) -> String {
-        avcodec_get_name(id).map { String(cString: $0) } ?? "id \(id.rawValue)"
-    }
-
-    /// AE#396: "absent from this FFmpeg build" was true and useless, because the build that answered
-    /// was a second FFmpeg the host had linked ahead of AetherEngine's. The sentence read as a claim
-    /// about our build, so the reporter spent five fixtures and two devices before anyone looked at
-    /// the link. Naming the libavcodec that actually answered makes it a question about the process.
+    static func bridgeEncoderCascade(firstAttempt: AVCodecID) -> [AVCodecID] { [firstAttempt, AudioBridge.alternateEncoder(to: firstAttempt)] }
+    static func encoderLabel(_ id: AVCodecID) -> String { avcodec_get_name(id).map { String(cString: $0) } ?? "id \(id.rawValue)" }
     static func encoderAbsentMessage(missing: AVCodecID, cascadingTo: AVCodecID) -> String {
-        "[HLSVideoEngine] \(encoderLabel(missing)) bridge encoder absent from "
-        + "\(FFmpegRuntimeCheck.avcodecIdentity), cascading to \(encoderLabel(cascadingTo))"
+        "[HLSVideoEngine] \(encoderLabel(missing)) bridge encoder absent from \(FFmpegRuntimeCheck.avcodecIdentity), cascading to \(encoderLabel(cascadingTo))"
     }
-
-    /// AE#462: the cascade's video-only tail is reached by two different sources of silence, and a
-    /// host's ladder acts on exactly one of them. A source with no audio track has nothing to demote
-    /// to; a source whose audio was dropped plays silently over a server-side transcode that would
-    /// have carried it. `audioPipelineDescription` is nil for both.
     static func videoOnlyAudioDelivery(hadSourceAudioStream: Bool) -> AudioDelivery {
         hadSourceAudioStream ? .droppedNoPipeline : .noAudioInSource
     }
-
-    /// AE#641: the bridge decoded not one frame of the selected stream. A FLAC sample entry is built from
-    /// the encoder's extradata, so no muxer death follows on that route: a live session serves an
-    /// audio track that is never filled and AVPlayer waits on it, a VOD session plays silently while
-    /// reporting `.bridged`. Live hands it to the engine, which rebuilds video-only; VOD surfaces
-    /// the same verdict the E-AC-3 route reaches through its failed cut, so a host can hand the
-    /// position to a player that decodes the track itself.
     func handleBridgeDecodedNothing(streamIndex: Int32, summary: String) {
-        if isLiveSession {
-            onLiveAudioDecodesNothing?(streamIndex, summary)
-            return
-        }
-        EngineLog.emitLazy(
-            "[HLSVideoEngine] AE#641 the VOD audio bridge decoded nothing from stream \(streamIndex) "
-            + "(\(summary)); surfacing it instead of playing silently",
-            category: .session
-        )
-        surfaceVODSourceFailure(FFmpegErr.einval, "Audio track could not be decoded",
-                                kind: .audioBridgeProducedNoOutput)
+        if isLiveSession { onLiveAudioDecodesNothing?(streamIndex, summary); return }
+        EngineLog.emitLazy("[HLSVideoEngine] AE#641 the VOD audio bridge decoded nothing from stream \(streamIndex) (\(summary)); surfacing it instead of playing silently", category: .session)
+        surfaceVODSourceFailure(FFmpegErr.einval, "Audio track could not be decoded", kind: .audioBridgeProducedNoOutput)
     }
-
-    /// Guards `audioSourceStreamIndexOverride` against stale picker selections from a previous title.
     static func isAudioStream(demuxer: Demuxer, index: Int32) -> Bool {
-        guard index >= 0, let stream = demuxer.stream(at: index) else {
-            return false
-        }
+        guard index >= 0, let stream = demuxer.stream(at: index) else { return false }
         return stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO
     }
 
-    /// Audio routing cascade: stream-copy -> configured bridge mode -> alternate bridge mode (when the
-    /// configured encoder is absent from the build, #165) -> video-only. Covers EAC3-from-MKV where codecpar
-    /// lacks the `dec3` extradata the mp4 muxer needs to write the audio sample-entry.
-    func buildProducerWithAudioCascade(
-        preferBridge: Bool,
-        streamCopyAudio: HLSSegmentProducer.AudioConfig?,
-        sourceAudioStreamIndex: Int32,
-        sourceAudioStream: UnsafeMutablePointer<AVStream>?,
-        audioDemuxer: Demuxer,
-        sourceCarriesAudio: Bool,
-        audioHLSCodecs: inout String?,
-        audioLanguage: String? = nil
-    ) throws -> HLSSegmentProducer {
-        // EAC3 profile=30 is the JOC marker; any stream-copy->FLAC fallback silently loses Atmos object metadata.
-        let sourceIsAtmos: Bool = {
-            guard let stream = sourceAudioStream else { return false }
-            return stream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_EAC3
-                && stream.pointee.codecpar.pointee.profile == 30
-        }()
+    /// True when the video + audio pair is a canonical H.264/HEVC + AAC-with-ASC / AC-3 / E-AC-3-with-`dec3`
+    /// stream-copy that movenc always writes cleanly under `delay_moov`, skipping throwaway `probeWriteHeader`.
+    static func canSkipStreamCopyHeaderProbe(video: HLSSegmentProducer.StreamConfig, audio: HLSSegmentProducer.AudioConfig) -> Bool {
+        let vp = video.codecpar.pointee
+        let videoTagSafe = video.codecTagOverride != nil || vp.codec_tag == 0
+            || (vp.codec_id == AV_CODEC_ID_H264 && (vp.codec_tag == 0x31637661 || vp.codec_tag == 0x33637661))
+            || (vp.codec_id == AV_CODEC_ID_HEVC && (vp.codec_tag == 0x31637668 || vp.codec_tag == 0x31766568))
+        guard vp.codec_id == AV_CODEC_ID_H264 || vp.codec_id == AV_CODEC_ID_HEVC, videoTagSafe,
+              vp.width > 0, vp.height > 0, video.timeBase.num > 0, video.timeBase.den > 0,
+              (video.extradataOverride.map { !$0.isEmpty } ?? false) || (vp.extradata != nil && vp.extradata_size > 0),
+              audio.timeBase.num > 0, audio.timeBase.den > 0 else { return false }
+        let ap = audio.codecpar.pointee, sr = ap.sample_rate, ch = ap.ch_layout.nb_channels
+        let hasExtra = ap.extradata != nil && ap.extradata_size >= 2
+        switch ap.codec_id {
+        case AV_CODEC_ID_AAC:
+            return hasExtra && (1...8).contains(ch)
+                && [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000].contains(sr)
+        case AV_CODEC_ID_AC3: return (1...6).contains(ch) && (sr == 32000 || sr == 44100 || sr == 48000)
+        case AV_CODEC_ID_EAC3: return hasExtra && (1...8).contains(ch) && (sr == 32000 || sr == 44100 || sr == 48000)
+        default: return false
+        }
+    }
 
-        // AE#462 harness (TEST-ONLY): both attempts are skipped so the video-only tail is reachable
-        // without a source this build has no decoder for. Loud, because a run that read as a real
-        // classification would be worse than no harness at all.
+    private func bridgeNoOutputHandler(streamIndex: Int32) -> (@Sendable (AudioBridge.FeedStats) -> Void)? {
+        guard sideAudioDemuxer == nil else { return nil }
+        return { [weak self] stats in self?.handleBridgeDecodedNothing(streamIndex: streamIndex, summary: stats.summary) }
+    }
+
+    private func installBridgedProducer(
+        bridge: any AudioTranscodingBridge, audioStream: UnsafeMutablePointer<AVStream>,
+        sourceAudioStreamIndex: Int32, audioLanguage: String?
+    ) throws -> (producer: HLSSegmentProducer, codecpar: UnsafeMutablePointer<AVCodecParameters>)? {
+        guard let cp = bridge.encoderCodecpar else { bridge.close(); return nil }
+        savedAudioConfig = HLSSegmentProducer.AudioConfig(
+            codecpar: cp, timeBase: bridge.encoderTimeBase, sourceStreamIndex: sourceAudioStreamIndex,
+            inputTimeBase: bridge.encoderTimeBase, sourceTimeBase: audioStream.pointee.time_base,
+            bridge: bridge, language: audioLanguage)
+        audioBridge = bridge
+        do { return (try makeProducer(baseIndex: initialProducerBaseIndex), cp) }
+        catch { savedAudioConfig = nil; audioBridge = nil; bridge.close(); throw error }
+    }
+
+    func buildProducerWithAudioCascade(
+        preferBridge: Bool, streamCopyAudio: HLSSegmentProducer.AudioConfig?, sourceAudioStreamIndex: Int32,
+        sourceAudioStream: UnsafeMutablePointer<AVStream>?, audioDemuxer: Demuxer, sourceCarriesAudio: Bool,
+        audioHLSCodecs: inout String?, audioLanguage: String? = nil
+    ) throws -> HLSSegmentProducer {
+        let sourceIsAtmos = sourceAudioStream.map { $0.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_EAC3 && $0.pointee.codecpar.pointee.profile == 30 } ?? false
         let forcedForTesting = AetherEngine.forceAudioPipelineFailureForTesting
-        if forcedForTesting {
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] TEST-ONLY: audio pipeline forced to fail, skipping stream-copy and bridge",
-                category: .session
-            )
-        }
-        // AE#641: this session's bridge already decoded nothing from this stream, and a second
-        // bridge would be handed the same bytes.
-        let knownUndecodable = Self.isKnownUndecodable(
-            undecodableAudioStreamIndices, sourceAudioStreamIndex: sourceAudioStreamIndex)
-        if knownUndecodable {
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] AE#641 audio stream \(sourceAudioStreamIndex) decoded nothing earlier "
-                + "in this session; skipping stream-copy and bridge",
-                category: .session
-            )
-        }
+        if forcedForTesting { EngineLog.emitLazy("[HLSVideoEngine] TEST-ONLY: audio pipeline forced to fail, skipping stream-copy and bridge", category: .session) }
+        let knownUndecodable = Self.isKnownUndecodable(undecodableAudioStreamIndices, sourceAudioStreamIndex: sourceAudioStreamIndex)
+        if knownUndecodable { EngineLog.emitLazy("[HLSVideoEngine] AE#641 audio stream \(sourceAudioStreamIndex) decoded nothing earlier in this session; skipping stream-copy and bridge", category: .session) }
         let forcedDrop = forcedForTesting || knownUndecodable
         jocObjectsProbe = nil
-        // AE#923: shaping needs PCM, so it takes the session past stream copy and object rendering.
-        let shapes = audioShaping.isActive(
-            forSourceChannels: sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
-        audioShapingApplied = false
-        audioIsWidePCM = false
-        if shapes, sourceAudioStream != nil, audioShaping.isBinauralOnly {
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] AE#923 audio shaping (binaural): TrueHD Atmos and DTS:X try the object render first, "
-                + "everything else, and a failed object render, decodes through the PCM bridge",
-                category: .session
-            )
-        } else if shapes, sourceAudioStream != nil, audioShaping.shapesBedInPlace {
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): TrueHD Atmos and DTS:X are shaped on "
-                + "their rendered bed, \(sourceIsAtmos ? "E-AC-3 JOC on the system-decoded bed, " : "")everything else "
-                + "decodes through the PCM bridge instead of stream copy",
-                category: .session
-            )
-        } else if shapes, sourceAudioStream != nil {
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): decoding \(sourceIsAtmos ? "the EAC3+JOC Atmos track (objects not carried) " : "")"
-                + "through the PCM bridge instead of stream copy",
-                category: .session
-            )
+        let shapes = audioShaping.isActive(forSourceChannels: sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
+        audioShapingApplied = false; audioIsWidePCM = false
+        if shapes, sourceAudioStream != nil {
+            let msg = audioShaping.isBinauralOnly
+                ? "[HLSVideoEngine] AE#923 audio shaping (binaural): TrueHD Atmos and DTS:X try the object render first, everything else, and a failed object render, decodes through the PCM bridge"
+                : audioShaping.shapesBedInPlace
+                ? "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): TrueHD Atmos and DTS:X are shaped on their rendered bed, \(sourceIsAtmos ? "E-AC-3 JOC on the system-decoded bed, " : "")everything else decodes through the PCM bridge instead of stream copy"
+                : "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): decoding \(sourceIsAtmos ? "the EAC3+JOC Atmos track (objects not carried) " : "")through the PCM bridge instead of stream copy"
+            EngineLog.emitLazy(msg, category: .session)
         }
-
-        let sourceCodecLabel: String = {  // falls back to "audio" for codecs with no libavcodec name entry
-            if let stream = sourceAudioStream,
-               let cstr = avcodec_get_name(stream.pointee.codecpar.pointee.codec_id) {
-                return String(cString: cstr).uppercased()
-            }
-            return "audio"
-        }()
+        let sourceCodecLabel = sourceAudioStream.flatMap { avcodec_get_name($0.pointee.codecpar.pointee.codec_id) }.map { String(cString: $0).uppercased() } ?? "audio"
 
         if !forcedDrop, !preferBridge, !shapes, let cfg = streamCopyAudio, let vcfg = savedVideoConfig {
-            // Pre-flight avformat_write_header: makeProducer is lazy (muxer alloc on first keep-packet), so a
-            // failure there (EAC3-from-MKV, missing dec3 extradata, -22 "Cannot write moov atom before EAC3
-            // packets parsed") would leave the producer stuck with the bridge fallback unreachable.
-            let probeVideo = MP4SegmentMuxer.VideoConfig(
-                codecpar: vcfg.codecpar,
-                timeBase: vcfg.timeBase,
-                codecTagOverride: vcfg.codecTagOverride,
-                doviConfig: vcfg.doviConfig,
-                colorOverride: vcfg.colorOverride,
-                extradataOverride: vcfg.extradataOverride,
-                convertsAnnexBSamples: vcfg.convertsAnnexBSamples,
-                stereo: vcfg.stereo
-            )
-            let probeAudio = MP4SegmentMuxer.AudioConfig(
-                codecpar: cfg.codecpar,
-                timeBase: cfg.timeBase
-            )
-            let probeRet = MP4SegmentMuxer.probeWriteHeader(
-                video: probeVideo,
-                audio: probeAudio
-            )
+            let probeRet: Int32 = Self.canSkipStreamCopyHeaderProbe(video: vcfg, audio: cfg) ? 0 : MP4SegmentMuxer.probeWriteHeader(
+                video: MP4SegmentMuxer.VideoConfig(codecpar: vcfg.codecpar, timeBase: vcfg.timeBase, codecTagOverride: vcfg.codecTagOverride,
+                                                   doviConfig: vcfg.doviConfig, colorOverride: vcfg.colorOverride, extradataOverride: vcfg.extradataOverride,
+                                                   convertsAnnexBSamples: vcfg.convertsAnnexBSamples, stereo: vcfg.stereo),
+                audio: MP4SegmentMuxer.AudioConfig(codecpar: cfg.codecpar, timeBase: cfg.timeBase))
             if probeRet < 0 {
                 if sourceIsAtmos {
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] WARNING: Atmos downgrade, EAC3+JOC stream-copy probe rejected by mp4 muxer (ret=\(probeRet)). "
-                        + "Falling back to FLAC bridge: bed channels stay lossless, but object metadata is lost. "
-                        + "Source: \(sourceAudioStream?.pointee.codecpar.pointee.profile.description ?? "?") profile, "
-                        + "channels=\(sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? -1), "
-                        + "codec_tag=\(MP4SegmentMuxer.fourCCDescription(sourceAudioStream?.pointee.codecpar.pointee.codec_tag ?? 0)). "
-                        + "The source container's codec_tag is already sanitised for the mp4 muxer (AE#382), so the cause "
-                        + "is elsewhere; the muxer's own error line above this one names it.",
-                        category: .session
-                    )
+                    EngineLog.emitLazy("[HLSVideoEngine] WARNING: Atmos downgrade, EAC3+JOC stream-copy probe rejected by mp4 muxer (ret=\(probeRet)). Falling back to FLAC bridge: bed channels stay lossless, but object metadata is lost. Source: \(sourceAudioStream?.pointee.codecpar.pointee.profile.description ?? "?") profile, channels=\(sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? -1), codec_tag=\(MP4SegmentMuxer.fourCCDescription(sourceAudioStream?.pointee.codecpar.pointee.codec_tag ?? 0)). The source container's codec_tag is already sanitised for the mp4 muxer (AE#382), so the cause is elsewhere; the muxer's own error line above this one names it.", category: .session)
                 } else {
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] audio stream-copy probe failed (ret=\(probeRet)), retrying with FLAC bridge",
-                        category: .session
-                    )
+                    EngineLog.emitLazy("[HLSVideoEngine] audio stream-copy probe failed (ret=\(probeRet)), retrying with FLAC bridge", category: .session)
                 }
             } else {
-                self.savedAudioConfig = cfg
-                // A fresh check per load and per audio track: it decides on this track's frames.
-                self.jocObjectsProbe = sourceIsAtmos ? EAC3JOCObjectsProbe() : nil
-                self.jocObjectsProbe?.onServesCoreOnly = { [weak self] in
-                    self?.onAudioPipelineDescriptionChanged?(Self.jocCoreOnlyPipelineDescription)
-                }
+                savedAudioConfig = cfg
+                jocObjectsProbe = sourceIsAtmos ? EAC3JOCObjectsProbe() : nil
+                jocObjectsProbe?.onServesCoreOnly = { [weak self] in self?.onAudioPipelineDescriptionChanged?(Self.jocCoreOnlyPipelineDescription) }
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {
-                        EngineLog.emitLazy(
-                            "[HLSVideoEngine] EAC3+JOC Atmos: stream-copy engaged; DD+/JOC bitstream "
-                            + "preserved for the downstream renderer (HDMI passthrough / AirPods spatial; "
-                            + "plain Bluetooth A2DP / LE downmixes natively)",
-                            category: .session
-                        )
+                        EngineLog.emitLazy("[HLSVideoEngine] EAC3+JOC Atmos: stream-copy engaged; DD+/JOC bitstream preserved for the downstream renderer (HDMI passthrough / AirPods spatial; plain Bluetooth A2DP / LE downmixes natively)", category: .session)
                     }
-                    self.audioPipelineDescription = sourceIsAtmos
-                        ? "Stream-copy (EAC3+JOC Atmos)"
-                        : "Stream-copy (\(sourceCodecLabel))"
-                    self.audioDelivery = .streamCopy
-                    return prod
+                    audioPipelineDescription = sourceIsAtmos ? "Stream-copy (EAC3+JOC Atmos)" : "Stream-copy (\(sourceCodecLabel))"
+                    audioDelivery = .streamCopy; return prod
                 } catch {
-                    self.jocObjectsProbe = nil
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge",
-                        category: .session
-                    )
+                    jocObjectsProbe = nil
+                    EngineLog.emitLazy("[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge", category: .session)
+                    savedAudioConfig = nil
                 }
             }
         } else if preferBridge && sourceIsAtmos && !shapes {
-            // EAC3+JOC always stream-copies; a pre-bridge decision is a codec-table bug.
-            EngineLog.emitLazy(
-                "[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.",
-                category: .session
-            )
+            EngineLog.emitLazy("[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.", category: .session)
         }
 
-        // #731: TrueHD Atmos or DTS:X with object rendering requested. Tried before the channel bridges,
-        // which it falls back to on any failure (see buildSpatialAudioProducerIfEligible). Binaural on
-        // its own keeps this route: the rendered bed, heights included, is what goes binaural.
-        // Shaping without a cap or binaural runs on the rendered bed itself (`ShapedBedSink`), heights kept.
         if !forcedDrop, !shapes || audioShaping.isBinauralOnly || audioShaping.shapesBedInPlace,
            let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
-           let prod = buildSpatialAudioProducerIfEligible(
-               audioStream: audioStream,
-               audioDemuxer: audioDemuxer,
-               sourceAudioStreamIndex: sourceAudioStreamIndex,
-               sourceCodecLabel: sourceCodecLabel,
-               audioHLSCodecs: &audioHLSCodecs,
-               audioLanguage: audioLanguage) {
+           let prod = buildSpatialAudioProducerIfEligible(audioStream: audioStream, audioDemuxer: audioDemuxer, sourceAudioStreamIndex: sourceAudioStreamIndex,
+                                                          sourceCodecLabel: sourceCodecLabel, audioHLSCodecs: &audioHLSCodecs, audioLanguage: audioLanguage) {
             return prod
         }
-
-        // AE#923: E-AC-3 JOC under shaping keeps its objects through the system decoder, shaped on the bed.
         if !forcedDrop, shapes, sourceIsAtmos, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
-           let prod = buildJOCBedProducerIfEligible(
-               audioStream: audioStream,
-               audioDemuxer: audioDemuxer,
-               sourceAudioStreamIndex: sourceAudioStreamIndex,
-               audioHLSCodecs: &audioHLSCodecs,
-               audioLanguage: audioLanguage) {
+           let prod = buildJOCBedProducerIfEligible(audioStream: audioStream, audioDemuxer: audioDemuxer, sourceAudioStreamIndex: sourceAudioStreamIndex,
+                                                    audioHLSCodecs: &audioHLSCodecs, audioLanguage: audioLanguage) {
             return prod
         }
-
         if !forcedDrop, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0 {
-            // #165: cascade across bridge encoders. The encoder the configured mode resolves to for this
-            // source can be absent from the FFmpeg build (custom builds without --enable-encoder=eac3);
-            // AudioBridge.init then throws .encoderNotFound naming it. Rather than dropping to silent
-            // video-only after one attempt, try the other encoder. Only encoder-absence cascades (retrying
-            // a different encoder can help); every other init failure is source-specific and re-attempting
-            // is pointless, so it stops immediately.
             let sourceChannels = audioStream.pointee.codecpar.pointee.ch_layout.nb_channels
             let firstAttempt = AudioBridge.bridgeEncoder(
-                for: audioBridgeMode,
-                sourceChannels: shapes ? audioShaping.outputChannels(forSource: sourceChannels) : sourceChannels,
+                for: audioBridgeMode, sourceChannels: shapes ? audioShaping.outputChannels(forSource: sourceChannels) : sourceChannels,
                 flacCarriesLayout: shapes || FLACChannelLabels.carries(&audioStream.pointee.codecpar.pointee.ch_layout),
                 sourceIsFLAC: audioStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_FLAC,
                 widePCM: (!shapes || WidePCMLayout.keepsWidth(under: audioShaping, sourceChannels: sourceChannels))
                     && WidePCMLayout.carries(codecID: audioStream.pointee.codecpar.pointee.codec_id,
-                                               layout: &audioStream.pointee.codecpar.pointee.ch_layout,
-                                               mode: audioBridgeMode))
+                                             layout: &audioStream.pointee.codecpar.pointee.ch_layout, mode: audioBridgeMode))
             let cascade = Self.bridgeEncoderCascade(firstAttempt: firstAttempt)
             attempts: for (attemptIndex, encoderAttempt) in cascade.enumerated() {
-                let isLastAttempt = attemptIndex == cascade.count - 1
+                let isLast = attemptIndex == cascade.count - 1
                 let bridge: AudioBridge
                 do {
-                    bridge = try AudioBridge(
-                        srcCodecpar: audioStream.pointee.codecpar,
-                        srcTimeBase: audioStream.pointee.time_base,
-                        mode: audioBridgeMode,
-                        // The first attempt lets the bridge resolve, so a container that under-reports its
-                        // channel count still gets the decoder-resolved answer; only the retry is forced.
-                        forcedEncoder: attemptIndex == 0 ? nil : encoderAttempt,
-                        shaping: audioShaping
-                    )
-                } catch AudioBridge.AudioBridgeError.encoderNotFound(let missing) where !isLastAttempt {
-                    EngineLog.emitLazy(
-                        Self.encoderAbsentMessage(
-                            missing: missing,
-                            cascadingTo: AudioBridge.alternateEncoder(to: missing)),
-                        category: .session
-                    )
-                    continue attempts
-                } catch where encoderAttempt == AudioBridge.pcmOutputCodecID && !isLastAttempt {
-                    // AE#1120: PCM is there for the labels; FLAC still plays every channel.
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] PCM bridge init failed (\(error)), falling back to FLAC in the default layout",
-                        category: .session
-                    )
-                    continue attempts
+                    bridge = try AudioBridge(srcCodecpar: audioStream.pointee.codecpar, srcTimeBase: audioStream.pointee.time_base,
+                                             mode: audioBridgeMode, forcedEncoder: attemptIndex == 0 ? nil : encoderAttempt, shaping: audioShaping)
+                } catch AudioBridge.AudioBridgeError.encoderNotFound(let missing) where !isLast {
+                    EngineLog.emitLazy(Self.encoderAbsentMessage(missing: missing, cascadingTo: AudioBridge.alternateEncoder(to: missing)), category: .session); continue attempts
+                } catch where encoderAttempt == AudioBridge.pcmOutputCodecID && !isLast {
+                    EngineLog.emitLazy("[HLSVideoEngine] PCM bridge init failed (\(error)), falling back to FLAC in the default layout", category: .session); continue attempts
                 } catch {
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, "
-                        + "falling back to SILENT video-only",
-                        category: .session
-                    )
-                    break attempts
+                    EngineLog.emitLazy("[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, falling back to SILENT video-only", category: .session); break attempts
                 }
-
-                guard let cp = bridge.encoderCodecpar else {
-                    bridge.close()
-                    break attempts
-                }
-                let cfg = HLSSegmentProducer.AudioConfig(
-                    codecpar: cp,
-                    timeBase: bridge.encoderTimeBase,
-                    sourceStreamIndex: sourceAudioStreamIndex,
-                    inputTimeBase: bridge.encoderTimeBase,
-                    sourceTimeBase: audioStream.pointee.time_base,
-                    bridge: bridge,
-                    language: audioLanguage
-                )
-                self.savedAudioConfig = cfg
-                self.audioBridge = bridge
-                if sideAudioDemuxer == nil {
-                    let streamIndex = sourceAudioStreamIndex
-                    bridge.onDecoderProducedNothing = { [weak self] stats in
-                        self?.handleBridgeDecodedNothing(streamIndex: streamIndex, summary: stats.summary)
-                    }
-                }
+                bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
                 do {
-                    let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
-                    // The label and the CODECS attribute come from the encoder the bridge ACTUALLY opened,
-                    // not from the mode: `.surroundCompat` on a stereo source produces fLaC, and a master
-                    // playlist that advertises ec-3 for a FLAC track is a load failure, not a cosmetic slip.
-                    let isEAC3Out = bridge.outputCodecID == AV_CODEC_ID_EAC3
-                    let isPCMOut = bridge.outputCodecID == AudioBridge.pcmOutputCodecID
-                    let hlsCodec = isEAC3Out ? "ec-3" : isPCMOut ? AudioBridge.pcmHLSCodecs : "fLaC"
-                    let pipelineLabel = "\(sourceCodecLabel) → \(isEAC3Out ? "EAC3" : isPCMOut ? "PCM" : "FLAC") bridge"
-                    audioHLSCodecs = hlsCodec
-                    self.audioPipelineDescription = shapes ? pipelineLabel + " (shaped)" : pipelineLabel
-                    self.audioDelivery = .bridged
-                    self.audioShapingApplied = shapes
-                    self.audioIsWidePCM = isPCMOut && cp.pointee.ch_layout.nb_channels > 8
+                    guard let (prod, cp) = try installBridgedProducer(bridge: bridge, audioStream: audioStream, sourceAudioStreamIndex: sourceAudioStreamIndex, audioLanguage: audioLanguage)
+                    else { break attempts }
+                    let isEAC3Out = bridge.outputCodecID == AV_CODEC_ID_EAC3, isPCMOut = bridge.outputCodecID == AudioBridge.pcmOutputCodecID
+                    audioHLSCodecs = isEAC3Out ? "ec-3" : isPCMOut ? AudioBridge.pcmHLSCodecs : "fLaC"
+                    let label = "\(sourceCodecLabel) → \(isEAC3Out ? "EAC3" : isPCMOut ? "PCM" : "FLAC") bridge"
+                    audioPipelineDescription = shapes ? label + " (shaped)" : label
+                    audioDelivery = .bridged; audioShapingApplied = shapes; audioIsWidePCM = isPCMOut && cp.pointee.ch_layout.nb_channels > 8
                     if attemptIndex > 0 {
-                        EngineLog.emitLazy(
-                            "[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → "
-                            + "\(Self.encoderLabel(bridge.outputCodecID)) (configured encoder absent); "
-                            + pipelineLabel,
-                            category: .session
-                        )
+                        EngineLog.emitLazy("[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → \(Self.encoderLabel(bridge.outputCodecID)) (configured encoder absent); \(label)", category: .session)
                     }
                     return prod
                 } catch {
-                    EngineLog.emitLazy(
-                        "[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed "
-                        + "(\(error)), falling back to "
-                        + (bridge.outputCodecID == AudioBridge.pcmOutputCodecID && !isLastAttempt
-                           ? "FLAC in the default layout" : "video-only"),
-                        category: .session
-                    )
-                    self.savedAudioConfig = nil
-                    self.audioBridge = nil
-                    bridge.close()
-                    // AE#1120: a PCM header movenc refused still has FLAC to fall back to.
-                    if bridge.outputCodecID == AudioBridge.pcmOutputCodecID && !isLastAttempt { continue attempts }
+                    let isPCMOut = bridge.outputCodecID == AudioBridge.pcmOutputCodecID
+                    EngineLog.emitLazy("[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed (\(error)), falling back to \(isPCMOut && !isLast ? "FLAC in the default layout" : "video-only")", category: .session)
+                    if isPCMOut && !isLast { continue attempts }
                     break attempts
                 }
             }
         }
-
-        // Video-only fallback: illegal for demuxed-audio sessions (silent playback); fail and let the host fall back to server-muxed.
-        if sideAudioDemuxer != nil {
-            throw HLSVideoEngineError.openFailed(
-                reason: "demuxed-audio companion present but no audio pipeline could be built")
-        }
-        self.savedAudioConfig = nil
-        self.audioBridge = nil
-        audioHLSCodecs = nil
-        self.audioPipelineDescription = nil
-        // AE#462: the drop becomes a fact the host can read, and a line that says which of the two
-        // silences this is. The ERROR lines above name a failure; this one names the outcome, which
-        // is what a reader of the log is actually looking for.
-        // AE#641: whether the SOURCE has audio, not whether a stream was picked. `av_find_best_stream`
-        // passes over an audio stream whose parameters the probe left empty, and on VOD nothing falls
-        // back to it, so a source with an undecodable track used to read as one without audio.
-        self.audioDelivery = Self.videoOnlyAudioDelivery(
-            hadSourceAudioStream: sourceCarriesAudio
-                || (sourceAudioStream != nil && sourceAudioStreamIndex >= 0))
-        EngineLog.emitLazy(
-            "[HLSVideoEngine] audio delivery = \(audioDelivery.rawValue)"
-            + (audioDelivery == .droppedNoPipeline
-               ? ": the source has audio and none of it could be delivered, the session plays "
-                 + "video-only (a host with a fallback ladder demotes here)"
-               : ": the source carries no audio to deliver"),
-            category: .session
-        )
+        if sideAudioDemuxer != nil { throw HLSVideoEngineError.openFailed(reason: "demuxed-audio companion present but no audio pipeline could be built") }
+        savedAudioConfig = nil; audioBridge = nil; audioHLSCodecs = nil; audioPipelineDescription = nil
+        audioDelivery = Self.videoOnlyAudioDelivery(hadSourceAudioStream: sourceCarriesAudio || (sourceAudioStream != nil && sourceAudioStreamIndex >= 0))
+        EngineLog.emitLazy("[HLSVideoEngine] audio delivery = \(audioDelivery.rawValue)" + (audioDelivery == .droppedNoPipeline
+            ? ": the source has audio and none of it could be delivered, the session plays video-only (a host with a fallback ladder demotes here)"
+            : ": the source carries no audio to deliver"), category: .session)
         return try makeProducer(baseIndex: initialProducerBaseIndex)
     }
+
+    // MARK: - Shaped E-AC-3 JOC bed (AE#923)
+
+    nonisolated static func jocBedLayout(shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool,
+                                         routeFormat: @autoclosure () -> SpatialBedFormat) -> SpatialSpeakerLayout? {
+        guard shaping.shapesBedInPlace, !isLive, let layout = rendering.layout,
+              rendering.bedFormat(routeFormat: routeFormat()) == .lpcm else { return nil }
+        return layout
+    }
+
+    func buildJOCBedProducerIfEligible(
+        audioStream: UnsafeMutablePointer<AVStream>, audioDemuxer: Demuxer,
+        sourceAudioStreamIndex: Int32, audioHLSCodecs: inout String?, audioLanguage: String?
+    ) -> HLSSegmentProducer? {
+        let par = audioStream.pointee.codecpar.pointee
+        guard par.codec_id == AV_CODEC_ID_EAC3 else { return nil }
+        guard let layout = Self.jocBedLayout(shaping: audioShaping, rendering: objectAudioRendering(for: par.codec_id),
+                                             isLive: isLiveSession, routeFormat: SpatialBedFormat.forCurrentRoute()) else {
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): object rendering off, a live session, or an APAC route", category: .session); return nil
+        }
+        if !SoftwareAtmosRoute.decodesJOCOnThisPlatform, !AtmosDecoderPrimer.isRegistered {
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered in this process yet, so the channel bridge plays the 5.1 core", category: .session); return nil
+        }
+        let probe = SoftwarePlaybackHost.firstEAC3Entry(demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)
+        guard let entry = probe.entry, entry.carriesJOC else {
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (\(probe.pcmReason(channels: par.ch_layout.nb_channels)))", category: .session); return nil
+        }
+        let bridge: EAC3JOCBedBridge
+        do { bridge = try EAC3JOCBedBridge(stream: audioStream, entry: entry, layout: layout, shaping: audioShaping) }
+        catch { EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC system decode unavailable (\(error)); the channel bridge plays the 5.1 core", category: .session); return nil }
+        bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
+        do {
+            guard let (producer, _) = try installBridgedProducer(bridge: bridge, audioStream: audioStream, sourceAudioStreamIndex: sourceAudioStreamIndex, audioLanguage: audioLanguage) else { return nil }
+            audioHLSCodecs = bridge.hlsCodecs
+            audioPipelineDescription = "EAC3 Atmos → PCM \(layout.rawValue)" + (bridge.shapesBed ? " (shaped)" : "")
+            audioDelivery = .bridged; audioIsRenderedBed = true; audioShapingApplied = bridge.shapesBed
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC decoded by the system into \(layout.rawValue), delivered as \(bridge.hlsCodecs) (lossless 24-bit PCM), shaped on the bed (\(audioShaping.summary))", category: .session)
+            return producer
+        } catch {
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC PCM producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
+        }
+    }
+
+    // MARK: - Spatial object audio (TrueHD Atmos / DTS:X, #731)
+
+    enum ObjectAudioSource: Equatable {
+        case trueHDAtmos, dtsHDMasterAudio
+        var name: String { switch self { case .trueHDAtmos: return "TrueHD Atmos"; case .dtsHDMasterAudio: return "DTS:X" } }
+        var isBuiltIn: Bool { switch self { case .trueHDAtmos: return AetherEngine.linksTrueHDObjectDecoder; case .dtsHDMasterAudio: return AetherEngine.linksDTSXObjectDecoder } }
+        var traitName: String { switch self { case .trueHDAtmos: return "TrueHDObjectAudio"; case .dtsHDMasterAudio: return "DTSXObjectAudio" } }
+    }
+
+    static func spatialRenderingLayout(rendering: ObjectAudioRendering, codecID: AVCodecID, profile: Int32, sampleRate: Int32) -> SpatialSpeakerLayout? {
+        guard let layout = rendering.layout, let source = objectAudioSource(codecID: codecID, profile: profile), source.isBuiltIn,
+              sampleRate == 0 || sampleRate == Int32(ObjectAudioRendering.sampleRate) else { return nil }
+        return source == .dtsHDMasterAudio ? layout.dtsxBed : layout
+    }
+    static func objectAudioRendering(_ rendering: ObjectAudioRendering, codecID: AVCodecID, rendersDTSX: Bool) -> ObjectAudioRendering {
+        codecID == AV_CODEC_ID_DTS && !rendersDTSX ? .off : rendering
+    }
+    func objectAudioRendering(for codecID: AVCodecID) -> ObjectAudioRendering {
+        Self.objectAudioRendering(objectAudioRendering, codecID: codecID, rendersDTSX: rendersDTSXObjectAudio)
+    }
+    static func objectAudioSource(codecID: AVCodecID, profile: Int32) -> ObjectAudioSource? {
+        switch (codecID, profile) {
+        case (AV_CODEC_ID_TRUEHD, AV_PROFILE_TRUEHD_ATMOS): return .trueHDAtmos
+        case (AV_CODEC_ID_DTS, AV_PROFILE_DTS_HD_MA), (AV_CODEC_ID_DTS, AV_PROFILE_DTS_HD_MA_X), (AV_CODEC_ID_DTS, AV_PROFILE_DTS_HD_MA_X_IMAX): return .dtsHDMasterAudio
+        default: return nil
+        }
+    }
+
+    #if DTSXObjectAudio
+    static let dtsxVerdictPacketBudget = 512, dtsxVerdictByteBudget = 24 << 20
+    func dtsxVerdict(decoder: DTSXObjectAudioDecoder, demuxer: Demuxer, streamIndex: Int32) -> DTSXObjectAudioDecoder.Verdict? {
+        Self.dtsxVerdict(decoder: decoder, demuxer: demuxer, streamIndex: streamIndex)
+    }
+    static func dtsxVerdict(decoder: DTSXObjectAudioDecoder, demuxer: Demuxer, streamIndex: Int32) -> DTSXObjectAudioDecoder.Verdict? {
+        var verdict: DTSXObjectAudioDecoder.Verdict? = nil, heldBytes = 0
+        try? demuxer.peekPackets(maxPackets: Self.dtsxVerdictPacketBudget) { packet in
+            heldBytes += Int(max(packet.pointee.size, 0))
+            if heldBytes > Self.dtsxVerdictByteBudget { return true }
+            guard packet.pointee.stream_index == streamIndex, let data = packet.pointee.data, packet.pointee.size > 0 else { return false }
+            verdict = decoder.verdict(feeding: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
+            return verdict != nil
+        }
+        return verdict
+    }
+    #endif
+
+    static let trueHDVerdictPacketBudget = 8192, trueHDVerdictByteBudget = 64 << 20
+
+    func resolveUnlabelledTrueHDAtmos(audioStream: UnsafeMutablePointer<AVStream>, audioDemuxer: Demuxer, streamIndex: Int32) {
+        let par = audioStream.pointee.codecpar.pointee
+        guard Self.needsTrueHDMajorSyncVerdict(codecID: par.codec_id, profile: par.profile, rendering: objectAudioRendering), !isLiveSession else { return }
+        if audioDemuxer === demuxer { seekToInitialProducerStart(audioDemuxer); demuxerAtInitialProducerStart = true }
+        let peek = Self.trueHDMajorSyncVerdict(demuxer: audioDemuxer, streamIndex: streamIndex)
+        if peek.isAtmos == true { audioStream.pointee.codecpar.pointee.profile = AV_PROFILE_TRUEHD_ATMOS }
+        EngineLog.emitLazy("[HLSVideoEngine] \(peek.summary)", category: .session)
+    }
+
+    static func needsTrueHDMajorSyncVerdict(codecID: AVCodecID, profile: Int32, rendering: ObjectAudioRendering) -> Bool {
+        codecID == AV_CODEC_ID_TRUEHD && profile == AV_PROFILE_UNKNOWN && rendering.layout != nil && ObjectAudioSource.trueHDAtmos.isBuiltIn
+    }
+
+    static func trueHDMajorSyncVerdict(demuxer: Demuxer, streamIndex: Int32) -> (isAtmos: Bool?, summary: String) {
+        let started = DispatchTime.now()
+        var verdict: Bool? = nil, heldBytes = 0, packets = 0
+        try? demuxer.peekPackets(maxPackets: Self.trueHDVerdictPacketBudget) { packet in
+            packets += 1; heldBytes += Int(max(packet.pointee.size, 0))
+            if heldBytes > Self.trueHDVerdictByteBudget { return true }
+            guard packet.pointee.stream_index == streamIndex, let data = packet.pointee.data, packet.pointee.size > 0 else { return false }
+            verdict = TrueHDMajorSync.isAtmos(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
+            return verdict != nil
+        }
+        let span = "\(packets) packets, \(heldBytes >> 10) KiB, \(String(format: "%.0f", Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6)) ms"
+        switch verdict {
+        case true?: return (true, "TrueHD profile was not probed; major sync says Atmos (\(span))")
+        case false?: return (false, "TrueHD profile was not probed; major sync says no Atmos (\(span))")
+        case nil: return (nil, "TrueHD profile was not probed and no major sync within the budget (\(span)); treating it as without Atmos")
+        }
+    }
+
+    func buildSpatialAudioProducerIfEligible(
+        audioStream: UnsafeMutablePointer<AVStream>, audioDemuxer: Demuxer, sourceAudioStreamIndex: Int32,
+        sourceCodecLabel: String, audioHLSCodecs: inout String?, audioLanguage: String?
+    ) -> HLSSegmentProducer? {
+        let par = audioStream.pointee.codecpar.pointee, rendering = objectAudioRendering(for: par.codec_id)
+        guard let layout = Self.spatialRenderingLayout(rendering: rendering, codecID: par.codec_id, profile: par.profile, sampleRate: par.sample_rate),
+              let source = Self.objectAudioSource(codecID: par.codec_id, profile: par.profile) else {
+            if rendering != .off, let source = Self.objectAudioSource(codecID: par.codec_id, profile: par.profile), !source.isBuiltIn {
+                EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering requested but not built in (\(source.traitName) trait off); keeping the channel bridge", category: .session)
+            } else if par.codec_id == AV_CODEC_ID_TRUEHD {
+                if rendering != .off { EngineLog.emitLazy("[HLSVideoEngine] object rendering requested but TrueHD is not 48 kHz Atmos (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session) }
+                else if par.profile == AV_PROFILE_TRUEHD_ATMOS { EngineLog.emitLazy("[HLSVideoEngine] TrueHD Atmos with objectAudioRendering off; the channel bridge carries the 7.1 presentation, with the objects mixed into the floor channels", category: .session) }
+            } else if par.codec_id == AV_CODEC_ID_DTS, objectAudioRendering != .off, !rendersDTSXObjectAudio {
+                EngineLog.emitLazy("[HLSVideoEngine] DTS:X rendering is off for this load (rendersDTSXObjectAudio false); keeping the channel bridge", category: .session)
+            } else if par.codec_id == AV_CODEC_ID_DTS, rendering != .off {
+                EngineLog.emitLazy("[HLSVideoEngine] object rendering requested but DTS is not 48 kHz DTS-HD Master Audio (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session)
+            }
+            return nil
+        }
+        if let asked = rendering.layout, asked != layout {
+            EngineLog.emitLazy("[HLSVideoEngine] DTS:X is rendered into \(layout.rawValue) instead of \(asked.rawValue), the smallest bed that carries its channels one to one", category: .session)
+        }
+        guard !isLiveSession else { EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering is VOD only; keeping the channel bridge on this live session", category: .session); return nil }
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else {
+            EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering needs OS 26 (APAC encoder API); keeping the channel bridge", category: .session); return nil
+        }
+        #if TrueHDObjectAudio || DTSXObjectAudio
+        return buildSpatialAudioProducer(audioStream: audioStream, audioDemuxer: audioDemuxer, sourceAudioStreamIndex: sourceAudioStreamIndex,
+                                         sourceCodecLabel: sourceCodecLabel, audioHLSCodecs: &audioHLSCodecs, audioLanguage: audioLanguage,
+                                         layout: layout, source: source)
+        #else
+        return nil
+        #endif
+    }
+
+    #if TrueHDObjectAudio || DTSXObjectAudio
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
+    private func buildSpatialAudioProducer(
+        audioStream: UnsafeMutablePointer<AVStream>, audioDemuxer: Demuxer, sourceAudioStreamIndex: Int32,
+        sourceCodecLabel: String, audioHLSCodecs: inout String?, audioLanguage: String?,
+        layout: SpatialSpeakerLayout, source: ObjectAudioSource
+    ) -> HLSSegmentProducer? {
+        let bridge: SpatialAudioBridge
+        do {
+            let decoder: ObjectAudioDecoding
+            switch source {
+            case .trueHDAtmos:
+                #if TrueHDObjectAudio
+                decoder = try TrueHDObjectAudioDecoder()
+                #else
+                return nil
+                #endif
+            case .dtsHDMasterAudio:
+                #if DTSXObjectAudio
+                let dtsx = try DTSXObjectAudioDecoder()
+                if audioDemuxer === demuxer { seekToInitialProducerStart(audioDemuxer); demuxerAtInitialProducerStart = true }
+                let started = DispatchTime.now()
+                let verdict = dtsxVerdict(decoder: dtsx, demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
+                switch verdict {
+                case .renders(let p):
+                    EngineLog.emitLazy("[HLSVideoEngine] DTS-HD MA track is DTS:X \(p) (first frame, \(String(format: "%.0f", ms)) ms)", category: .session)
+                    dtsx.reset(); decoder = dtsx; audioIsConfirmedDTSX = true
+                case .refused(let r):
+                    EngineLog.emitLazy("[HLSVideoEngine] DTS-HD MA track is not DTS:X this engine renders (\(r)); keeping the channel bridge", category: .session); return nil
+                case nil:
+                    EngineLog.emitLazy("[HLSVideoEngine] no DTS:X verdict within \(Self.dtsxVerdictPacketBudget) packets or \(Self.dtsxVerdictByteBudget >> 20) MiB; keeping the channel bridge", category: .session); return nil
+                }
+                #else
+                return nil
+                #endif
+            }
+            bridge = try SpatialAudioBridge(
+                srcTimeBase: audioStream.pointee.time_base, layout: layout, decoder: decoder,
+                format: objectAudioRendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) ?? .apac,
+                binaural: audioShaping.isBinauralOnly, shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
+        } catch {
+            EngineLog.emitLazy("[HLSVideoEngine] ERROR: \(source.name) rendering unavailable (\(error)); keeping the channel bridge", category: .session); return nil
+        }
+        bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
+        do {
+            guard let (producer, _) = try installBridgedProducer(bridge: bridge, audioStream: audioStream, sourceAudioStreamIndex: sourceAudioStreamIndex, audioLanguage: audioLanguage) else { return nil }
+            audioHLSCodecs = bridge.hlsCodecs
+            let bed = bridge.binaural ? "binaural (\(layout.rawValue))" : "\(bridge.format == .lpcm ? "PCM" : "APAC") \(layout.rawValue)"
+            audioPipelineDescription = source == .trueHDAtmos ? "\(sourceCodecLabel) Atmos → \(bed)" : "DTS:X → \(bed)"
+            audioDelivery = .bridged; audioIsRenderedBed = !bridge.binaural; audioShapingApplied = bridge.binaural || bridge.shapesBed
+            let rendering = source == .trueHDAtmos ? "the stream's channel presentation regressed onto \(layout.rawValue) by its objects" : "bed and heights routed one to one into \(layout.rawValue)"
+            EngineLog.emitLazy("[HLSVideoEngine] \(source.name): \(rendering), delivered as \(bridge.hlsCodecs) "
+                + (bridge.binaural ? "(binaural stereo for headphones, 24-bit PCM)" : "(\(bridge.format == .lpcm ? "lossless 24-bit PCM" : "lossy"))")
+                + (bridge.shapesBed ? ", AE#923 shaped on the bed (\(audioShaping.summary))" : ""), category: .session)
+            return producer
+        } catch {
+            EngineLog.emitLazy("[HLSVideoEngine] \(bridge.format == .lpcm ? "PCM" : "APAC") producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
+        }
+    }
+    #endif
 }

@@ -182,6 +182,10 @@ So the gate compares a packet on the plan's own axis (`PlanBoundaryAxis`, picked
 
 ### Restarts keep the same timeline
 
+When resuming, the video pump takes priority over subtitle reads before it seeks to the starting segment.
+Stop interrupts reads immediately. Cleanup waits for preview setup, producer construction and restart work
+to finish before releasing the codec parameters and audio bridge.
+
 A restarted producer must write segments on the same media timeline an uninterrupted run would have given them. The loopback server's contract with AVPlayer is "static VOD server", and AVPlayer places fMP4 segments by their `tfdt` (the fragment's base decode time).
 
 Each restart creates a fresh mp4 muxer, and movenc (FFmpeg's MP4 muxer) starts each new instance's timeline at zero by default. Left alone, a restarted segment would carry `tfdt=0` while the playlist places it at its plan offset: a hidden timeline break on every restart. Plain playback hides it, but other consumers break:
@@ -701,6 +705,7 @@ the waiter would have started (PR #1178).
 
 Scrub images (the thumbnails shown while the viewer drags the timeline) come from bytes the session already holds wherever it can, so they cost no second connection. Host API: [api.md, Stills and thumbnails](api.md#stills-and-thumbnails).
 
+- **Concurrent scrubbing.** A scrub can read a cached keyframe without waiting for the source reader. Cache reads, replacement and eviction share a separate lock.
 - **Cache-backed stills.** `scrubThumbnail` decodes what the session holds: the loopback segment cache on the native route (`AetherEngine+ScrubThumbnail.swift`), and the DVR packet ring (the buffer of recent live packets) or the packet cache on the software host (`SoftwareStillExtractor`). The software extractor drives a real `SoftwareVideoDecoder`, so deinterlacing and pixel aspect match the picture on screen.
 - **The segment's init is named by a number.** A cache-backed still names its source by the segment and the init it decodes with. The init is named by a generation the segment cache bumps whenever the init changes (`SegmentCache.peekInitWithGeneration`), not by a base64 copy of the init, so a still request no longer encodes a few KB into a string.
 - **The HDR tone-map graph is kept.** An HDR still goes through a libavfilter graph (zscale, tonemap, zscale). `HDRToneMapper` keeps one built graph and reuses it while every input it was built for stays the same: size, pixel format, colour tags, pixel aspect, time base, output width and quality. Anything else builds a new graph, and an error drops it. The cache-backed scrub extractors get one extractor per segment, so they all share the engine's `scrubToneMapper`; `releaseScrubPreviewDecoders()` and the session's end free its graph. A mapper busy on another thread is not waited for, the caller builds a one-off graph. A kept graph gives the same pixels a fresh one gives (`HDRToneMapGraphReuseTests`). Building the graph was about 3.6 of the 4.1 ms a 1080p still took ([measured](measurements.md#hdr-still-tone-map-graph)).
@@ -885,8 +890,8 @@ Terms in the table: JOC is the object-audio extension of E-AC-3 (Atmos in stream
 | --- | --- | --- |
 | Stream copy | Codecs AVPlayer decodes go into the fMP4 untouched, E-AC-3 JOC included. AVPlayer decodes the objects and sends Atmos on ([Dolby Atmos](formats.md#dolby-atmos)). | With `objectAudioRendering` on, a VOD E-AC-3 JOC track goes to the audio renderer compressed (`SoftwareEAC3Passthrough`) once the system's Atmos decoder is registered (`AtmosDecoderPrimer`). On tvOS, where the renderer plays that silent, the system decoder renders it to PCM first (`SoftwareEAC3AtmosDecoder`). |
 | Channel bridge or decode | `AudioBridge` re-encodes what AVPlayer cannot take (TrueHD, DTS and the rest) to E-AC-3 or FLAC ([Audio bridge modes](formats.md#audio-bridge-modes)). | libavcodec decodes to PCM (`AudioDecoder`). This is the default for every codec, and always on live sessions. |
-| Object render | With `objectAudioRendering`, TrueHD Atmos and DTS:X are rendered into a speaker bed by `SpatialAudioBridge` and muxed as PCM (`ipcm`) or APAC (`HLSVideoEngine+SpatialAudio.swift`). | The same bridge, wrapped by `SoftwareAPACProducer`, hands its packets to the renderer as sample buffers. VOD only. |
-| Shaped bed (AE#923) | Night mode, a dialogue lift or a loudness target with no channel cap: the rendered bed is shaped before it is packed (`ShapedBedSink`), and E-AC-3 JOC skips stream copy for the system decoder's bed (`EAC3JOCBedBridge`, `HLSVideoEngine+JOCBed.swift`). | The same `ShapedBedSink` in the object render; E-AC-3 JOC shapes the bed `SoftwareEAC3AtmosDecoder` decodes (iOS and macOS register the Atmos decoder first). |
+| Object render | With `objectAudioRendering`, TrueHD Atmos and DTS:X are rendered into a speaker bed by `SpatialAudioBridge` and muxed as PCM (`ipcm`) or APAC (`HLSVideoEngine+AudioRoute.swift`). | The same bridge, wrapped by `SoftwareAPACProducer`, hands its packets to the renderer as sample buffers. VOD only. |
+| Shaped bed (AE#923) | Night mode, a dialogue lift or a loudness target with no channel cap: the rendered bed is shaped before it is packed (`ShapedBedSink`), and E-AC-3 JOC skips stream copy for the system decoder's bed (`EAC3JOCBedBridge`, `HLSVideoEngine+AudioRoute.swift`). | The same `ShapedBedSink` in the object render; E-AC-3 JOC shapes the bed `SoftwareEAC3AtmosDecoder` decodes (iOS and macOS register the Atmos decoder first). |
 
 `SoftwareAtmosRoute` picks the software host's column per track.
 

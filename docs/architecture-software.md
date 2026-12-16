@@ -316,7 +316,7 @@ Retirement is how a stopped host lets go of its renderers safely. Each software 
 
 ### Low-resolution upscaling
 
-With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `UpscaleRouteDecision` once, from the probe, the display size and the device (`AetherEngine+Upscale.swift`). The decision is a pure function and logs one line.
+With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `UpscaleRouteDecision` once, from the probe, the display size and the device (`AetherEngine+VideoProcessing.swift`). The decision is a pure function and logs one line.
 
 **When the route is taken.** All of these must hold:
 

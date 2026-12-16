@@ -23,8 +23,11 @@ enum PacketNALPass {
         let truncatedAt: Int?
         let shortHEVCHeaderRanges: [Range<Int>]
         let hasSEI: Bool
+        let hasA53SEI: Bool
+        let hasHDR10PlusSEI: Bool
         let hasSPS: Bool
         let hasDolbyVisionNAL: Bool
+        let walkedComplete: Bool
     }
 
     @inline(__always)
@@ -90,7 +93,8 @@ enum PacketNALPass {
         _ bytes: UnsafeRawBufferPointer, lengthPrefixSize width: Int, isHEVC: Bool,
         framingConfirmed: Bool = false, onNAL: ((Unit) -> Void)? = nil
     ) -> Summary {
-        let empty = Summary(truncatedAt: nil, shortHEVCHeaderRanges: [], hasSEI: false, hasSPS: false, hasDolbyVisionNAL: false)
+        let empty = Summary(truncatedAt: nil, shortHEVCHeaderRanges: [], hasSEI: false, hasA53SEI: false,
+                            hasHDR10PlusSEI: false, hasSPS: false, hasDolbyVisionNAL: false, walkedComplete: false)
         let count = bytes.count
         guard (1...4).contains(width), count >= width,
               let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return empty }
@@ -101,7 +105,7 @@ enum PacketNALPass {
 
         let codecID: AVCodecID = isHEVC ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264
         var shortRanges: [Range<Int>] = []
-        var hasSEI = false, hasSPS = false, hasDV = false, offset = 0
+        var hasSEI = false, hasA53SEI = false, hasHDR10PlusSEI = false, hasSPS = false, hasDV = false, offset = 0
         while offset + width <= count {
             let len = readLength(base, offset: offset, width: width)
             let start = offset + width
@@ -111,11 +115,24 @@ enum PacketNALPass {
             let type = nalType(base, payload: start..<end, codecID: codecID)
             if let type {
                 if isHEVC {
-                    if type == 39 || type == 40 { hasSEI = true }
-                    else if type == 33 { hasSPS = true }
+                    if type == 39 || type == 40 {
+                        hasSEI = true
+                        if len > 2 {
+                            let seiPtr = base + start + 2, seiLen = len - 2
+                            if !hasA53SEI, A53SEIParser.mayContainA53(seiPtr, seiLen) { hasA53SEI = true }
+                            if !hasHDR10PlusSEI, HDR10PlusMetadataScan.mayContainT35Header(seiPtr, size: seiLen) { hasHDR10PlusSEI = true }
+                        }
+                    } else if type == 33 { hasSPS = true }
                     else if type == 62 || type == 63 { hasDV = true }
                 } else {
-                    if type == 6 { hasSEI = true } else if type == 7 { hasSPS = true }
+                    if type == 6 {
+                        hasSEI = true
+                        if len > 1 {
+                            let seiPtr = base + start + 1, seiLen = len - 1
+                            if !hasA53SEI, A53SEIParser.mayContainA53(seiPtr, seiLen) { hasA53SEI = true }
+                            if !hasHDR10PlusSEI, HDR10PlusMetadataScan.mayContainT35Header(seiPtr, size: seiLen) { hasHDR10PlusSEI = true }
+                        }
+                    } else if type == 7 { hasSPS = true }
                 }
             }
             onNAL?(Unit(unitRange: offset..<end, payloadRange: start..<end, nalType: type))
@@ -124,7 +141,8 @@ enum PacketNALPass {
         let complete = offset == count
         return Summary(truncatedAt: (complete || suppressTruncation) ? nil : offset,
                        shortHEVCHeaderRanges: complete ? shortRanges : [],
-                       hasSEI: hasSEI, hasSPS: hasSPS, hasDolbyVisionNAL: hasDV)
+                       hasSEI: hasSEI, hasA53SEI: hasA53SEI, hasHDR10PlusSEI: hasHDR10PlusSEI,
+                       hasSPS: hasSPS, hasDolbyVisionNAL: hasDV, walkedComplete: complete)
     }
 
     static func allocPaddedBuffer(total: Int) -> (ref: UnsafeMutablePointer<AVBufferRef>, dst: UnsafeMutablePointer<UInt8>)? {

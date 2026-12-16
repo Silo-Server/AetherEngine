@@ -814,7 +814,7 @@ HEVC **Profile 8.2** and AV1 **Profile 10.2** carry a Rec.709 base layer that no
 
 ### HDR10+ dynamic metadata
 
-The HDR10+ probe checks parsed packet side data even when the container declares SDR.
+The HDR10+ probe and playback producer check parsed packet side data even when the container declares SDR.
 
 HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered ITU-T T.35 SEI NALs. The HLS-fMP4 stream copy keeps the SEI all the way to `AVPlayer`, which forwards it to the system compositor. HDR10+-capable TVs apply the per-scene tone-mapping curves. HDR10-only TVs fall back to the static HDR10 base.
 

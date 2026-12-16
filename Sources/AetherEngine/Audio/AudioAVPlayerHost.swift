@@ -9,8 +9,8 @@ final class AudioAVPlayerHost {
     @Published private(set) var isReady = false
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
-    @Published private(set) var rate: Float = 0
-    @Published private(set) var timeControlStatus: AVPlayer.TimeControlStatus = .paused
+    private(set) var rate: Float = 0
+    private(set) var timeControlStatus: AVPlayer.TimeControlStatus = .paused
     @Published private(set) var isRebuffering = false
     @Published private(set) var failure: PlaybackErrorInfo?
     @Published private(set) var didReachEnd = false
