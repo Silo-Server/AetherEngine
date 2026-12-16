@@ -9,6 +9,7 @@ public enum EngineLog {
         case hlsServer = "hls.server", audioBridge = "audio.bridge", swPlayback = "sw.playback"
     }
 
+    /// Info reaches the host handlers. Verbose goes only to the system debug log.
     public enum Level: Sendable { case info, verbose }
 
     private struct Handlers: @unchecked Sendable {
@@ -18,6 +19,7 @@ public enum EngineLog {
 
     private static let handlers = OSAllocatedUnfairLock(initialState: Handlers())
 
+    /// Runs on the emitting thread. Keep work short and synchronize shared state.
     public static var handler: ((String) -> Void)? {
         get { handlers.withLockUnchecked { $0.handler } }
         set { handlers.withLockUnchecked { $0.handler = newValue } }
@@ -48,9 +50,23 @@ public enum EngineLog {
     private static let osLogs: [Category: OSLog] = Dictionary(
         uniqueKeysWithValues: Category.allCases.map { ($0, OSLog(subsystem: subsystem, category: $0.rawValue)) })
 
-    public static func emit(_ line: @autoclosure () -> String) { deliver(line, category: .engine, level: .info) }
-    public static func emit(_ line: @autoclosure () -> String, category: Category) { deliver(line, category: category, level: .info) }
-    public static func emit(_ line: @autoclosure () -> String, category: Category, level: Level) { deliver(line, category: category, level: level) }
+    // Hosts can pass these functions as callbacks with a String parameter.
+    public static func emit(_ line: String) {
+        deliver({ line }, category: .engine, level: .info)
+    }
+
+    public static func emit(_ line: String, category: Category) {
+        deliver({ line }, category: category, level: .info)
+    }
+
+    public static func emit(_ line: String, category: Category, level: Level) {
+        deliver({ line }, category: category, level: level)
+    }
+
+    // A distinct name avoids overload resolution for large interpolated messages.
+    static func emitLazy(_ line: @autoclosure () -> String, category: Category = .engine, level: Level = .info) {
+        deliver(line, category: category, level: level)
+    }
 
     private static func deliver(_ line: () -> String, category: Category, level: Level) {
         switch level {

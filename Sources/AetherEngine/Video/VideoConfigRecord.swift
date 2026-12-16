@@ -324,7 +324,7 @@ enum VideoConfigRecord {
         demuxer.seek(to: 0)
 
         guard let vps = sets.vps, let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit("[VideoConfigRecord] in-band parameter-set scan found none: packets=\(videoPackets) bytes=\(bytesRead) vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .engine)
+            EngineLog.emitLazy("[VideoConfigRecord] in-band parameter-set scan found none: packets=\(videoPackets) bytes=\(bytesRead) vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .engine)
             return false
         }
         let installed = demuxer.withStream(at: streamIndex) { stream -> (Int32, Int)? in
@@ -336,7 +336,7 @@ enum VideoConfigRecord {
             return installExtradata(par, record) ? (oldSize, record.count) : nil
         } ?? nil
         guard let (oldSize, newSize) = installed else { return false }
-        EngineLog.emit("[VideoConfigRecord] completed hvcC from in-band parameter sets: \(oldSize) B → \(newSize) B", category: .engine)
+        EngineLog.emitLazy("[VideoConfigRecord] completed hvcC from in-band parameter sets: \(oldSize) B → \(newSize) B", category: .engine)
         return true
     }
 }

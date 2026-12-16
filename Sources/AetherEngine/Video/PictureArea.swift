@@ -253,7 +253,7 @@ public actor PictureAreaScanner {
                 + (a.isFullFrame ? "full" : ratio)
         } ?? "none"
         let took = elapsed.map { String(format: " took=%.1fs", $0) } ?? ""
-        EngineLog.emit("[PictureArea] \(what): samples=\(samplesAsked) usable=\(readings.count) \(area)\(took)",
+        EngineLog.emitLazy("[PictureArea] \(what): samples=\(samplesAsked) usable=\(readings.count) \(area)\(took)",
                        category: .engine)
     }
 }

@@ -155,6 +155,6 @@ final class VideoTranscodeStage: @unchecked Sendable {
 
     private func logTotals() {
         let seconds = Double(DispatchTime.now().uptimeNanoseconds &- startedAt) / 1e9, totals = transcoder.totals
-        EngineLog.emit("[Transcode] producer run ended: \(framesIn) packets in, \(keyframesForced) keyframes placed, encoder totals \(totals.frames) frames / \(totals.bytes / 1024) KiB, \(String(format: "%.1f", seconds)) s on this producer", category: .session)
+        EngineLog.emitLazy("[Transcode] producer run ended: \(framesIn) packets in, \(keyframesForced) keyframes placed, encoder totals \(totals.frames) frames / \(totals.bytes / 1024) KiB, \(String(format: "%.1f", seconds)) s on this producer", category: .session)
     }
 }

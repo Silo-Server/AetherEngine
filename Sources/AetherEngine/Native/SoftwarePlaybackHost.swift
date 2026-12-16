@@ -185,9 +185,9 @@ private final class DemuxContext: @unchecked Sendable {
     ) {
         switch action {
         case .pauseForRebuffer:
-            rebuffering = true; aOut.pause(); tracker.publish(progress, flag: true, via: self); EngineLog.emit(pauseLog(), category: .swPlayback)
+            rebuffering = true; aOut.pause(); tracker.publish(progress, flag: true, via: self); EngineLog.emitLazy(pauseLog(), category: .swPlayback)
         case .resume:
-            rebuffering = false; aOut.setRate(currentRate); tracker.publish(progress, flag: false, via: self); EngineLog.emit(resumeLog(), category: .swPlayback)
+            rebuffering = false; aOut.setRate(currentRate); tracker.publish(progress, flag: false, via: self); EngineLog.emitLazy(resumeLog(), category: .swPlayback)
         case .none:
             if rebuffering { tracker.publish(progress, via: self) }
         }
@@ -218,13 +218,13 @@ private final class DemuxContext: @unchecked Sendable {
         Task { @MainActor [weak host] in
             guard let host, host.admitsRead(generation: generation) else { return }
             if SoftwarePlaybackHost.liveEndIsSeam(isLive: live, sourceEndedAtSeam: host.liveSourceEndedAtSeam?() ?? false) {
-                EngineLog.emit("[SWHost] live source ended at a changed fMP4 init section: asking the host to retune, not ending the session", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] live source ended at a changed fMP4 init section: asking the host to retune, not ending the session", category: .swPlayback)
                 host.onLiveSourceSeam?(); return
             }
             host.demuxDiag.markSourceExhausted()
             if PausedFirstFrame.endOfMediaWaitsForPlay(transportPlaying: host.isPlaying, pausedByHost: host.pausedByHost) {
                 host.pausedBeforeFirstFrame = false; host.heldEndOfMedia.hold(generation: generation)
-                EngineLog.emit("[SWHost] AE#1024 end of file under a pause: the session ends once play() runs the clock there", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] AE#1024 end of file under a pause: the session ends once play() runs the clock there", category: .swPlayback)
                 return
             }
             host.finishAtEndOfMedia()
@@ -372,7 +372,7 @@ final class SoftwarePlaybackHost {
         }
         let segments = HLSVideoEngine.clampedForwardWindow(forwardSegments)
         if let memory = memoryBudget {
-            EngineLog.emit("[SWHost] packet cache in memory: forward \(memory.forwardBytes >> 20) MB, history \(memory.historyBytes >> 20) MB", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] packet cache in memory: forward \(memory.forwardBytes >> 20) MB, history \(memory.historyBytes >> 20) MB", category: .swPlayback)
             return (SoftwarePacketMemoryFIFO(historyCapBytes: memory.historyBytes), memory.forwardBytes, nil)
         }
         let temp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -642,7 +642,7 @@ final class SoftwarePlaybackHost {
                 return self.liveDVRResidentFloor
             }()
             if let target {
-                EngineLog.emit("[SWHost] DVR eviction recovery: cursor=\(old) targetSession=\(target)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] DVR eviction recovery: cursor=\(old) targetSession=\(target)", category: .swPlayback)
                 await self?.seek(to: target)
             }
             self?.finishDVREvictionRecovery(ticket: ticket)
@@ -739,10 +739,10 @@ final class SoftwarePlaybackHost {
             claim.track { [weak ring] in ring?.diskBytes ?? 0 }
             retentionClaims.append(claim)
             dvrRing = ring
-            EngineLog.emit("[SWHost] DVR ring armed window=\(String(format: "%.0f", window))s budget=\(claim.bytes >> 20)MiB scratch=\(scratch.lastPathComponent)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] DVR ring armed window=\(String(format: "%.0f", window))s budget=\(claim.bytes >> 20)MiB scratch=\(scratch.lastPathComponent)", category: .swPlayback)
             return ring
         } catch {
-            EngineLog.emit("[SWHost] DVR ring create failed (\(error)); live-only fallback", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] DVR ring create failed (\(error)); live-only fallback", category: .swPlayback)
             dvrRing = nil; return nil
         }
     }
@@ -804,7 +804,7 @@ final class SoftwarePlaybackHost {
         selection.replace(streamIndex: index, decoder: made.producer, timeBaseSeconds: audioTimeBaseSeconds)
         outgoing?.close()
         let target = liveSessionSeconds(forSource: audioOutput?.currentTimeSeconds ?? .nan) ?? currentTime
-        EngineLog.emit("[SWHost] AE#1100 live audio switched in place: stream \(previous) -> \(index), reseeding at \(String(format: "%.2f", target))s without reopening the source", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] AE#1100 live audio switched in place: stream \(previous) -> \(index), reseeding at \(String(format: "%.2f", target))s without reopening the source", category: .swPlayback)
         switch await seek(to: target) {
         case .superseded: return .superseded
         default: return .switched
@@ -838,9 +838,9 @@ final class SoftwarePlaybackHost {
         switch Self.assessSurface(hasSuperlayer: layer.superlayer != nil, size: layer.bounds.size) {
         case .onScreen: return
         case .notInViewHierarchy:
-            EngineLog.emit("[SWHost] \(framesEnqueued) frames decoded into a display layer that is in no view hierarchy: the host never bound a render surface (AetherEngine.bind(view:) / AetherPlayerSurface). The software path renders into that layer, not through AVPlayerViewController, so audio plays and no picture can appear", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] \(framesEnqueued) frames decoded into a display layer that is in no view hierarchy: the host never bound a render surface (AetherEngine.bind(view:) / AetherPlayerSurface). The software path renders into that layer, not through AVPlayerViewController, so audio plays and no picture can appear", category: .swPlayback)
         case .zeroSized(let w, let h):
-            EngineLog.emit("[SWHost] display layer is bound but sized \(w)x\(h) after \(framesEnqueued) frames: the bound view has no layout, so no frame can be visible", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] display layer is bound but sized \(w)x\(h) after \(framesEnqueued) frames: the bound view has no layout, so no frame can be visible", category: .swPlayback)
         }
     }
 
@@ -854,7 +854,7 @@ final class SoftwarePlaybackHost {
                 guard let self else { return }
                 let ready = self.renderer.displayLayer.isReadyForDisplay
                 guard ready != self.isVideoReadyForDisplay else { return }
-                EngineLog.emit("[SWHost] layer.isReadyForDisplay=\(ready) after \(self.framesEnqueued) frames", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] layer.isReadyForDisplay=\(ready) after \(self.framesEnqueued) frames", category: .swPlayback)
                 self.isVideoReadyForDisplay = ready
                 if ready { self.hostDelegate?.playbackHostDidBecomeReadyForDisplay(self) }
             }
@@ -891,7 +891,7 @@ final class SoftwarePlaybackHost {
                 guard let self, self.videoDisplaySize != size else { return }
                 self.videoDisplaySize = size
                 self.hostDelegate?.playbackHost(self, didUpdateVideoDisplaySize: size)
-                EngineLog.emit("[SWHost] picture settles at \(Int(size.width))x\(Int(size.height)) after \(self.framesEnqueued) frames", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] picture settles at \(Int(size.width))x\(Int(size.height)) after \(self.framesEnqueued) frames", category: .swPlayback)
             }
         }
         self.renderer.setQueueFlushObserver { [weak self] reason in
@@ -901,7 +901,14 @@ final class SoftwarePlaybackHost {
 
     deinit {
         flags.withLock { $0.stopRequested = true }
-        videoReadySignal.disarm(); audioReadySignal.disarm(); signalDemux()
+        videoReadySignal.disarm(); audioReadySignal.disarm()
+        // A wait predicate can release the last host reference with this condition held.
+        let condition = demuxCondition
+        DispatchQueue.global(qos: .userInitiated).async {
+            condition.lock()
+            condition.broadcast()
+            condition.unlock()
+        }
     }
 
     // MARK: - Routing, read-gate & decoder selection predicates
@@ -1021,7 +1028,7 @@ final class SoftwarePlaybackHost {
                                               dolbyVisionHandling: dolbyVisionHandling) {
                 #if DualLayerDolbyVision
                 if let composer = DoviFelComposer() { return DualLayerVideoDecoder(composer: composer) }
-                EngineLog.emit("[SWHost] DV P7 dual-layer route: no Metal device for the composer, decoding the base layer alone", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] DV P7 dual-layer route: no Metal device for the composer, decoding the base layer alone", category: .swPlayback)
                 #endif
             }
             return HardwareVideoDecoder()
@@ -1104,11 +1111,11 @@ final class SoftwarePlaybackHost {
             explicit: audioSourceStreamIndex, bestStream: dem.audioStreamIndex,
             firstByType: dem.firstAudioStreamIndexByType, isLive: isLive)
         if audioSourceStreamIndex == nil, dem.audioStreamIndex < 0, resolvedAudioIdx >= 0 {
-            EngineLog.emit("[SWHost] audio: av_find_best_stream found no usable audio (live probe left empty codecpar?); falling back to first audio-type stream \(resolvedAudioIdx)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] audio: av_find_best_stream found no usable audio (live probe left empty codecpar?); falling back to first audio-type stream \(resolvedAudioIdx)", category: .swPlayback)
         }
         let vCodecID = vStream.pointee.codecpar?.pointee.codec_id.rawValue ?? 0
         let aCodecID = resolvedAudioIdx >= 0 ? (dem.stream(at: resolvedAudioIdx)?.pointee.codecpar?.pointee.codec_id.rawValue ?? 0) : 0
-        EngineLog.emit("[SWHost] session start: videoCodecID=\(vCodecID) audioCodecID=\(aCodecID == 0 ? "none" : String(aCodecID)) duration=\(String(format: "%.1f", dem.duration))s", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] session start: videoCodecID=\(vCodecID) audioCodecID=\(aCodecID == 0 ? "none" : String(aCodecID)) duration=\(String(format: "%.1f", dem.duration))s", category: .swPlayback)
 
         if !isLive,
            Self.shouldUseDualLayerDecoder(
@@ -1137,15 +1144,15 @@ final class SoftwarePlaybackHost {
                 }
             }
             #endif
-            EngineLog.emit(decodesDualLayer
+            EngineLog.emitLazy(decodesDualLayer
                 ? "[SWHost] selected DualLayerVideoDecoder (Metal P7 FEL) for codec_id=\(cp.pointee.codec_id.rawValue)"
                 : "[SWHost] selected HardwareVideoDecoder (VT) for codec_id=\(cp.pointee.codec_id.rawValue)", category: .swPlayback)
         } else if HardwareVideoDecoder.decodesAV1DolbyVision(stream: vStream) {
             videoDecoder.close(); videoDecoder = HardwareVideoDecoder()
-            EngineLog.emit("[SWHost] selected HardwareVideoDecoder (VT AV1, Dolby Vision 10.1 RPU attached) for codec_id=\(vCodecID)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] selected HardwareVideoDecoder (VT AV1, Dolby Vision 10.1 RPU attached) for codec_id=\(vCodecID)", category: .swPlayback)
         } else if !(videoDecoder is SoftwareVideoDecoder) {
             videoDecoder.close(); videoDecoder = SoftwareVideoDecoder()
-            EngineLog.emit("[SWHost] selected SoftwareVideoDecoder (libavcodec) for codec_id=\(vCodecID)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] selected SoftwareVideoDecoder (libavcodec) for codec_id=\(vCodecID)", category: .swPlayback)
         }
 
         let cacheTiming: SoftwarePacketCacheTiming?
@@ -1173,7 +1180,7 @@ final class SoftwarePlaybackHost {
                 transfer: trc, attachesDolbyVisionRPU: decodesDualLayer || Self.decoderAttachesAV1DolbyVisionRPU(videoDecoder, stream: vStream))
             if trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67 {
                 renderer.setHDROutput(true)
-                EngineLog.emit("[SWHost] HDR mode ON on display layer (transfer=\(trc.rawValue))", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] HDR mode ON on display layer (transfer=\(trc.rawValue))", category: .swPlayback)
             }
         }
 
@@ -1185,7 +1192,7 @@ final class SoftwarePlaybackHost {
                 hasGPUStage: upscalePlan != nil || videoProcessingPlan != nil, deinterlace: deinterlaceConfig)
             swDecoder.prefersVideoToolbox = prefersVideoToolbox || autoVT
             if autoVT && !prefersVideoToolbox {
-                EngineLog.emit("[SWHost] progressive 8-bit H.264 on GPU stage: enabling VideoToolbox hwaccel", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] progressive 8-bit H.264 on GPU stage: enabling VideoToolbox hwaccel", category: .swPlayback)
             }
         }
 
@@ -1195,7 +1202,7 @@ final class SoftwarePlaybackHost {
             self.prerollOutput.withLockUnchecked { $0.value }?.notifyVideoPrerollProgress()
             if self.bumpFramesEnqueued() == 0 {
                 self.noteFirstFrameEnqueuedForDisplayFallback()
-                EngineLog.emit("[SWHost] first video frame enqueued: pixfmt=0x\(String(CVPixelBufferGetPixelFormatType(pixelBuffer), radix: 16)) size=\(CVPixelBufferGetWidth(pixelBuffer))x\(CVPixelBufferGetHeight(pixelBuffer)) pts=\(String(format: "%.3f", pts.seconds))s", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] first video frame enqueued: pixfmt=0x\(String(CVPixelBufferGetPixelFormatType(pixelBuffer), radix: 16)) size=\(CVPixelBufferGetWidth(pixelBuffer))x\(CVPixelBufferGetHeight(pixelBuffer)) pts=\(String(format: "%.3f", pts.seconds))s", category: .swPlayback)
             }
         }
         renderer.setHandoverHook { [weak self] ptsSeconds in
@@ -1219,7 +1226,7 @@ final class SoftwarePlaybackHost {
             videoDecoder = opened.decoder
             renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: videoDecoder is HardwareVideoDecoder))
             if let reason = opened.preferredFailureDescription {
-                EngineLog.emit("[SWHost] VP9 hardware open failed; using libavcodec: \(reason)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] VP9 hardware open failed; using libavcodec: \(reason)", category: .swPlayback)
             }
         } else {
             try videoDecoder.open(stream: vStream, onFrame: onFrame)
@@ -1236,7 +1243,7 @@ final class SoftwarePlaybackHost {
                 acp.pointee.sample_rate = 48000
                 if acp.pointee.ch_layout.nb_channels <= 0 { av_channel_layout_default(&acp.pointee.ch_layout, 2) }
                 if acp.pointee.profile < 0 { acp.pointee.profile = 1 }
-                EngineLog.emit("[SWHost] audio: live AAC had no codec parameters from the probe; assuming 48 kHz stereo AAC-LC", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio: live AAC had no codec parameters from the probe; assuming 48 kHz stereo AAC-LC", category: .swPlayback)
             }
             do {
                 if AetherEngine.forceAudioPipelineFailureForTesting {
@@ -1248,7 +1255,7 @@ final class SoftwarePlaybackHost {
                 installAudioProducer(made, stream: aStream, index: resolvedAudioIdx)
             } catch is CancellationError { return }
             catch {
-                EngineLog.emit("[SWHost] audio open failed (\(error)); video-only", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] audio open failed (\(error)); video-only", category: .swPlayback)
                 audioStreamIndex = -1
             }
         }
@@ -1290,7 +1297,7 @@ final class SoftwarePlaybackHost {
         snapKeyframeSeconds = []
         refreshSnapKeyframes()
         if let route = AudioRouteDescription.current() {
-            EngineLog.emit("[SoftwarePlaybackHost] audioRoute \(route) (session start, live=\(isLive))", category: .swPlayback)
+            EngineLog.emitLazy("[SoftwarePlaybackHost] audioRoute \(route) (session start, live=\(isLive))", category: .swPlayback)
         }
 
         resetFeederState()
@@ -1303,7 +1310,7 @@ final class SoftwarePlaybackHost {
             let sourceStart = SWClockAnchorPolicy.sourceSeconds(forSession: start, sessionZeroSeconds: clockSessionZero)
             let outcome = await reposition(dem, sourceStart, Self.seekBudgetSeconds, seekQueue, { [weak self] in self?.stopRequested ?? true })
             guard !stopRequested, !Task.isCancelled, outcome != .superseded else { throw CancellationError() }
-            EngineLog.emit("[SWReposition] flags=\(outcome == .landed ? 0 : 1)", category: .swPlayback)
+            EngineLog.emitLazy("[SWReposition] flags=\(outcome == .landed ? 0 : 1)", category: .swPlayback)
             guard outcome == .landed else { throw HostError.repositionFailed }
             let startTime = CMTime(seconds: sourceStart, preferredTimescale: 90000)
             videoDecoder.skipUntilPTS = startTime
@@ -1340,7 +1347,7 @@ final class SoftwarePlaybackHost {
                 readAhead = cache?.0
                 if !stopRequested, let claim = cache?.1 { retentionClaims.append(claim) }
             case .failure:
-                EngineLog.emit("[SWHost] packet cache unavailable; retaining direct playback", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] packet cache unavailable; retaining direct playback", category: .swPlayback)
                 readAhead = nil
             }
             guard !stopRequested else { readAhead?.close(); return }
@@ -1352,7 +1359,7 @@ final class SoftwarePlaybackHost {
             let source: DirectLiveAudioReadAhead?
             switch await BlockingWork.detached(priority: .userInitiated, operation: { try DirectLiveAudioReadAhead(demuxer: dem, videoIndex: vIdx, audioIndex: aIdx) }).result {
             case .success(let ra): source = ra
-            case .failure: EngineLog.emit("[SWHost] live read-ahead unavailable; retaining direct playback", category: .swPlayback); source = nil
+            case .failure: EngineLog.emitLazy("[SWHost] live read-ahead unavailable; retaining direct playback", category: .swPlayback); source = nil
             }
             guard !stopRequested, !Task.isCancelled else { source?.close(); return }
             directLiveReadAhead = source; source?.packets.start()
@@ -1385,7 +1392,7 @@ final class SoftwarePlaybackHost {
             if clockArmed { audioOutput?.setRate(lastRate) }
         case .restartStalledClock:
             if let aOut = audioOutput {
-                EngineLog.emit("[SWHost] AE#549: the clock stopped without a pause of ours; restarting at \(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) (was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] AE#549: the clock stopped without a pause of ours; restarting at \(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) (was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))", category: .swPlayback)
                 aOut.seekClock(to: aOut.currentTime, rate: lastRate)
             }
         case .none: break
@@ -1435,13 +1442,18 @@ final class SoftwarePlaybackHost {
         let startsLoops = PausedFirstFrame.startsLoopsForFirstFrame(loaded: isReady && failure == nil, loopsStarted: demuxLoopStarted)
         if PausedFirstFrame.holdsForFirstFrame(loopsStarted: demuxLoopStarted, framesEnqueued: framesEnqueued) || startsLoops, !stopRequested {
             pausedBeforeFirstFrame = true
-            EngineLog.emit("[SWHost] #104 paused before the first frame: the loops keep reading at a stopped clock until it presents"
+            EngineLog.emitLazy("[SWHost] #104 paused before the first frame: the loops keep reading at a stopped clock until it presents"
                 + (startsLoops ? " (AE#973: started for it, nothing had played this host)" : ""), category: .swPlayback)
         }
         isPlaying = false; inFlightSeekResumeIntent = false
         if startsLoops, !stopRequested { startLoopsIfNeeded() }
-        if let aOut = audioOutput { _ = renderer.presentedFrameCount(clockSeconds: aOut.currentTimeSeconds) }
-        sampleResidentRanges(); updateTimeTimer()
+        if let aOut = audioOutput {
+            let clock = aOut.currentTimeSeconds
+            _ = renderer.presentedFrameCount(clockSeconds: clock)
+            publishClockSample(clock)
+        }
+        sampleResidentRanges()
+        updateTimeTimer()
     }
 
     private func startLoopsIfNeeded() {
@@ -1459,7 +1471,7 @@ final class SoftwarePlaybackHost {
             let anchor = PausedFirstFrame.presentationAnchor(framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock)
             if let anchor { aOut.seekClock(to: CMTime(seconds: anchor, preferredTimescale: 90000), rate: 0) }
             self.schedulePausedTickIfIdle()
-            EngineLog.emit("[SWHost] #104 first frame in under the pause: pts=\(String(format: "%.3f", pts))s clock=\(String(format: "%.3f", clock))s"
+            EngineLog.emitLazy("[SWHost] #104 first frame in under the pause: pts=\(String(format: "%.3f", pts))s clock=\(String(format: "%.3f", clock))s"
                 + (anchor != nil ? ", stopped clock moved onto the frame" : ", presented where the clock stands"), category: .swPlayback)
         }
     }
@@ -1473,7 +1485,10 @@ final class SoftwarePlaybackHost {
     private func parkClockAtEndOfMedia() {
         guard !didParkClockAtEnd else { return }
         didParkClockAtEnd = true
-        guard clockArmed, let aOut = audioOutput else { return }
+        guard clockArmed, let aOut = audioOutput else {
+            rate = 0
+            return
+        }
         let tail = SoftwareEndOfMediaClock.tailPlayoutSeconds(clockSeconds: aOut.currentTimeSeconds, lastAudioPts: demuxDiag.snapshot.lastAudioPts)
         guard tail > 0 else { return parkClockNow() }
         let target = aOut.currentTimeSeconds + tail, generation = seekGeneration
@@ -1486,8 +1501,10 @@ final class SoftwarePlaybackHost {
 
     private func parkClockNow(notAfter latest: Double = .infinity) {
         guard !stopRequested, let aOut = audioOutput else { return }
-        aOut.pause(notAfter: latest); rate = 0
-        EngineLog.emit("[SWHost] end of media: clock parked at \(String(format: "%.3f", aOut.currentTimeSeconds))s", category: .swPlayback)
+        aOut.pause(notAfter: latest)
+        rate = 0
+        publishClockSample(aOut.currentTimeSeconds)
+        EngineLog.emitLazy("[SWHost] end of media: clock parked at \(String(format: "%.3f", aOut.currentTimeSeconds))s", category: .swPlayback)
         updateTimeTimer()
     }
 
@@ -1495,8 +1512,11 @@ final class SoftwarePlaybackHost {
 
     func enterBackgroundAudioOnly() {
         guard !backgroundAudioOnly else { return }
-        backgroundAudioOnly = true; videoReadySignal.disarm()
-        EngineLog.emit("[SWHost] background audio-only: dropping video, audio keeps playing", category: .swPlayback)
+        backgroundAudioOnly = true
+        videoReadySignal.disarm()
+        // Video no longer gates playback and no more frames will signal readiness.
+        audioOutput?.notifyVideoPrerollProgress()
+        EngineLog.emitLazy("[SWHost] background audio-only: dropping video, audio keeps playing", category: .swPlayback)
     }
 
     func exitBackgroundAudioOnly() {
@@ -1508,7 +1528,7 @@ final class SoftwarePlaybackHost {
             if rebuilt == false { videoSessionRecoveryOwed = true }
             if rebuilt == true { videoSessionRetry.reset() }
             backgroundAudioOnly = false
-            EngineLog.emit("[SWHost] background audio-only left, video resumes at the next keyframe"
+            EngineLog.emitLazy("[SWHost] background audio-only left, video resumes at the next keyframe"
                 + (rebuilt.map { ", hardware session rebuilt=\($0)" } ?? ""), category: .swPlayback)
         }
         let repositioned = videoSessionRecoveryOwed ? recoverVideoSession() : false
@@ -1522,7 +1542,7 @@ final class SoftwarePlaybackHost {
         guard !stopRequested else { return }
         if backgroundAudioOnly {
             videoSessionRecoveryOwed = true
-            EngineLog.emit("[SWHost] AE#739 video session lost in the background, recovery owed to the foreground return", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] AE#739 video session lost in the background, recovery owed to the foreground return", category: .swPlayback)
             return
         }
         recoverVideoSession()
@@ -1531,7 +1551,7 @@ final class SoftwarePlaybackHost {
     private func handleKeyframeWhileSessionLost() {
         guard !stopRequested, !backgroundAudioOnly, !appInBackground else { return }
         if case .retry(let attempt) = videoSessionRetry.onKeyframe(owed: videoSessionRecoveryOwed, now: ProcessInfo.processInfo.systemUptime) {
-            EngineLog.emit("[SWHost] AE#739 video session still lost at a keyframe, rebuild retry \(attempt)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] AE#739 video session still lost at a keyframe, rebuild retry \(attempt)", category: .swPlayback)
             recoverVideoSession()
         }
     }
@@ -1547,11 +1567,11 @@ final class SoftwarePlaybackHost {
         guard hw.rebuildSession() else { videoSessionRecoveryOwed = true; return false }
         videoSessionRecoveryOwed = false; videoSessionRetry.reset()
         if isLive && dvrRing == nil {
-            EngineLog.emit("[SWHost] AE#739 video session rebuilt on a live source, resuming at the next keyframe", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] AE#739 video session rebuilt on a live source, resuming at the next keyframe", category: .swPlayback)
             return false
         }
         let target = recoveryPlayheadSeconds()
-        EngineLog.emit("[SWHost] AE#739 video session rebuilt, repositioning to the playhead at \(String(format: "%.3f", target))s", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] AE#739 video session rebuilt, repositioning to the playhead at \(String(format: "%.3f", target))s", category: .swPlayback)
         Task { @MainActor [weak self] in await self?.seek(to: target) }
         return true
     }
@@ -1618,19 +1638,19 @@ final class SoftwarePlaybackHost {
         case .ignore: break
         case .deferToForeground:
             videoQueueFlushOwed = true
-            EngineLog.emit("[SWHost] flush recovery (\(trigger.rawValue)): video not wanted now, paid on the foreground return", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] flush recovery (\(trigger.rawValue)): video not wanted now, paid on the foreground return", category: .swPlayback)
         case .flushVideoOnly:
             flushVideoForRecovery(removingDisplayedImage: false)
-            EngineLog.emit("[SWHost] flush recovery (\(trigger.rawValue)): video queue and decoder flushed, resuming at the next keyframe"
+            EngineLog.emitLazy("[SWHost] flush recovery (\(trigger.rawValue)): video queue and decoder flushed, resuming at the next keyframe"
                 + (state.canReposition ? "" : " (live, no rewind)"), category: .swPlayback)
         case .flushAudioOnly:
             audioFlushUptimes.append(ProcessInfo.processInfo.systemUptime)
             audioOutput?.flush(); demuxDiag.audioQueueEmptied(); signalDemux()
-            EngineLog.emit("[SWHost] flush recovery (\(trigger.rawValue)): audio queue flushed", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] flush recovery (\(trigger.rawValue)): audio queue flushed", category: .swPlayback)
         case .reposition:
             let target = recoveryPlayheadSeconds()
             flushRecoveryPending = true
-            EngineLog.emit("[SWHost] flush recovery (\(trigger.rawValue)): repositioning to the playhead at \(String(format: "%.3f", target))s (next keyframe \(state.videoGapSeconds.map { String(format: "%.1fs", $0) } ?? "not read") ahead, audio lead \(String(format: "%.1fs", state.audioLeadSeconds)))", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] flush recovery (\(trigger.rawValue)): repositioning to the playhead at \(String(format: "%.3f", target))s (next keyframe \(state.videoGapSeconds.map { String(format: "%.1fs", $0) } ?? "not read") ahead, audio lead \(String(format: "%.1fs", state.audioLeadSeconds)))", category: .swPlayback)
             Task { @MainActor [weak self] in
                 await self?.seek(to: target)
                 self?.flushRecoveryPending = false; self?.flushRecoveriesCompleted += 1
@@ -1709,7 +1729,7 @@ final class SoftwarePlaybackHost {
             let keys = await BlockingWork.detached(priority: .utility) { dem.indexedKeyframes(streamIndex: idx).map { Double($0) * tb }.sorted() }.value
             guard let self, self.demuxer === dem else { return }
             if keys.count != self.snapKeyframeSeconds.count {
-                EngineLog.emit("[SWHost] keyframe-snapped seeks: \(keys.count) indexed keyframes", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] keyframe-snapped seeks: \(keys.count) indexed keyframes", category: .swPlayback)
             }
             self.snapKeyframeSeconds = keys
         }
@@ -1721,7 +1741,7 @@ final class SoftwarePlaybackHost {
         guard let snapped = SWKeyframeSnap.snappedSeconds(
             target: source, current: sourceClockSeconds,
             keyframes: SWKeyframeSnap.candidates(retained: vodPacketReadAhead?.retainedKeyframeSeconds ?? [], indexed: snapKeyframeSeconds)) else { return nil }
-        EngineLog.emit("[SWHost] seek snapped to keyframe target_s=\(String(format: "%.3f", source)) keyframe_s=\(String(format: "%.3f", snapped))", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] seek snapped to keyframe target_s=\(String(format: "%.3f", source)) keyframe_s=\(String(format: "%.3f", snapped))", category: .swPlayback)
         return seconds + snapped - source
     }
 
@@ -1757,7 +1777,7 @@ final class SoftwarePlaybackHost {
             landClock(at: CMTime(seconds: targetSource, preferredTimescale: 90000), resume: wasPlaying)
             let seq = ring.seq(forKeyframeAtOrBefore: targetSource) ?? ring.firstKeyframeSeq() ?? ring.seqBounds.first
             setFeedCursor(seq)
-            EngineLog.emit("[SWHost] DVR rewind: targetSession=\(String(format: "%.2f", seconds)) targetSource=\(String(format: "%.2f", targetSource)) -> cursor seq=\(seq)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] DVR rewind: targetSession=\(String(format: "%.2f", seconds)) targetSource=\(String(format: "%.2f", targetSource)) -> cursor seq=\(seq)", category: .swPlayback)
             publishClock(current: seconds, source: targetSource)
             if wasPlaying { isPlaying = true }
             noteSeekSettled(generation); updateTimeTimer()
@@ -1777,12 +1797,12 @@ final class SoftwarePlaybackHost {
             case .success(let hit):
                 cacheHit = hit
                 if !hit { publishResidentRanges([]) }
-                EngineLog.emit("[SWHost] packet cache seek generation=\(generation) result=\(hit ? "hit" : "miss") target_s=\(String(format: "%.3f", sourceSeconds)) resident_bytes=\(packetSource.snapshot.residentBytes)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] packet cache seek generation=\(generation) result=\(hit ? "hit" : "miss") target_s=\(String(format: "%.3f", sourceSeconds)) resident_bytes=\(packetSource.snapshot.residentBytes)", category: .swPlayback)
             case .failure(SoftwarePacketReadAhead.ReadError.interrupted), .failure(SoftwarePacketReadAhead.ReadError.closed):
                 return .superseded
             case .failure:
                 seekInFlight = false; packetSource.close(); publishResidentRanges([]); noteSeekSettled(generation)
-                EngineLog.emit("[SWHost] packet cache seek generation=\(generation) result=error", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] packet cache seek generation=\(generation) result=error", category: .swPlayback)
                 publishFailure(PlaybackErrorInfo(kind: .softwarePipelineFailed, message: "Playback cache could not reposition."))
                 return .stalled
             }
@@ -1791,7 +1811,7 @@ final class SoftwarePlaybackHost {
             : await reposition(dem, sourceSeconds, Self.seekBudgetSeconds, seekQueue, { [weak self] in self?.seekGeneration != generation || (self?.stopRequested ?? true) })
         guard seekGeneration == generation, !stopRequested, outcome != .superseded else { return .superseded }
         seekInFlight = false
-        EngineLog.emit("[SWReposition] flags=\(outcome == .landed ? 2 : 3)", category: .swPlayback)
+        EngineLog.emitLazy("[SWReposition] flags=\(outcome == .landed ? 2 : 3)", category: .swPlayback)
         guard outcome == .landed else {
             isPlaying = false; pausedByHost = true; audioOutput?.setPlaybackEnabled(false)
             let restored = clockSessionZero > 0 ? max(0, sourceClockSeconds - clockSessionZero) : sourceClockSeconds
@@ -1815,7 +1835,7 @@ final class SoftwarePlaybackHost {
         guard !stopRequested, PausedFirstFrame.holdsAfterPausedLanding(
             loopsStarted: demuxLoopStarted, hasVideo: videoStreamIndex >= 0 && !backgroundAudioOnly) else { return }
         armPausedSeekFrame(generation: seekGeneration, minimumPTS: minimumPTS)
-        EngineLog.emit("[SWHost] AE#1023 paused landing: the loops read at a stopped clock until the landed frame presents", category: .swPlayback)
+        EngineLog.emitLazy("[SWHost] AE#1023 paused landing: the loops read at a stopped clock until the landed frame presents", category: .swPlayback)
     }
 
     // MARK: - Scrub stills & ring packet feed
@@ -1829,17 +1849,17 @@ final class SoftwarePlaybackHost {
     private func resolveStillExtractor() -> SoftwareStillExtractor? {
         stillExtractorSlot.resolve { () -> SoftwareStillExtractor? in
             guard let dem = demuxer, let stream = dem.stream(at: videoStreamIndex) else {
-                EngineLog.emit("[SWHost] #544 still extractor unavailable (no video stream)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] #544 still extractor unavailable (no video stream)", category: .swPlayback)
                 return nil
             }
             do {
                 var cfg = deinterlaceConfig; cfg.inverseTelecine = false; cfg.decomb = false
                 let built = try SoftwareStillExtractor(stream: stream, videoStreamIndex: videoStreamIndex,
                                                        timeBaseSeconds: videoTimeBaseSeconds, deinterlace: cfg)
-                EngineLog.emit("[SWHost] #595 still extractor built on request", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] #595 still extractor built on request", category: .swPlayback)
                 return built
             } catch {
-                EngineLog.emit("[SWHost] #544 still extractor unavailable (\(error))", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] #544 still extractor unavailable (\(error))", category: .swPlayback)
                 return nil
             }
         }
@@ -1966,7 +1986,7 @@ final class SoftwarePlaybackHost {
             audioReadLeadSeconds: dem.dashInterleaveLeadSeconds, videoSubsegmentSeconds: dem.dashVideoSubsegmentSeconds,
             frameRate: dem.stream(at: videoStreamIndex).flatMap { AetherEngine.detectFrameRate(stream: $0) })
         if readGateBudget != .ordinary {
-            EngineLog.emit("[SWHost] AE#1079 read gate sized to the DASH interleave: audio lead \(String(format: "%.1f", readGateBudget.audioLeadSeconds)) s, parked video cap \(readGateBudget.parkedVideoCap)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] AE#1079 read gate sized to the DASH interleave: audio lead \(String(format: "%.1f", readGateBudget.audioLeadSeconds)) s, parked video cap \(readGateBudget.parkedVideoCap)", category: .swPlayback)
         }
         let directLiveSource = directLiveReadAhead
         let ctx = DemuxContext(host: self, demuxer: dem, readAhead: directLiveSource?.packets ?? vodPacketReadAhead,
@@ -1982,7 +2002,7 @@ final class SoftwarePlaybackHost {
             let audioSelection = LiveAudioSelection(streamIndex: audioStreamIndex, decoder: audioDecoder, timeBaseSeconds: audioTimeBaseSeconds)
             liveAudioSelection = audioSelection; liveAlternateAudioStreams = alternateAudio; liveReferenceAudioStreamIndex = audioStreamIndex
             if !alternateAudio.isEmpty {
-                EngineLog.emit("[SWHost] AE#1100 live ring also stores audio streams \(alternateAudio.keys.sorted()) beside stream \(audioStreamIndex), so an audio pick switches in place without reopening the source", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] AE#1100 live ring also stores audio streams \(alternateAudio.keys.sorted()) beside stream \(audioStreamIndex), so an audio pick switches in place without reopening the source", category: .swPlayback)
             }
             let recordingTap: @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { [weak self] in self?.tapForRecording($0) }
             demuxQueue.async {
@@ -2016,7 +2036,7 @@ final class SoftwarePlaybackHost {
                 if seam.stream == .video { onVideoSeam?() }
                 if loggedSeamCount < LiveTimelineFold.loggedSeamCap {
                     loggedSeamCount += 1
-                    EngineLog.emit(LiveTimelineFold.logLine(seam, number: loggedSeamCount, route: route), category: .swPlayback)
+                    EngineLog.emitLazy(LiveTimelineFold.logLine(seam, number: loggedSeamCount, route: route), category: .swPlayback)
                 }
             }
         }
@@ -2059,11 +2079,11 @@ final class SoftwarePlaybackHost {
                 packet = try replayReader.read(isCurrent: { !stopRequested() }) { try demuxer.readPacket() }
             } catch {
                 if stopRequested() { return false }
-                EngineLog.emit("[SWHost] live reader read failed: \(error)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] live reader read failed: \(error)", category: .swPlayback)
                 onError("Playback error: \(error.localizedDescription)"); onSourceEnded(); return false
             }
             guard let packet else {
-                EngineLog.emit("[SWHost] live reader EOF (source lost)", category: .swPlayback); onSourceEnded(); return false
+                EngineLog.emitLazy("[SWHost] live reader EOF (source lost)", category: .swPlayback); onSourceEnded(); return false
             }
             defer { av_packet_unref(packet); av_packet_free_safe(packet) }
             guard awaitAdmission() else { return false }
@@ -2078,7 +2098,7 @@ final class SoftwarePlaybackHost {
                     let extra = Data(bytes: sd, count: sdSize)
                     if extra != lastSeenExtradata {
                         lastSeenExtradata = extra
-                        EngineLog.emit("[SWHost] WARNING: in-band video extradata change (\(sdSize) bytes) on the live source. SW decoders follow in-band parameter sets; the VT HEVC decoder keeps its session-start format description and needs a reinit if artifacts follow.", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] WARNING: in-band video extradata change (\(sdSize) bytes) on the live source. SW decoders follow in-band parameter sets; the VT HEVC decoder keeps its session-start format description and needs a reinit if artifacts follow.", category: .swPlayback)
                     }
                 }
             }
@@ -2183,7 +2203,7 @@ final class SoftwarePlaybackHost {
                     case .place(let targetPts)?:
                         resumePlacement = nil
                         if newest - clock >= holdback.resumeCatchUpSpanSeconds {
-                            EngineLog.emit("[SWHost] live resume re-placed \(String(format: "%.1f", holdback.joinLeadSeconds))s behind the newest media: the source handed over \(String(format: "%.1f", newest - clock))s at once after the pause (target pts=\(String(format: "%.2f", targetPts)))", category: .swPlayback)
+                            EngineLog.emitLazy("[SWHost] live resume re-placed \(String(format: "%.1f", holdback.joinLeadSeconds))s behind the newest media: the source handed over \(String(format: "%.1f", newest - clock))s at once after the pause (target pts=\(String(format: "%.2f", targetPts)))", category: .swPlayback)
                             ctx.noteLiveResumeCatchUp(targetPts, generation: feederGeneration)
                         }
                     }
@@ -2193,7 +2213,7 @@ final class SoftwarePlaybackHost {
                     let now = DispatchTime.now()
                     if now.uptimeNanoseconds &- lastLowLeadLog.uptimeNanoseconds > 5_000_000_000 {
                         lastLowLeadLog = now
-                        EngineLog.emit("[SWHost] audio lead low: \(String(format: "%.2f", lead))s (ring end=\(ring.seqBounds.end) audioSeq=\(ctx.audioLookahead.current))", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] audio lead low: \(String(format: "%.2f", lead))s (ring end=\(ring.seqBounds.end) audioSeq=\(ctx.audioLookahead.current))", category: .swPlayback)
                     }
                 }
             }
@@ -2223,7 +2243,7 @@ final class SoftwarePlaybackHost {
                        let kf = ring.packet(atSeq: seq), placeCursor(seq, generation) {
                         let unit = holdback.deliveryUnitSeconds.map { String(format: "%.1f", $0) + "s" } ?? "continuous"
                         let skipped = kf.pts - (ring.packet(atSeq: cursor)?.pts ?? kf.pts)
-                        EngineLog.emit("[SWHost] live join placed \(String(format: "%.1f", holdback.joinLeadSeconds))s behind the newest media (delivery unit \(unit)): skipped \(String(format: "%.1f", skipped))s of the connect burst (cursor seq=\(cursor) -> \(seq), keyframe pts=\(String(format: "%.2f", kf.pts)))", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] live join placed \(String(format: "%.1f", holdback.joinLeadSeconds))s behind the newest media (delivery unit \(unit)): skipped \(String(format: "%.1f", skipped))s of the connect burst (cursor seq=\(cursor) -> \(seq), keyframe pts=\(String(format: "%.2f", kf.pts)))", category: .swPlayback)
                         return true
                     }
                 }
@@ -2242,19 +2262,29 @@ final class SoftwarePlaybackHost {
                     liveJoinAlignSince = nil
                     if let kf = keyframe, placeCursor(kf.seq, generation) {
                         let skipped = kf.pts - (ring.pts(atSeq: cursor) ?? kf.pts)
-                        EngineLog.emit("[SWHost] live join moved to the first keyframe: skipped \(String(format: "%.2f", skipped))s before it (cursor seq=\(cursor) -> \(kf.seq), keyframe pts=\(String(format: "%.2f", kf.pts)), lead \(String(format: "%.2f", newest - kf.pts))s, waited \(String(format: "%.0f", waited * 1000)) ms)", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] live join moved to the first keyframe: skipped \(String(format: "%.2f", skipped))s before it (cursor seq=\(cursor) -> \(kf.seq), keyframe pts=\(String(format: "%.2f", kf.pts)), lead \(String(format: "%.2f", newest - kf.pts))s, waited \(String(format: "%.0f", waited * 1000)) ms)", category: .swPlayback)
                         return true
                     }
                 case .stay:
                     liveJoinAlignSince = nil
-                    if keyframe == nil { EngineLog.emit("[SWHost] live join found no keyframe in \(String(format: "%.0f", waited * 1000)) ms; starting at the cursor (seq=\(cursor))", category: .swPlayback) }
+                    if keyframe == nil { EngineLog.emitLazy("[SWHost] live join found no keyframe in \(String(format: "%.0f", waited * 1000)) ms; starting at the cursor (seq=\(cursor))", category: .swPlayback) }
                 }
             }
 
             let cursor = readCursor(), bounds = ring.seqBounds
             if cursor < bounds.first {
-                if ring.oldestKeyframePts != nil { ctx.host?.recoverEvictedFeedCursor(from: cursor, ring: ring) }
-                else { ctx.waitOnce(timeout: nil) { ring.oldestKeyframePts == nil && ctx.feederMayRun && !ctx.sourceEnded } }
+                // Read EOF first so the final keyframe, if any, is visible before deciding to drain.
+                let ended = ctx.sourceEnded
+                if ring.oldestKeyframePts != nil {
+                    ctx.host?.recoverEvictedFeedCursor(from: cursor, ring: ring)
+                } else if ended {
+                    guard ctx.feederMayRun, ctx.seekGeneration == generation, readCursor() == cursor else { return true }
+                    ctx.drainEndOfStream(audio: audioSelection.snapshot.decoder)
+                    ctx.onEnd(generation: generation)
+                    return false
+                } else {
+                    ctx.waitOnce(timeout: nil) { ring.oldestKeyframePts == nil && ctx.feederMayRun && !ctx.sourceEnded }
+                }
                 return true
             }
             pumpAudio(epoch: audioEpoch)
@@ -2266,7 +2296,7 @@ final class SoftwarePlaybackHost {
             }
             guard let pkt = ring.packet(atSeq: cursor) else {
                 if cursor < bounds.end {
-                    EngineLog.emit("[SWHost] feeder: packet seq=\(cursor) unreadable; skipping", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] feeder: packet seq=\(cursor) unreadable; skipping", category: .swPlayback)
                     advanceCursor(cursor); return true
                 }
                 if ctx.sourceEnded { ctx.drainEndOfStream(audio: audio.decoder); ctx.onEnd(generation: generation); return false }
@@ -2297,7 +2327,7 @@ final class SoftwarePlaybackHost {
                 while videoGateBlocked() {
                     autoreleasepool {
                         ctx.armStuckClock(isPlaying: ctx.feederMayRun, audioArmingStillPossible: preArmPacketsFed < AudioLookaheadPolicy.preArmPacketBudget) { aOut in
-                            EngineLog.emit("[SWHost] clock unarmed at the video gate: the look-ahead pump spent its pre-arm budget (\(preArmPacketsFed) packets) without a decoded buffer; anchoring on video at \(String(format: "%.3f", pkt.pts))s", category: .swPlayback)
+                            EngineLog.emitLazy("[SWHost] clock unarmed at the video gate: the look-ahead pump spent its pre-arm budget (\(preArmPacketsFed) packets) without a decoded buffer; anchoring on video at \(String(format: "%.3f", pkt.pts))s", category: .swPlayback)
                             aOut.seekClock(to: CMTime(seconds: pkt.pts, preferredTimescale: 90000), rate: ctx.currentRate)
                             ctx.markClockArmed()
                         }
@@ -2334,7 +2364,7 @@ final class SoftwarePlaybackHost {
             ? initialClockTime : CMTime(seconds: resolution.anchorSeconds, preferredTimescale: 90000)
         aOut.seekClock(to: anchorTime, rate: rate)
         if resolution.anchorSeconds != initialClockTime.seconds {
-            EngineLog.emit("[SWHost] clock re-anchored to first sample: anchor=\(String(format: "%.3f", resolution.anchorSeconds))s (load anchor \(String(format: "%.3f", initialClockTime.seconds))s, sessionZero=\(String(format: "%.3f", resolution.sessionZeroSeconds))s)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] clock re-anchored to first sample: anchor=\(String(format: "%.3f", resolution.anchorSeconds))s (load anchor \(String(format: "%.3f", initialClockTime.seconds))s, sessionZero=\(String(format: "%.3f", resolution.sessionZeroSeconds))s)", category: .swPlayback)
             onClockAnchored(resolution.sessionZeroSeconds)
         }
     }
@@ -2409,7 +2439,7 @@ final class SoftwarePlaybackHost {
         func releaseRebufferHold(_ why: String) {
             guard rebuffering else { return }
             rebuffering = false; ctx.audioOutput?.setRate(ctx.currentRate); ctx.noteRebuffering(false)
-            EngineLog.emit("[SWHost] releasing rebuffer hold: \(why)", category: .swPlayback)
+            EngineLog.emitLazy("[SWHost] releasing rebuffer hold: \(why)", category: .swPlayback)
         }
 
         func armFromVideoPacket(_ packet: UnsafeMutablePointer<AVPacket>, _ aOut: AudioOutput) {
@@ -2448,16 +2478,16 @@ final class SoftwarePlaybackHost {
                 let verdict = holds(videoLead: nil, pastCap: pastCap), atCap = parkedVideo.count >= parkedVideoCap
                 if !readingPastCapForAudio, !verdict, atCap {
                     readingPastCapForAudio = true
-                    EngineLog.emit("[SWHost] AE#1152 read passes the \(parkedVideoCap)-packet cap to reach audio: audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] AE#1152 read passes the \(parkedVideoCap)-packet cap to reach audio: audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
                 } else if !atCap {
-                    if readingPastCapForAudio { EngineLog.emit("[SWHost] AE#1152 parked video back under the packet cap", category: .swPlayback) }
+                    if readingPastCapForAudio { EngineLog.emitLazy("[SWHost] AE#1152 parked video back under the packet cap", category: .swPlayback) }
                     readingPastCapForAudio = false; pastCapBoundLogged = false
                 }
                 if atCap, verdict, !pastCapBoundLogged, ctx.clockArmed,
                    !AudioLookaheadPolicy.leadReached(lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: clock, targetLeadSeconds: targetAudioLead),
                    let bound = Self.pastCapBound(pastCap) {
                     pastCapBoundLogged = true
-                    EngineLog.emit("[SWHost] AE#1152 read past the cap held by its \(bound) bound: \(parkedVideo.count) packets, \(parkedVideoBytes >> 20) MB parked, video lead \(String(format: "%.2f", pastCap.videoLeadSeconds)) s, \(String(format: "%.2f", pastCap.clockSinceDrainSeconds)) s since the last drain, audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] AE#1152 read past the cap held by its \(bound) bound: \(parkedVideo.count) packets, \(parkedVideoBytes >> 20) MB parked, video lead \(String(format: "%.2f", pastCap.videoLeadSeconds)) s, \(String(format: "%.2f", pastCap.clockSinceDrainSeconds)) s since the last drain, audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
                 }
                 return verdict
             }
@@ -2465,7 +2495,7 @@ final class SoftwarePlaybackHost {
             if starvedOpen != readingForStarvedVideo {
                 readingForStarvedVideo = starvedOpen
                 if starvedOpen {
-                    EngineLog.emit("[SWHost] AE#1145 read gate stays open for starved video: video lead \(String(format: "%.2f", videoLead)) s, audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] AE#1145 read gate stays open for starved video: video lead \(String(format: "%.2f", videoLead)) s, audio lead \(String(format: "%.2f", lastEnqueuedAudioPtsSec - clock)) s", category: .swPlayback)
                 }
             }
             return verdict
@@ -2487,7 +2517,7 @@ final class SoftwarePlaybackHost {
                 releaseRebufferHold("the renderer needs a running clock to take parked video")
                 if let head = parkedVideo.first {
                     ctx.armStuckClock(isPlaying: ctx.loopsMayRun, audioArmingStillPossible: false) { aOut in
-                        EngineLog.emit("[SWHost] clock unarmed with \(parkedVideo.count) video packets parked: the selected audio stream (index \(ctx.audioStreamIndex)) has produced nothing by the renderer's fill point (audioPacketsSeen=\(audioPacketsSeen)); anchoring on video", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] clock unarmed with \(parkedVideo.count) video packets parked: the selected audio stream (index \(ctx.audioStreamIndex)) has produced nothing by the renderer's fill point (audioPacketsSeen=\(audioPacketsSeen)); anchoring on video", category: .swPlayback)
                         armFromVideoPacket(head, aOut)
                     }
                 }
@@ -2611,7 +2641,7 @@ final class SoftwarePlaybackHost {
                     ctx.diag.update(lastAudioPts: diagAudioPtsSec, parked: parkedVideo.count, rebuffering: rebuffering, generation: diagAudioPtsGeneration)
                     return true
                 }
-                EngineLog.emit("[SWHost] demux read failed: \(error)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] demux read failed: \(error)", category: .swPlayback)
                 if terminalGeneration.record(genBeforeRead) {
                     ctx.onError("Playback error: \(error.localizedDescription)", generation: genBeforeRead, kind: PlaybackErrorKind.decryptionKind(of: error))
                 }
@@ -2630,7 +2660,7 @@ final class SoftwarePlaybackHost {
                 lateParkedTail = nil; waitForRenderer(.drainAll)
                 guard ctx.admitsRead(genBeforeRead) else { return !ctx.stopRequested }
                 if let late = lateParkedTail {
-                    EngineLog.emit("[SWHost] end of media: \(late.count) parked video packets lie behind the clock (newest \(String(format: "%.3f", late.newest))s, clock \(String(format: "%.3f", late.clock))s); freeing them instead of waiting for the renderer", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] end of media: \(late.count) parked video packets lie behind the clock (newest \(String(format: "%.3f", late.newest))s, clock \(String(format: "%.3f", late.clock))s); freeing them instead of waiting for the renderer", category: .swPlayback)
                 }
                 freeParkedVideo(); ctx.drainEndOfStream(audio: ctx.audioDecoder)
                 if terminalGeneration.record(genBeforeRead) { ctx.onEnd(generation: genBeforeRead) }
@@ -2672,7 +2702,7 @@ final class SoftwarePlaybackHost {
                     liveJoinAwaitsKeyframe = false
                     if liveJoinDroppedPackets > 0 {
                         let keyPts = packetSeconds(packet)
-                        EngineLog.emit("[SWHost] live join starts on the first keyframe: dropped \(liveJoinDroppedPackets) audio packets (\(String(format: "%.2f", keyPts - liveJoinFirstDroppedPts))s) before it, keyframe pts=\(String(format: "%.2f", keyPts))", category: .swPlayback)
+                        EngineLog.emitLazy("[SWHost] live join starts on the first keyframe: dropped \(liveJoinDroppedPackets) audio packets (\(String(format: "%.2f", keyPts - liveJoinFirstDroppedPts))s) before it, keyframe pts=\(String(format: "%.2f", keyPts))", category: .swPlayback)
                     }
                 } else if isAudio {
                     let now = ProcessInfo.processInfo.systemUptime
@@ -2682,7 +2712,7 @@ final class SoftwarePlaybackHost {
                         liveJoinDroppedPackets += 1; return true
                     }
                     liveJoinAwaitsKeyframe = false
-                    EngineLog.emit("[SWHost] live join found no keyframe after \(liveJoinDroppedPackets) audio packets; starting on the audio", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] live join found no keyframe after \(liveJoinDroppedPackets) audio packets; starting on the audio", category: .swPlayback)
                 }
             }
 
@@ -2716,7 +2746,7 @@ final class SoftwarePlaybackHost {
                         if !ctx.loopsMayRun { ctx.videoReadySignal.disarm(); ctx.waitWhile { !ctx.loopsMayRun } }
                         else {
                             ctx.armStuckClock(isPlaying: ctx.loopsMayRun, audioArmingStillPossible: false) { aOut in
-                                EngineLog.emit("[SWHost] clock unarmed at the video gate: the selected audio stream (index \(ctx.audioStreamIndex)) has produced nothing by the renderer's fill point (audioPacketsSeen=\(audioPacketsSeen)); anchoring on video", category: .swPlayback)
+                                EngineLog.emitLazy("[SWHost] clock unarmed at the video gate: the selected audio stream (index \(ctx.audioStreamIndex)) has produced nothing by the renderer's fill point (audioPacketsSeen=\(audioPacketsSeen)); anchoring on video", category: .swPlayback)
                                 armFromVideoPacket(packet, aOut)
                             }
                             ctx.waitForVideoGate(ptsSeconds: packetSeconds(packet), stillBlocked: { lockstepBlocked() && ctx.loopsMayRun })
@@ -2811,13 +2841,13 @@ final class SoftwarePlaybackHost {
         }
     }
 
-    /// 4 Hz while playing (or draining end-of-media audio tail), 1 Hz while paused on a live DVR ring
-    /// or growing recording, and 0 Hz (suspended) while paused/stopped/ended.
+    /// Keep sampling sources that can change during pause. Memory pressure can evict
+    /// retained packets even when the producer is parked.
     private func updateTimeTimer() {
         let desired: TimeInterval
         if stopRequested || failure != nil || !isReady { desired = 0 }
         else if isPlaying || (didReachEnd && rate > 0) { desired = 0.25 }
-        else if !didReachEnd && ((isLive && dvrRing != nil && !dvrRingHoldsCushionOnly) || growingReader != nil) { desired = 1.0 }
+        else if !didReachEnd && (dvrRing != nil || growingReader != nil || vodPacketReadAhead != nil) { desired = 1.0 }
         else { desired = 0 }
         guard desired != timeTimerInterval else { return }
         stopTimeUpdates()
@@ -2847,7 +2877,11 @@ final class SoftwarePlaybackHost {
         guard !seekInFlight, failure == nil else { return }
         let raw = aOut.currentTimeSeconds
         emitDiagIfDue(clock: raw)
-        if !isLive, !clockArmed { return }
+        publishClockSample(raw)
+    }
+
+    private func publishClockSample(_ raw: Double) {
+        guard !stopRequested, !seekInFlight, failure == nil, isLive || clockArmed else { return }
         if raw.isFinite, raw >= 0 {
             vodPacketReadAhead?.updatePlayhead(raw); directLiveReadAhead?.packets.updatePlayhead(raw)
             let published: Double
@@ -2870,7 +2904,7 @@ final class SoftwarePlaybackHost {
         if grown > duration { publishDuration(grown) }
         if !stillGrowing {
             growingReader = nil
-            EngineLog.emit("[SoftwarePlaybackHost] AE#1249: recording complete, duration=\(String(format: "%.1f", duration))s", category: .engine)
+            EngineLog.emitLazy("[SoftwarePlaybackHost] AE#1249: recording complete, duration=\(String(format: "%.1f", duration))s", category: .engine)
             updateTimeTimer()
         }
     }
@@ -2917,16 +2951,16 @@ final class SoftwarePlaybackHost {
             let surface = layer.superlayer != nil ? "\(Int(layer.bounds.width))x\(Int(layer.bounds.height))" : "DETACHED"
             let r4d: String
             if #available(visionOS 1.1, *) { r4d = layer.isReadyForDisplay ? "y" : "n" } else { r4d = "-" }
-            EngineLog.emit(
-                "[SWDiag] clk=\(String(format: "%.2f", clock)) dclk=\(dclk.isFinite ? String(format: "%.2f", dclk) : "-") "
+            guard EngineLog.isEnabled(category: .swPlayback) else { return }
+            let message = "[SWDiag] clk=\(String(format: "%.2f", clock)) dclk=\(dclk.isFinite ? String(format: "%.2f", dclk) : "-") "
                 + "rate=\(String(format: "%.2f", self.audioOutput?.rate ?? 0)) aLead=\(lead.isFinite ? String(format: "%.2f", lead) : "-") "
                 + "aRend=\(self.audioOutput?.diagRendererState ?? "-") vLead=\(videoLead.map { String(format: "%.2f", $0) } ?? "-") "
                 + "parkedPkts=\(d.parked) rebuf=\(d.rebuffering ? "y" : "n") " + (d.sourceExhausted ? "eof=y " : "")
                 + "enq=+\(dEnq) disp=+\(dHanded) lost=\(cadence.lostBeforeLayer)(\(dLost >= 0 ? "+" : "")\(dLost)) "
                 + "skip=\(cadence.arrivalSkipped) dpts=\(spacing) layerDrop=\(dropped)(\(dDrop >= 0 ? "+" : "")\(dDrop)) "
                 + "delay=\(delay >= 0 ? String(format: "%.2f", delay) : "-")(\(dDelay >= 0 ? "+" : "")\(String(format: "%.2f", dDelay))) "
-                + "corrupt=\(m?.corrupted ?? -1) status=\(self.renderer.diagStatusName) surf=\(surface) r4d=\(r4d)",
-                category: .swPlayback)
+                + "corrupt=\(m?.corrupted ?? -1) status=\(self.renderer.diagStatusName) surf=\(surface) r4d=\(r4d)"
+            EngineLog.emitLazy(message, category: .swPlayback)
         }
     }
 

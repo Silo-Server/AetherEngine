@@ -107,7 +107,7 @@ enum SubtitleSideReader {
                 try demuxer.open(url: config.url, extraHeaders: config.headers, profile: openProfile, selectTitleID: config.selectTitleID)
             }
         } catch {
-            EngineLog.emit("[AetherEngine] \(config.logPrefix) open failed: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(config.logPrefix) open failed: \(error)", category: .engine)
             config.reader?.close(); return onExit(.openFailed)
         }
         defer { demuxer.close(); config.reader?.close() }
@@ -147,7 +147,7 @@ enum SubtitleSideReader {
                 if waited.seconds > 0 { onLinkYieldEnd(waited.seconds) }
                 if waited.tookValve {
                     onValveGrant()
-                    EngineLog.emit("[AetherEngine] \(logPrefix) yielded the link for \(Int(waited.seconds))s; taking \(Int(link.valveGrantSeconds))s of it back (the video path is not releasing it)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] \(logPrefix) yielded the link for \(Int(waited.seconds))s; taking \(Int(link.valveGrantSeconds))s of it back (the video path is not releasing it)", category: .engine)
                 }
             }
             if let reanchor, let target = reanchor.take() {
@@ -274,11 +274,11 @@ enum SubtitleForwardPrefetcher {
             onValveGrant: { SubtitlePrefetchTelemetry.recordLinkValveGrant() },
             onReanchor: { s, target, readFrom, landed, anchor in
                 s.currentLanding = target.seconds; s.landingReadOwed = landingWindow?.aheadSeconds != nil
-                EngineLog.emit("[AetherEngine] #151 forward prefetch re-anchored in place at \(String(format: "%.2f", target.seconds))s (\(landed)) anchor=\(anchor)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] #151 forward prefetch re-anchored in place at \(String(format: "%.2f", target.seconds))s (\(landed)) anchor=\(anchor)", category: .engine)
                 SubtitlePrefetchTelemetry.recordReanchor(seekGeneration: target.seekGeneration)
                 noteRepositionCoverage(landed, at: readFrom, store: store); s.lastCoverageNoted = -Double.infinity
             },
-            onReadFailed: { s, err in EngineLog.emit("[AetherEngine] #151 forward prefetch read failed after \(s.harvested) packets: \(err)", category: .engine) },
+            onReadFailed: { s, err in EngineLog.emitLazy("[AetherEngine] #151 forward prefetch read failed after \(s.harvested) packets: \(err)", category: .engine) },
             onEndOfFile: { _ in store.noteHarvestReach(.prefetch, through: .greatestFiniteMagnitude) },
             onPacket: { s, pkt, timeBaseCache in
                 let streamIdx = pkt.pointee.stream_index, isTarget = streamIndices.contains(streamIdx)
@@ -287,7 +287,7 @@ enum SubtitleForwardPrefetcher {
                     if isTarget { store.notePrefetchDroppedPacket(streamIndex: streamIdx) }
                     s.timeBaseFailures += 1; SubtitlePrefetchTelemetry.recordTimeBaseFallback()
                     if s.timeBaseFailures == 1 {
-                        EngineLog.emit("[AetherEngine] #151 forward prefetch: no usable time base for stream \(streamIdx); packet dropped (logged once)", category: .engine)
+                        EngineLog.emitLazy("[AetherEngine] #151 forward prefetch: no usable time base for stream \(streamIdx); packet dropped (logged once)", category: .engine)
                     }
                     return .init(position: nil)
                 }

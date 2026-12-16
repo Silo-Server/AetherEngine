@@ -73,22 +73,10 @@ final class HLSOriginRelay: @unchecked Sendable {
         }
     }
 
-    // MARK: - Cached System Trust Probe
-    private struct TrustProbeEntry: Sendable { let refused: Bool, expiresAt: Double }
-    private struct TrustProbeCache: Sendable { var tlsGen: UInt64 = 0, proxyGen: UInt64 = 0, entries: [String: TrustProbeEntry] = [:] }
-    private static let trustProbeCache = OSAllocatedUnfairLock(initialState: TrustProbeCache())
-    private static let trustProbeTTLSeconds: Double = 300, trustProbeSeconds: TimeInterval = 4
-    /// Probes whether system TLS trust alone refuses `origin`, cached per `scheme://host:port` and
-    /// invalidated whenever `EngineTLS.serverTrustEvaluator` or `EngineNetwork.proxyConfigurations` changes.
+    // A playlist can redirect to a different server. Probe the actual request,
+    // including its headers, before choosing the direct or relay playback route.
     static func systemTrustRefuses(_ origin: URL, headers: [String: String] = [:]) async -> Bool {
-        let cacheKey = originKey(for: origin), tlsGen = EngineTLS.evaluatorGeneration, proxyGen = EngineNetwork.generation
-        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
-        if let cacheKey, let cached: Bool = trustProbeCache.withLockUnchecked({ c in
-            if c.tlsGen != tlsGen || c.proxyGen != proxyGen {
-                c.entries.removeAll(keepingCapacity: true); c.tlsGen = tlsGen; c.proxyGen = proxyGen; return nil
-            }
-            guard let e = c.entries[cacheKey], e.expiresAt > now else { return nil }; return e.refused
-        }) { return cached }
+        let trustProbeSeconds: TimeInterval = 4
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData; config.urlCache = nil
         config.timeoutIntervalForRequest = trustProbeSeconds; config.timeoutIntervalForResource = trustProbeSeconds
@@ -101,25 +89,9 @@ final class HLSOriginRelay: @unchecked Sendable {
             limitPolicy: .clamp(1, cancelOnOvershoot: true), useEngineTLS: false,
             onResponse: { _, _ in .allow(cancelAtLimit: true) }
         ).run(request: request, session: probeSession)
-        let refused: Bool, cacheable: Bool
-        if result.error == nil || result.truncated {
-            (refused, cacheable) = (false, true)
-        } else if let code = TransportSecurityFailure.code(in: result.error) {
-            EngineLog.emit("[HLSOriginRelay] \(origin.host ?? "origin") is not trusted by the system (NSURLError \(code)); the relay makes the handshake so the evaluator is asked", category: .hlsServer)
-            (refused, cacheable) = (true, true)
-        } else {
-            (refused, cacheable) = (false, false)
-        }
-        if cacheable, let cacheKey {
-            let expiry = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 + trustProbeTTLSeconds
-            trustProbeCache.withLockUnchecked { c in
-                guard EngineTLS.evaluatorGeneration == tlsGen, EngineNetwork.generation == proxyGen,
-                      c.tlsGen == tlsGen, c.proxyGen == proxyGen else { return }
-                if c.entries.count >= 64 { c.entries.removeAll(keepingCapacity: true) }
-                c.entries[cacheKey] = TrustProbeEntry(refused: refused, expiresAt: expiry)
-            }
-        }
-        return refused
+        guard !result.truncated, let code = TransportSecurityFailure.code(in: result.error) else { return false }
+        EngineLog.emitLazy("[HLSOriginRelay] \(origin.host ?? "origin") is not trusted by the system (NSURLError \(code)); the relay makes the handshake so the evaluator is asked", category: .hlsServer)
+        return true
     }
 
     // MARK: - Admission & Addressing
@@ -210,7 +182,7 @@ final class HLSOriginRelay: @unchecked Sendable {
         guard let origin = originURL(fromQuery: query), let key = Self.originKey(for: origin) else { return nil }
         let (permitted, headers): (Bool, [String: String]) = stateLock.withLock { (allowedOrigins.contains(key), credentials.headers(for: origin)) }
         guard permitted else {
-            EngineLog.emit("[HLSOriginRelay] -> 403 origin was never advertised: \(key)", category: .hlsServer)
+            EngineLog.emitLazy("[HLSOriginRelay] -> 403 origin was never advertised: \(key)", category: .hlsServer)
             return .answer(Response(status: 403, body: Data(), contentType: "text/plain", contentRange: nil))
         }
         switch fetch(origin: origin, headers: headers, range: range, sink: sink) {
@@ -360,7 +332,7 @@ final class HLSOriginRelay: @unchecked Sendable {
         if forceHold || !isSuccess || isPlaylist || (!rawResources && declaredLength < 0) {
             let limit = maximumBytes ?? (isPlaylist ? min(Self.maximumHeldPlaylistBytes, heldBodyLimit) : heldBodyLimit)
             guard let body = pump.awaitWholeBody(limit: limit) else {
-                EngineLog.emit("[HLSOriginRelay] \(origin.host ?? "origin") answered \(http.statusCode) with a body over \(limit) bytes; not holding it", category: .hlsServer)
+                EngineLog.emitLazy("[HLSOriginRelay] \(origin.host ?? "origin") answered \(http.statusCode) with a body over \(limit) bytes; not holding it", category: .hlsServer)
                 return isSuccess ? .complete(.failed) : .complete(.held(Fetched(url: responseURL, status: http.statusCode, body: Data(), contentType: cType, contentRange: cRange)))
             }
             if let error = pump.awaitFailure() { note(failure: error, origin: origin); return .complete(.failed) }
@@ -378,9 +350,9 @@ final class HLSOriginRelay: @unchecked Sendable {
         guard let failure else { return }
         if let code = TransportSecurityFailure.code(in: failure) {
             stateLock.withLock { _upstreamTrustRefusalCode = code }
-            EngineLog.emit("[HLSOriginRelay] upstream TLS refused for \(origin.host ?? "origin") (NSURLError \(code)): \(TransportSecurityFailure.sentence(for: code))", category: .hlsServer)
+            EngineLog.emitLazy("[HLSOriginRelay] upstream TLS refused for \(origin.host ?? "origin") (NSURLError \(code)): \(TransportSecurityFailure.sentence(for: code))", category: .hlsServer)
         } else {
-            EngineLog.emit("[HLSOriginRelay] upstream failed for \(origin.host ?? "origin"): \(failure.localizedDescription)", category: .hlsServer)
+            EngineLog.emitLazy("[HLSOriginRelay] upstream failed for \(origin.host ?? "origin"): \(failure.localizedDescription)", category: .hlsServer)
         }
     }
     func rewritePlaylist(_ playlist: String, relativeTo origin: URL, authority: String = "127.0.0.1",
@@ -483,7 +455,7 @@ private final class UpstreamPump: @unchecked Sendable {
         }
         condition.unlock()
         if newlyCapped {
-            EngineLog.emit("[HLSOriginRelay] the consumer fell more than \(hardCapBytes >> 20) MiB behind one fetch; cancelling it so the player asks again", category: .hlsServer)
+            EngineLog.emitLazy("[HLSOriginRelay] the consumer fell more than \(hardCapBytes >> 20) MiB behind one fetch; cancelling it so the player asks again", category: .hlsServer)
             onCapped()
         }
         if stop { task.cancel() }

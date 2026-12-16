@@ -24,7 +24,7 @@ struct HDR10ProbeSettings: Equatable, Sendable {
         guard let raw = read(modeVariable), !raw.isEmpty else { return nil }
         switch parse(mode: raw, metadata: read(metadataVariable), target: read(targetVariable)) {
         case let .success(s): return s
-        case let .failure(e): EngineLog.emit("[HDR10Probe] ignored: \(e.message)", category: .swPlayback); return nil
+        case let .failure(e): EngineLog.emitLazy("[HDR10Probe] ignored: \(e.message)", category: .swPlayback); return nil
         }
     }
 
@@ -87,7 +87,7 @@ final class HDR10ProbeStage: @unchecked Sendable {
 
     init(settings: HDR10ProbeSettings) {
         self.settings = settings
-        EngineLog.emit("[HDR10Probe] on: mode=\(settings.mode.rawValue)" + (settings.mode.setsMetadata ? " " + Self.describe(settings.metadata) : "")
+        EngineLog.emitLazy("[HDR10Probe] on: mode=\(settings.mode.rawValue)" + (settings.mode.setsMetadata ? " " + Self.describe(settings.metadata) : "")
                        + (settings.mode.pulses ? " alternating every \(Self.pulseFrames) frames with " + Self.describe(.pulseAlternate) : "")
                        + (settings.mode == .chainToneMap ? String(format: " target %g nit", settings.targetPeakNits) : ""), category: .swPlayback)
     }
@@ -100,11 +100,11 @@ final class HDR10ProbeStage: @unchecked Sendable {
                 switch runChain(input) {
                 case let .success((buffer, ms)): output = buffer; gpuMs = ms; consecutiveFailures = 0
                 case let .failure(skip):
-                    if skip.message != lastNote { lastNote = skip.message; EngineLog.emit("[HDR10Probe] passing frames through: \(skip.message)", category: .swPlayback) }
+                    if skip.message != lastNote { lastNote = skip.message; EngineLog.emitLazy("[HDR10Probe] passing frames through: \(skip.message)", category: .swPlayback) }
                     if skip.counts {
                         consecutiveFailures += 1
                         if consecutiveFailures >= Self.maxConsecutiveFailures {
-                            disabled = true; EngineLog.emit("[HDR10Probe] off: \(consecutiveFailures) chain failures in a row, last: " + skip.message, category: .swPlayback)
+                            disabled = true; EngineLog.emitLazy("[HDR10Probe] off: \(consecutiveFailures) chain failures in a row, last: " + skip.message, category: .swPlayback)
                         }
                     }
                     return nil
@@ -118,7 +118,7 @@ final class HDR10ProbeStage: @unchecked Sendable {
             frames += 1
             if !firstFrameLogged {
                 firstFrameLogged = true
-                EngineLog.emit("[HDR10Probe] first frame: in " + Self.describe(input) + (output === input ? "" : "; out " + Self.describe(output))
+                EngineLog.emitLazy("[HDR10Probe] first frame: in " + Self.describe(input) + (output === input ? "" : "; out " + Self.describe(output))
                                + "; format description " + Self.describeFormatDescription(of: output), category: .swPlayback)
             }
             if let gpuMs {
@@ -127,7 +127,7 @@ final class HDR10ProbeStage: @unchecked Sendable {
                     defer { windowGPUms.removeAll() }
                     if timingLinesLogged < Self.timingLines {
                         timingLinesLogged += 1
-                        EngineLog.emit(String(format: "[HDR10Probe] chain gpu %.2f ms mean, %.2f ms max over %d frames (frame %d, pts %.2f s)",
+                        EngineLog.emitLazy(String(format: "[HDR10Probe] chain gpu %.2f ms mean, %.2f ms max over %d frames (frame %d, pts %.2f s)",
                                               windowGPUms.reduce(0, +) / Double(windowGPUms.count), windowGPUms.max() ?? 0, windowGPUms.count, frames, pts.seconds), category: .swPlayback)
                     }
                 }
@@ -141,7 +141,7 @@ final class HDR10ProbeStage: @unchecked Sendable {
         let phase = index / Self.pulseFrames
         if index > 0, index % Self.pulseFrames == 0, pulseSwitchesLogged < Self.pulseSwitchLines {
             pulseSwitchesLogged += 1
-            EngineLog.emit(String(format: "[HDR10Probe] pulse: frame %d, pts %.2f s, now %@", index, CMTimeGetSeconds(pts), phase % 2 == 1 ? "the 4000 nit set" : "the probe's set"), category: .swPlayback)
+            EngineLog.emitLazy(String(format: "[HDR10Probe] pulse: frame %d, pts %.2f s, now %@", index, CMTimeGetSeconds(pts), phase % 2 == 1 ? "the 4000 nit set" : "the probe's set"), category: .swPlayback)
         }
         return phase % 2 == 1 ? .pulseAlternate : settings.metadata
     }
@@ -186,7 +186,7 @@ final class HDR10ProbeStage: @unchecked Sendable {
                     line += String(format: ", tone map %g nit (%@) to %g nit, knee at %.0f nit, out ", toneMap.curve.sourcePeakNits, toneMap.from, toneMap.curve.targetPeakNits, toneMap.curve.kneeNits)
                         + Self.describe(out) + (built.isRoundTripOnly ? ", one kernel" : ", two passes")
                 }
-                EngineLog.emit(line, category: .swPlayback)
+                EngineLog.emitLazy(line, category: .swPlayback)
             }
             let (output, ms) = try built.process(input, picture: picture); built.attach(from: input, to: output)
             return .success((output, ms))

@@ -169,7 +169,7 @@ enum SubtitleImageOCR {
 
     private nonisolated static func logFailureOnce(_ reason: String) {
         if state.withLock({ let first = !$0.loggedFailure; $0.loggedFailure = true; return first }) {
-            EngineLog.emit("[SubtitleOCR] degraded: \(reason)", category: .engine)
+            EngineLog.emitLazy("[SubtitleOCR] degraded: \(reason)", category: .engine)
         }
     }
 }

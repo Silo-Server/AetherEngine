@@ -20,7 +20,7 @@ extension AetherEngine {
 
     private func recordHeldSkip(_ reason: String, logLabel: String, message: String? = nil) {
         heldPictureLastSkip = reason
-        EngineLog.emit("[AetherEngine] \(logLabel): \(message ?? "skipped (\(reason))")", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] \(logLabel): \(message ?? "skipped (\(reason))")", category: .engine)
     }
 
     /// Hold the outgoing video frame across an in-place item swap or software rebuild (AE#711).
@@ -92,7 +92,7 @@ extension AetherEngine {
         guard view.showStill(held.frame, gravity: effectiveVideoGravity, isHDR: held.isHDR) else {
             recordHeldSkip("frame could not be wrapped for display", logLabel: logLabel, message: "frame could not be wrapped for display"); return nil
         }
-        EngineLog.emit("[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms (\(held.route), \(CVPixelBufferGetWidth(held.frame))x\(CVPixelBufferGetHeight(held.frame)), hdr=\(held.isHDR))", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms (\(held.route), \(CVPixelBufferGetWidth(held.frame))x\(CVPixelBufferGetHeight(held.frame)), hdr=\(held.isHDR))", category: .engine)
         return (held.route, nativeSource)
     }
 
@@ -129,7 +129,7 @@ extension AetherEngine {
             view.clearStill()
             recordHeldSkip("superseded while the frame was read", logLabel: logLabel, message: "superseded while the frame was read"); return false
         }
-        EngineLog.emit("[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms (Dolby Vision compositor, item \(String(format: "%.3f", itemSeconds))s)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] \(logLabel): up after \(Self.milliseconds(ContinuousClock.now - started))ms (Dolby Vision compositor, item \(String(format: "%.3f", itemSeconds))s)", category: .engine)
         return true
     }
 
@@ -161,7 +161,7 @@ extension AetherEngine {
         outgoingPictureView = nil
         outgoingPictureLastRelease = reason
         if let reason, let shownAt = outgoingPictureShownAt {
-            EngineLog.emit("[AetherEngine] outgoing picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] outgoing picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))", category: .engine)
         }
         outgoingPictureShownAt = nil
     }
@@ -179,7 +179,7 @@ extension AetherEngine {
                           self.outgoingPictureToken == token, !self.outgoingPictureSawNextFrame else { return }
                     self.outgoingPictureSawNextFrame = true
                     if let shownAt = self.outgoingPictureShownAt {
-                        EngineLog.emit("[AetherEngine] outgoing picture: next item's first frame after \(Self.milliseconds(ContinuousClock.now - shownAt))ms, left to the host", category: .engine)
+                        EngineLog.emitLazy("[AetherEngine] outgoing picture: next item's first frame after \(Self.milliseconds(ContinuousClock.now - shownAt))ms, left to the host", category: .engine)
                     }
                     self.scheduleOutgoingPictureRelease(token: token, after: self.outgoingPictureGraceSeconds,
                                                         reason: "timeout after the next first frame")
@@ -311,7 +311,7 @@ extension AetherEngine {
         heldPictureView = nil
         heldPictureLastRelease = reason
         if let reason, let shownAt = heldPictureShownAt {
-            EngineLog.emit("[AetherEngine] held picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] held picture: released after \(Self.milliseconds(ContinuousClock.now - shownAt))ms (\(reason))", category: .engine)
         }
         heldPictureShownAt = nil
     }

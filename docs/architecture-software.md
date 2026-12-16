@@ -115,7 +115,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 
 ### Hardware decode for H.264 and HEVC
 
-H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. By default that is libavcodec on the CPU. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
 - A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
@@ -190,6 +190,8 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
 - A paused intent cancels a pending preroll start, even while the synchronizer still reports rate zero.
+- Pause publishes the stopped clock. A live ring, growing recording or VOD packet cache still samples once a second for changes to the live edge, duration or retained packets. Other paused sessions suspend the timer.
+- When playback switches to background audio, the host wakes any pending audio start because it no longer needs video preroll.
 
 **Explicit pause.** The software host's `pause()` also calls `AudioOutput.setPlaybackEnabled(false)`, which owns every clock write under the output lock. Stale feeder arms, rebuffer releases and preroll completions then cannot start the clock, even without a command revision.
 
@@ -242,6 +244,10 @@ A seek closes the arm again. Why both conditions:
 - A start or a seek begins with a flushed layer and still waits for `videoPrerollSeconds`.
 
 ### Audio channel layout and timestamps
+
+At audio EOF, the host checks the last sample position before waiting for a paused session to resume. An audio seek stops reads and advances the generation together.
+
+After a seek, a failed resampler reset discards the context. The next frame configures a new one. The Atmos bed shaper reads Float32 samples directly from the converter buffer.
 
 **The channel layout on the format description must name the order the resampler wrote** (#401). `AudioDecoder` resamples into the layout from `makeResamplerOutputLayout` and stamps the tag from `audioChannelLayoutTag`. If the two disagree, the renderer places audio where the decoder never put it ([what a mismatch did](measurements.md#software-channel-layout-mismatch)). Above 8 channels only a wide PCM source gets there. The resampler writes the bed's own order (`WidePCMLayout.outputLayout`), and the description carries the bed's `Atmos_*` tag.
 
@@ -448,7 +454,7 @@ See [dolby-vision-fel.md, 5.2 Routing](dolby-vision-fel.md#52-routing) and [5.2.
 - A completion only queues the frame's times, and the frame goes out at once. The stage counts them at its next frame, on the decoder's thread, so a completion never waits for the stage's lock.
 - The VideoToolbox super resolution pass runs off the decoder's thread too. The decoder's thread starts the pass and moves on. When VT answers, MetalFX is encoded and committed from VT's callback, so the next frame's ML pass (on the Neural Engine) overlaps this frame's MetalFX work (on the GPU).
   - One ML pass at a time. The low-latency scaler numbers its frames, and the next frame's MetalFX work must be committed after this one's. So the decoder's thread waits for the pass before, and that wait counts in the budget: with ML slower than MetalFX, the budget measures the ML pass.
-  - The ML timeout (three frame intervals, at least 50 ms) is a timer. A pass that answers late keeps its buffers out of the pools until it does, as before.
+  - The ML stage includes GPU completion in its budget when running without MetalFX. The ML timeout (three frame intervals, at least 50 ms) runs independently of the completion queue so a blocked retry cannot hold up other passes. A pass that answers late keeps its buffers out of the pools until it does, as before.
   - A stage replaced while its pass ran (the MetalFX-only fallback, a rebuild) delivers that frame as decoded.
 - `FrameChain.encode` and the upscaler's `encode` return the work uncommitted, because Metal takes a completion handler only before the commit. The synchronous `process` and `upscale` (tests, the probe) commit and wait; `upscale` also waits for an off-thread ML pass. The benchmark still runs the ML pass in line, so its wall time is one frame start to finish.
 

@@ -187,7 +187,7 @@ extension HLSVideoEngine {
         snap.prov?.resumeLiveProduction()
         current.stop()
         guard retireLiveSourceConnection(failedProducer: current) else { return false }
-        EngineLog.emit("[HLSVideoEngine] host resumed live source recovery with retained cache and replay history", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] host resumed live source recovery with retained cache and replay history", category: .session)
         onLiveSourceReopening?()
         BlockingWork.detached(priority: .userInitiated) { [weak self] in
             guard let self, self.currentProducerIs(current) else { return }
@@ -203,7 +203,7 @@ extension HLSVideoEngine {
         let (isCurrent, alreadyRecovering) = withSession { ($0.producer === prod, $0.liveRecoveryProducer === prod) }
         guard isCurrent else {
             if case .stopRequested = reason {} else {
-                EngineLog.emit("[HLSVideoEngine] superseded producer exited (reason=\(reason)); not the session's pump, ignored", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] superseded producer exited (reason=\(reason)); not the session's pump, ignored", category: .session)
             }
             return
         }
@@ -216,12 +216,12 @@ extension HLSVideoEngine {
         case .muxerFailed:
             if prod.audioMoovPrimeUnobtainable { withSession { $0.sessionAudioMoovPrimeUnobtainable = true } }
             if !isLiveSession, let bridge = prod.audioBridgeFeedStats, bridge.decodedNothing {
-                EngineLog.emit("[HLSVideoEngine] AE#396 the audio bridge decoded nothing, so the mp4 sample entry can never be built and a revive would re-read the same bytes: \(bridge.summary)", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] AE#396 the audio bridge decoded nothing, so the mp4 sample entry can never be built and a revive would re-read the same bytes: \(bridge.summary)", category: .session)
                 surfaceVODSourceFailure(FFmpegErr.einval, "Audio track could not be decoded", kind: .audioBridgeProducedNoOutput); return
             }
             if isLiveSession { handleLiveMuxerFailure(prod) } else { handleVODMuxerFailure() }; return
         case .decryptionRefused(let kind) where !isLiveSession:
-            EngineLog.emit("[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); a revive would read it again, surfacing it", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); a revive would read it again, surfacing it", category: .session)
             let err: AetherEngineError = kind == .encryptedWithoutKey ? .encryptedWithoutKey : .decryptionFailed
             surfaceVODSourceFailure(-1, err.errorDescription ?? kind.rawValue, kind: kind); return
         case .readError(let code) where !isLiveSession: handleVODReadErrorDispatch(code, deadProducer: prod); return
@@ -234,7 +234,7 @@ extension HLSVideoEngine {
            handleVODGateStarvationExit(prod) { return }
         if case .eof = reason, !isLiveSession, sequentialOrigin { provider?.markSequentialEnded() }
         if Self.isFatalVODPumpExit(reason: reason, isLive: isLiveSession, packetsWritten: prod.packetsWrittenCount, cachedSegments: cache?.count ?? 0) {
-            EngineLog.emit("[HLSVideoEngine] #126 VOD pump reached \(reason) without producing anything (0 packets written, 0 segments cached); surfacing fatal source failure", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #126 VOD pump reached \(reason) without producing anything (0 packets written, 0 segments cached); surfacing fatal source failure", category: .session)
             surfaceVODSourceFailure(FFmpegErr.eio, "Source produced no playable media"); return
         }
         if isLiveSession { handleLivePumpExit(prod, reason: reason) }
@@ -242,12 +242,12 @@ extension HLSVideoEngine {
 
     private func handleVODReadErrorDispatch(_ code: Int32, deadProducer prod: HLSSegmentProducer) {
         if sequentialOriginPinsProducerToZero {
-            EngineLog.emit("[HLSVideoEngine] sequential-origin VOD pump died (readError \(code)); revive cannot resume at an offset, surfacing source failure", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] sequential-origin VOD pump died (readError \(code)); revive cannot resume at an offset, surfacing source failure", category: .session)
             surfaceReadFailure(code)
         } else if Self.shouldReviveVODAfterReadError(isLive: isLiveSession, packetsWritten: prod.packetsWrittenCount, cachedSegments: cache?.count ?? 0) {
             handleVODReadErrorExit(code, deadProducer: prod)
         } else {
-            EngineLog.emit("[HLSVideoEngine] VOD pump died before producing anything (readError \(code)); surfacing fatal source failure", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] VOD pump died before producing anything (readError \(code)); surfacing fatal source failure", category: .session)
             surfaceReadFailure(code)
         }
     }
@@ -259,22 +259,22 @@ extension HLSVideoEngine {
         case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged, .decryptionRefused: return
         case .sourceReplay:
             if reopenTransport == .none { notifyLiveSourceReset(replayRejected: true); return }
-            EngineLog.emit("[HLSVideoEngine] live source repeated previously accepted media; reopening source while retaining cache and replay history", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live source repeated previously accepted media; reopening source while retaining cache and replay history", category: .session)
         case .segmentStall:
-            EngineLog.emit((prod.videoGateOpened
+            EngineLog.emitLazy((prod.videoGateOpened
                 ? "[HLSVideoEngine] live segment cutter stalled (likely SSAI ad pod); "
                 : "[HLSVideoEngine] live join produced nothing at all (no video packet ever reached the cutter, so the source is not delivering the video it declares); ")
                 + "requesting host retune to the server route", category: .session)
             onLiveSourceReset?(); return
         case .eof, .readError, .keyframeStarvation:
             if reopenTransport == .none {
-                EngineLog.emit("[HLSVideoEngine] live custom-source pump exited (reason=\(reason)); no in-engine reopen transport, requesting host retune", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] live custom-source pump exited (reason=\(reason)); no in-engine reopen transport, requesting host retune", category: .session)
                 onLiveSourceReset?(); return
             }
         }
         let segmentsNow = provider?.liveContinuationPoint().nextIndex ?? 0
         if let onLiveJoinWithoutEntryPoint, Self.liveJoinFoundNoEntryPoint(reason: reason, segmentsProduced: segmentsNow, starvedVideoDrops: prod.starvedVideoDrops) {
-            EngineLog.emit("[HLSVideoEngine] AE#627 live join read \(prod.starvedVideoDrops) video packets without an entry point the native route can open; a reopen joins the same bitstream, so not reopening", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#627 live join read \(prod.starvedVideoDrops) video packets without an entry point the native route can open; a reopen joins the same bitstream, so not reopening", category: .session)
             onLiveJoinWithoutEntryPoint(); return
         }
         let (reopenDecision, claimed) = withSession { s -> ((proceed: Bool, newBarrenCycles: Int), Bool) in
@@ -285,11 +285,11 @@ extension HLSVideoEngine {
             s.liveRecoveryProducer = prod; return (d, true)
         }
         if !reopenDecision.proceed {
-            EngineLog.emit("[HLSVideoEngine] live source produced no segments across \(reopenDecision.newBarrenCycles) reopen cycles; giving up (source considered dead)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live source produced no segments across \(reopenDecision.newBarrenCycles) reopen cycles; giving up (source considered dead)", category: .session)
             escalateLiveReopenExhaustion(transport: reopenTransport); return
         }
         guard claimed else { return }
-        EngineLog.emit("[HLSVideoEngine] live pump exited (reason=\(reason)); starting reopen", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] live pump exited (reason=\(reason)); starting reopen", category: .session)
         onLiveSourceReopening?()
         BlockingWork.detached(priority: .userInitiated) { [weak self] in await self?.performLiveReopen(failedProducer: prod) }
     }
@@ -301,7 +301,7 @@ extension HLSVideoEngine {
             handleCredentialRefusedReadError(code, refusal: refusal, deadProducer: deadProducer); return
         }
         if FabricatedRangeOrigins.caughtRecently(sourceURL, within: Self.rateLimitVerdictWindowSeconds) {
-            EngineLog.emit("[HLSVideoEngine] AE#958 VOD read failed on an origin caught fabricating a range; no revive, the session needs a sequential-origin load", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#958 VOD read failed on an origin caught fabricating a range; no revive, the session needs a sequential-origin load", category: .session)
             surfaceVODSourceFailure(code, "Source origin answers byte ranges with other bytes", kind: .sourceFabricatesRanges); return
         }
         let metered = OriginRequestBudget.shared.refusedRecently(refusalBooksURL, within: Self.rateLimitVerdictWindowSeconds)
@@ -315,25 +315,25 @@ extension HLSVideoEngine {
         }
         guard gate.admitted else {
             if metered {
-                EngineLog.emit("[HLSVideoEngine] #377 VOD refusing-source budget spent (\(String(format: "%.0f", gate.spent))s of \(String(format: "%.0f", gate.budget))s across \(gate.attempts) attempts); giving up. The source is REFUSING us, not lost: retrying this same request later is expected to work, and handing off to another player will meet the same refusal." + OriginRequestBudget.shared.refusalShapeNote(for: refusalBooksURL), category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] #377 VOD refusing-source budget spent (\(String(format: "%.0f", gate.spent))s of \(String(format: "%.0f", gate.budget))s across \(gate.attempts) attempts); giving up. The source is REFUSING us, not lost: retrying this same request later is expected to work, and handing off to another player will meet the same refusal." + OriginRequestBudget.shared.refusalShapeNote(for: refusalBooksURL), category: .session)
                 surfaceVODSourceFailure(code, "Source is rate limiting this session", kind: .sourceRateLimited)
             } else if gate.ceilingHit, let ceiling = gate.ceiling {
-                EngineLog.emit("[HLSVideoEngine] AE#1085 VOD readError revive ceiling reached (\(ceiling.maxRevives) revives already in the last \(Int(ceiling.windowSeconds))s); giving up so the host decides whether to reopen this source", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] AE#1085 VOD readError revive ceiling reached (\(ceiling.maxRevives) revives already in the last \(Int(ceiling.windowSeconds))s); giving up so the host decides whether to reopen this source", category: .session)
                 surfaceVODSourceFailure(code, "Source read failed")
             } else {
-                EngineLog.emit("[HLSVideoEngine] #169 VOD readError revive cap reached (\(gate.attempts) failures, cap \(gate.cap)); giving up (source not readable in this session)", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] #169 VOD readError revive cap reached (\(gate.attempts) failures, cap \(gate.cap)); giving up (source not readable in this session)", category: .session)
                 surfaceVODSourceFailure(code, "Source read failed")
             }
             return
         }
         let (anchor, idx) = consumerRecoveryTarget()
         guard metered else {
-            EngineLog.emit("[HLSVideoEngine] #169 VOD pump died mid-session (readError \(code)); rebuilding producer on a fresh demuxer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(gate.attempts)/\(gate.cap))", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #169 VOD pump died mid-session (readError \(code)); rebuilding producer on a fresh demuxer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(gate.attempts)/\(gate.cap))", category: .session)
             requestRestart(at: idx, authoritative: true); return
         }
         let delay = Self.rateLimitReviveDelay(attempt: gate.attempts)
         onNetworkPhaseChanged?(.reconnecting)
-        EngineLog.emit("[HLSVideoEngine] #377 VOD pump died mid-session on a REFUSING origin (readError \(code)); waiting \(String(format: "%.0f", delay))s before rebuilding the producer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(gate.attempts), \(String(format: "%.0f", gate.spent))s of \(String(format: "%.0f", gate.budget))s spent)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #377 VOD pump died mid-session on a REFUSING origin (readError \(code)); waiting \(String(format: "%.0f", delay))s before rebuilding the producer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(gate.attempts), \(String(format: "%.0f", gate.spent))s of \(String(format: "%.0f", gate.budget))s spent)", category: .session)
         let sessionEpoch = sessionEpochSnapshot()
         BlockingWork.detached(priority: .userInitiated) { [weak self, weak deadProducer] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -346,7 +346,7 @@ extension HLSVideoEngine {
         let hasRendered = hasStartedRenderingProvider?() ?? true, start = honouredStartSeconds
         let anchor = Self.vodRecoveryAnchor(frozenPosition: frozen, pendingSeekTarget: pending, hasRendered: hasRendered, startPosition: start)
         if pending == nil, !hasRendered, let start {
-            EngineLog.emit("[HLSVideoEngine] AE#1126 revive before the first frame keeps the load's start position \(String(format: "%.2f", start))s (rendered position \(String(format: "%.2f", frozen))s)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#1126 revive before the first frame keeps the load's start position \(String(format: "%.2f", start))s (rendered position \(String(format: "%.2f", frozen))s)", category: .session)
         }
         return (anchor, segmentIndexForPlaylistTime(anchor))
     }
@@ -357,7 +357,7 @@ extension HLSVideoEngine {
             reviveAfterCredentialRenewal(refusal: refusal); return
         }
         onNetworkPhaseChanged?(.reconnecting)
-        EngineLog.emit("[HLSVideoEngine] #792 VOD pump died on a refused credential (HTTP \(refusal.status), readError \(code)); waiting up to \(Int(Self.credentialRenewalGraceSeconds))s for new request headers", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #792 VOD pump died on a refused credential (HTTP \(refusal.status), readError \(code)); waiting up to \(Int(Self.credentialRenewalGraceSeconds))s for new request headers", category: .session)
         let sessionEpoch = sessionEpochSnapshot()
         BlockingWork.detached(priority: .userInitiated) { [weak self, weak deadProducer] in
             let deadline = Date().addingTimeInterval(Self.credentialRenewalGraceSeconds)
@@ -365,11 +365,11 @@ extension HLSVideoEngine {
             guard let self else { return }
             guard Self.meteredReviveStillOwed(sessionUnchanged: self.isSessionEpochCurrent(sessionEpoch),
                                               deadProducerInstalled: self.currentProducerIs(deadProducer)) else {
-                EngineLog.emit("[HLSVideoEngine] #792 credential wait ended: the dead producer was already replaced or the session stopped", category: .session); return
+                EngineLog.emitLazy("[HLSVideoEngine] #792 credential wait ended: the dead producer was already replaced or the session stopped", category: .session); return
             }
             if store.revision != refusal.revision { self.reviveAfterCredentialRenewal(refusal: refusal) }
             else {
-                EngineLog.emit("[HLSVideoEngine] #792 no new request headers within \(Int(Self.credentialRenewalGraceSeconds))s; publishing the refusal", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] #792 no new request headers within \(Int(Self.credentialRenewalGraceSeconds))s; publishing the refusal", category: .session)
                 self.surfaceCredentialRefusal(refusal)
             }
         }
@@ -383,11 +383,11 @@ extension HLSVideoEngine {
             return (ok, s.credentialReviveGate.attempts, s.credentialReviveGate.maxAttempts)
         }
         guard admitted else {
-            EngineLog.emit("[HLSVideoEngine] #792 renewed credentials refused again after \(attempts - 1) revives; publishing the refusal", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #792 renewed credentials refused again after \(attempts - 1) revives; publishing the refusal", category: .session)
             surfaceCredentialRefusal(refusal); return
         }
         let (anchor, idx) = consumerRecoveryTarget()
-        EngineLog.emit("[HLSVideoEngine] #792 request headers renewed after HTTP \(refusal.status); rebuilding the producer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #792 request headers renewed after HTTP \(refusal.status); rebuilding the producer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
         requestRestart(at: idx, authoritative: true)
     }
 
@@ -405,7 +405,7 @@ extension HLSVideoEngine {
     func fireMeteredRevive(at idx: Int, deadProducer: HLSSegmentProducer?, sessionEpoch: UInt64) {
         guard Self.meteredReviveStillOwed(sessionUnchanged: isSessionEpochCurrent(sessionEpoch),
                                           deadProducerInstalled: currentProducerIs(deadProducer)) else {
-            EngineLog.emit("[HLSVideoEngine] #377 metered revive at seg\(idx) skipped: the dead producer was already replaced or the session stopped during the backoff", category: .session); return
+            EngineLog.emitLazy("[HLSVideoEngine] #377 metered revive at seg\(idx) skipped: the dead producer was already replaced or the session stopped during the backoff", category: .session); return
         }
         requestRestart(at: idx, authoritative: true, reviving: (deadProducer, sessionEpoch))
     }
@@ -417,19 +417,19 @@ extension HLSVideoEngine {
             (s.segmentPlan, s.gateStarvationReviveGate.admit(), s.gateStarvationReviveGate.attempts, s.gateStarvationReviveGate.maxAttempts)
         }
         guard admitted else {
-            EngineLog.emit("[HLSVideoEngine] #169 VOD gate-starvation re-anchor cap reached (\(attempts) starved pumps, cap \(cap)); giving up (no keyframe at/after the plan boundary in this session)", category: .session); return false
+            EngineLog.emitLazy("[HLSVideoEngine] #169 VOD gate-starvation re-anchor cap reached (\(attempts) starved pumps, cap \(cap)); giving up (no keyframe at/after the plan boundary in this session)", category: .session); return false
         }
         guard let idx = Self.planSegmentIndex(forSourcePts: lastKeyPts, plan: plan) else {
-            EngineLog.emit("[HLSVideoEngine] #169 VOD gate starved to EOF but the dropped keyframe (pts=\(lastKeyPts)) maps to no plan segment; not re-anchoring", category: .session); return false
+            EngineLog.emitLazy("[HLSVideoEngine] #169 VOD gate starved to EOF but the dropped keyframe (pts=\(lastKeyPts)) maps to no plan segment; not re-anchoring", category: .session); return false
         }
-        EngineLog.emit("[HLSVideoEngine] #169 VOD gate starved to EOF at seg\(prod.anchoredBaseIndex): no keyframe at/after the plan boundary; re-anchoring on the last real keyframe (pts=\(lastKeyPts)) -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #169 VOD gate starved to EOF at seg\(prod.anchoredBaseIndex): no keyframe at/after the plan boundary; re-anchoring on the last real keyframe (pts=\(lastKeyPts)) -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
         requestRestart(at: idx, authoritative: true); return true
     }
 
     func handleAudioSampleEntryPrimeNeeded(_ prod: HLSSegmentProducer) {
         func fallbackToMuxerFailed() { if isLiveSession { handleLiveMuxerFailure(prod) } else { handleVODMuxerFailure() } }
         guard let prime = prod.capturedAudioMoovPrimeFrame, !prime.isEmpty else {
-            EngineLog.emit("[HLSVideoEngine] AE#222 first cut deferred but no audio frame was captured; falling back to the muxerFailed recovery", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#222 first cut deferred but no audio frame was captured; falling back to the muxerFailed recovery", category: .session)
             fallbackToMuxerFailed(); return
         }
         let (admitted, attempts, cap) = withSession { s -> (Bool, Int, Int) in
@@ -437,36 +437,36 @@ extension HLSVideoEngine {
             return (ok, s.audioSampleEntryPrimeGate.attempts, s.audioSampleEntryPrimeGate.maxAttempts)
         }
         guard admitted else {
-            EngineLog.emit("[HLSVideoEngine] AE#222 moov-prime rebuild cap reached (\(attempts) attempts, cap \(cap)); falling back to the muxerFailed recovery", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#222 moov-prime rebuild cap reached (\(attempts) attempts, cap \(cap)); falling back to the muxerFailed recovery", category: .session)
             fallbackToMuxerFailed(); return
         }
         if isLiveSession {
-            EngineLog.emit("[HLSVideoEngine] AE#222 rebuilding live producer in place with a \(prime.count) B audio moov prime (audio stream-copy preserved)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#222 rebuilding live producer in place with a \(prime.count) B audio moov prime (audio stream-copy preserved)", category: .session)
             BlockingWork.detached(priority: .userInitiated) { [weak self] in self?.rebuildLiveProducerInPlace(failed: prod) }; return
         }
         let (anchor, idx) = consumerRecoveryTarget()
-        EngineLog.emit("[HLSVideoEngine] AE#222 rebuilding producer + muxer with a \(prime.count) B audio moov prime at \(String(format: "%.2f", anchor))s -> seg\(idx) (audio stream-copy preserved)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] AE#222 rebuilding producer + muxer with a \(prime.count) B audio moov prime at \(String(format: "%.2f", anchor))s -> seg\(idx) (audio stream-copy preserved)", category: .session)
         requestRestart(at: idx, authoritative: true)
     }
 
     func handleVODMuxerFailure() {
         let currentCache = cache
         if currentCache?.storageExhausted == true, (currentCache?.totalStoredCount ?? 0) == 0 {
-            EngineLog.emit("[HLSVideoEngine] VOD muxerFailed on a full segment volume before any segment was stored; not reviving", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] VOD muxerFailed on a full segment volume before any segment was stored; not reviving", category: .session)
             surfaceVODSourceFailure(FFmpegErr.enospc, "Device storage is full: video segments cannot be written", kind: .storageExhausted); return
         }
         let (admitted, attempts, cap) = withSession { ($0.muxerFailureReviveGate.admit(), $0.muxerFailureReviveGate.attempts, $0.muxerFailureReviveGate.maxAttempts) }
         guard admitted else {
-            EngineLog.emit("[HLSVideoEngine] #99 VOD muxerFailed revive cap reached (\(attempts) failures, cap \(cap)); giving up (source not muxable in this session)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #99 VOD muxerFailed revive cap reached (\(attempts) failures, cap \(cap)); giving up (source not muxable in this session)", category: .session)
             if cache?.storageExhausted == true { surfaceVODSourceFailure(FFmpegErr.enospc, "Device storage is full: video segments cannot be written", kind: .storageExhausted) }
             else if let bridge = audioBridge?.feedStats, bridge.packetsEmitted == 0 {
-                EngineLog.emit("[HLSVideoEngine] AE#396 the moov was never buildable because the audio bridge emitted nothing this session: \(bridge.summary)", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] AE#396 the moov was never buildable because the audio bridge emitted nothing this session: \(bridge.summary)", category: .session)
                 surfaceVODSourceFailure(FFmpegErr.einval, "Audio could not be transcoded for playback", kind: .audioBridgeProducedNoOutput)
             } else { surfaceVODSourceFailure(FFmpegErr.einval, "Source audio cannot be muxed") }
             return
         }
         let (anchor, idx) = consumerRecoveryTarget()
-        EngineLog.emit("[HLSVideoEngine] #99 VOD pump died with muxerFailed; rebuilding producer + muxer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #99 VOD pump died with muxerFailed; rebuilding producer + muxer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(attempts)/\(cap))", category: .session)
         requestRestart(at: idx, authoritative: true)
     }
 
@@ -477,10 +477,10 @@ extension HLSVideoEngine {
             s.liveMuxerRebuildCycles = d.newBarrenCycles; s.lastMuxerRebuildSegmentCount = nextNow; return d
         }
         guard decision.proceed else {
-            EngineLog.emit("[HLSVideoEngine] live muxer died \(decision.newBarrenCycles) times with no new segment; halting production and requesting host retune", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live muxer died \(decision.newBarrenCycles) times with no new segment; halting production and requesting host retune", category: .session)
             provider?.markLiveProductionHalted(); onLiveSourceReset?(); return
         }
-        EngineLog.emit("[HLSVideoEngine] live pump died with muxerFailed; rebuilding producer in place at seg\(nextNow) (barren cycle \(decision.newBarrenCycles)/\(Self.maxLiveMuxerRebuildCycles))", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] live pump died with muxerFailed; rebuilding producer in place at seg\(nextNow) (barren cycle \(decision.newBarrenCycles)/\(Self.maxLiveMuxerRebuildCycles))", category: .session)
         BlockingWork.detached(priority: .userInitiated) { [weak self] in self?.rebuildLiveProducerInPlace(failed: prod) }
     }
 
@@ -490,7 +490,7 @@ extension HLSVideoEngine {
         let newProd: HLSSegmentProducer
         do { newProd = try makeProducer(baseIndex: nextIndex, liveReopenOutputEndSeconds: outputEnd) }
         catch {
-            EngineLog.emit("[HLSVideoEngine] live in-place producer rebuild failed (\(error)); halting production and requesting host retune", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live in-place producer rebuild failed (\(error)); halting production and requesting host retune", category: .session)
             prov.markLiveProductionHalted(); onLiveSourceReset?(); return
         }
         newProd.continueLiveReplayHistory(from: failed); newProd.firstSegmentDiscontinuous = true
@@ -502,17 +502,17 @@ extension HLSVideoEngine {
         }
         guard installed else { return }
         retireProducer(failed); newProd.start()
-        EngineLog.emit("[HLSVideoEngine] live producer rebuilt in place: continuing at seg\(nextIndex) (outputEnd=\(String(format: "%.1f", outputEnd))s)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] live producer rebuilt in place: continuing at seg\(nextIndex) (outputEnd=\(String(format: "%.1f", outputEnd))s)", category: .session)
     }
 
     // MARK: - Backpressure wedge recovery (#65, #358, #421)
 
     func handleBackpressureWedge() {
         guard let pos = currentPlaybackPositionProvider?() else {
-            EngineLog.emit("[HLSVideoEngine] #65 backpressure wedge but no AVPlayer position available; cannot re-anchor", category: .session); return
+            EngineLog.emitLazy("[HLSVideoEngine] #65 backpressure wedge but no AVPlayer position available; cannot re-anchor", category: .session); return
         }
         if let fold = provider?.consumerTargetFold, fold.folds >= Self.foldsProvingUnrecoverableGap {
-            EngineLog.emit("[HLSVideoEngine] #358 consumer is blocked on seg\(fold.index), which \(fold.folds) pumps have now folded away (no IRAP reaches its plan boundary). A re-anchor rebuilds the same gap, so the source cannot be played past it; failing instead of re-anchoring.", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #358 consumer is blocked on seg\(fold.index), which \(fold.folds) pumps have now folded away (no IRAP reaches its plan boundary). A re-anchor rebuilds the same gap, so the source cannot be played past it; failing instead of re-anchoring.", category: .session)
             surfaceVODSourceFailure(FFmpegErr.eio, "Source segment could not be produced"); return
         }
         let attempts = withSession { s -> Int in
@@ -520,19 +520,19 @@ extension HLSVideoEngine {
             s.lastWedgeReanchorPosition = pos; s.consecutiveWedgeReanchors += 1; return s.consecutiveWedgeReanchors
         }
         guard attempts <= Self.maxConsecutiveWedgeReanchors else {
-            EngineLog.emit("[HLSVideoEngine] #65 backpressure wedge re-anchor cap reached (\(attempts) consecutive at pos=\(String(format: "%.2f", pos))s); giving up (AVPlayer not resuming). Engine clock already reconciled by the seek-deadline path.", category: .session); return
+            EngineLog.emitLazy("[HLSVideoEngine] #65 backpressure wedge re-anchor cap reached (\(attempts) consecutive at pos=\(String(format: "%.2f", pos))s); giving up (AVPlayer not resuming). Engine clock already reconciled by the seek-deadline path.", category: .session); return
         }
         let anchor = AetherEngine.recoveryAnchorPosition(frozenPosition: pos, pendingSeekTarget: recoverySeekTargetProvider?(), currentRendered: pos)
         let idx = segmentIndexForPlaylistTime(anchor)
-        EngineLog.emit("[HLSVideoEngine] #65 backpressure wedge: re-anchoring producer to \(String(format: "%.2f", anchor))s -> seg\(idx)"
+        EngineLog.emitLazy("[HLSVideoEngine] #65 backpressure wedge: re-anchoring producer to \(String(format: "%.2f", anchor))s -> seg\(idx)"
             + (anchor != pos ? " (requested seek target; frozen clock \(String(format: "%.2f", pos))s)" : " (AVPlayer position)")
             + " (attempt \(attempts)/\(Self.maxConsecutiveWedgeReanchors))", category: .session)
         if Self.wedgeRepair(targetStored: provider?.hasStoredSegment(at: idx) ?? false) == .nudgeConsumerFirst {
-            EngineLog.emit("[HLSVideoEngine] #421 backpressure wedge with seg\(idx) already stored: the consumer is silent on content it can have, so nudging it before touching the producer (pos=\(String(format: "%.2f", anchor))s, attempt \(attempts)/\(Self.maxConsecutiveWedgeReanchors))", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #421 backpressure wedge with seg\(idx) already stored: the consumer is silent on content it can have, so nudging it before touching the producer (pos=\(String(format: "%.2f", anchor))s, attempt \(attempts)/\(Self.maxConsecutiveWedgeReanchors))", category: .session)
             onConsumerReengageNeeded?(anchor)
             afterGraceIfConsumerStaysSilent(capturedPosition: pos) { [weak self] _ in
                 guard let self else { return }
-                EngineLog.emit("[HLSVideoEngine] #421 nudge did not re-engage the consumer within \(Int(Self.consumerReengageGraceSeconds))s; re-anchoring producer to seg\(idx) after all", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] #421 nudge did not re-engage the consumer within \(Int(Self.consumerReengageGraceSeconds))s; re-anchoring producer to seg\(idx) after all", category: .session)
                 self.requestRestart(at: idx, authoritative: true)
             }
             return
@@ -540,7 +540,7 @@ extension HLSVideoEngine {
         requestRestart(at: idx, authoritative: true)
         afterGraceIfConsumerStaysSilent(capturedPosition: pos) { [weak self] freshPos in
             guard let self else { return }
-            EngineLog.emit("[HLSVideoEngine] #65 consumer re-engage: no segment fetch for \(Int(Self.consumerReengageGraceSeconds))s after wedge re-anchor (pos=\(String(format: "%.2f", freshPos))s"
+            EngineLog.emitLazy("[HLSVideoEngine] #65 consumer re-engage: no segment fetch for \(Int(Self.consumerReengageGraceSeconds))s after wedge re-anchor (pos=\(String(format: "%.2f", freshPos))s"
                 + (freshPos != pos ? ", wedge capture \(String(format: "%.2f", pos))s" : "") + "); asking host to nudge AVPlayer", category: .session)
             self.onConsumerReengageNeeded?(freshPos)
         }
@@ -560,7 +560,7 @@ extension HLSVideoEngine {
 
     private func notifyLiveSourceReset(replayRejected: Bool) {
         if replayRejected, let onLiveSourceReplayExhausted {
-            EngineLog.emit("[HLSVideoEngine] verified live replay recovery parked; host can retry with retained cache and history", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] verified live replay recovery parked; host can retry with retained cache and history", category: .session)
             onLiveSourceReplayExhausted()
         } else { onLiveSourceReset?() }
     }
@@ -581,11 +581,11 @@ extension HLSVideoEngine {
                 switch transport {
                 case .url:
                     let reopenURL = liveReopenURL?(sourceURL) ?? sourceURL
-                    if reopenURL != sourceURL { EngineLog.emit("[HLSVideoEngine] AE#1100 live reopen attempt \(attempt): on the URL the host handed over", category: .session) }
+                    if reopenURL != sourceURL { EngineLog.emitLazy("[HLSVideoEngine] AE#1100 live reopen attempt \(attempt): on the URL the host handed over", category: .session) }
                     try dem.open(url: reopenURL, extraHeaders: sourceHTTPHeaders, profile: openProfile.withRequestHeaders(requestHeaders).withLiveReopenURL(liveReopenURL), isLive: true)
                 case .customFactory:
                     guard let vend = customSourceReopenFactory?() else {
-                        EngineLog.emit("[HLSVideoEngine] #199 live reopen attempt \(attempt)/\(Self.liveReopenMaxAttempts): factory vended no reader", category: .session); continue
+                        EngineLog.emitLazy("[HLSVideoEngine] #199 live reopen attempt \(attempt)/\(Self.liveReopenMaxAttempts): factory vended no reader", category: .session); continue
                     }
                     freshReader = vend.reader
                     try dem.open(reader: vend.reader, formatHint: vend.formatHint, profile: openProfile, isLive: true)
@@ -593,18 +593,18 @@ extension HLSVideoEngine {
                 case .none: return
                 }
             } catch {
-                EngineLog.emit("[HLSVideoEngine] live reopen attempt \(attempt)/\(Self.liveReopenMaxAttempts) failed: \(error)", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] live reopen attempt \(attempt)/\(Self.liveReopenMaxAttempts) failed: \(error)", category: .session)
                 closeCandidate(); continue
             }
             guard dem.videoStreamIndex == videoStreamIndex else {
-                EngineLog.emit("[HLSVideoEngine] live reopen attempt \(attempt): video stream index changed (\(dem.videoStreamIndex) != \(videoStreamIndex)), retrying", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] live reopen attempt \(attempt): video stream index changed (\(dem.videoStreamIndex) != \(videoStreamIndex)), retrying", category: .session)
                 closeCandidate(); continue
             }
             if let audio = savedAudioConfig, sideAudioDemuxer == nil { applyLiveEmptyAACDefaultIfNeeded(dem, streamIndex: audio.sourceStreamIndex) }
             guard reopenedTrackLayoutMatches(dem, failedProducer: failedProducer) else {
                 closeCandidate()
                 if currentProducerIs(failedProducer) {
-                    EngineLog.emit("[HLSVideoEngine] live reopen track layout changed; requesting host negotiation", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] live reopen track layout changed; requesting host negotiation", category: .session)
                     escalateLiveReopenExhaustion(transport: transport, replayRejected: false)
                 }
                 return
@@ -614,7 +614,7 @@ extension HLSVideoEngine {
             case .retry: continue
             }
         }
-        EngineLog.emit("[HLSVideoEngine] live reopen FAILED after \(Self.liveReopenMaxAttempts) attempts; source considered permanently lost", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] live reopen FAILED after \(Self.liveReopenMaxAttempts) attempts; source considered permanently lost", category: .session)
         escalateLiveReopenExhaustion(transport: transport)
     }
 
@@ -622,7 +622,7 @@ extension HLSVideoEngine {
         let failed = withSession { s -> (ok: Bool, dem: Demuxer?) in s.producer === failedProducer ? (true, s.demuxer) : (false, nil) }
         guard failed.ok else { return false }
         failed.dem?.markClosed()
-        EngineLog.emit("[HLSVideoEngine] live source connection retired before reopen", category: .session); return true
+        EngineLog.emitLazy("[HLSVideoEngine] live source connection retired before reopen", category: .session); return true
     }
 
     func applyLiveEmptyAACDefaultIfNeeded(_ demuxer: Demuxer, streamIndex: Int32) {
@@ -634,7 +634,7 @@ extension HLSVideoEngine {
             if st.pointee.codecpar.pointee.profile < 0 { st.pointee.codecpar.pointee.profile = 1 }
             return true
         }
-        if repaired == true { EngineLog.emit("[HLSVideoEngine] audio: AAC stream had no codec parameters from the live probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)", category: .session) }
+        if repaired == true { EngineLog.emitLazy("[HLSVideoEngine] audio: AAC stream had no codec parameters from the live probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)", category: .session) }
     }
 
     func reopenedTrackLayoutMatches(_ dem: Demuxer, failedProducer: HLSSegmentProducer) -> Bool {
@@ -650,7 +650,7 @@ extension HLSVideoEngine {
         guard let pv = videoSig(previous), let nv = videoSig(dem), pv == nv else { return false }
         let checkFMP4 = customSourceReopenFactory != nil && (previous.isFragmentedMP4Container || dem.isFragmentedMP4Container)
         if checkFMP4, previous.withStream(at: videoStreamIndex, Self.codecConfigurationRecord) != dem.withStream(at: videoStreamIndex, Self.codecConfigurationRecord) {
-            EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 video configuration record changed", category: .session); return false
+            EngineLog.emitLazy("[HLSVideoEngine] live reopen: fMP4 video configuration record changed", category: .session); return false
         }
         guard let audio = snap.audio, !snap.hasSideAudio else { return true }
         let live = isLiveSession
@@ -663,7 +663,7 @@ extension HLSVideoEngine {
         }
         guard let pa = audioSig(previous), let na = audioSig(dem), pa == na else { return false }
         if checkFMP4, previous.withStream(at: audio.sourceStreamIndex, Self.codecConfigurationRecord) != dem.withStream(at: audio.sourceStreamIndex, Self.codecConfigurationRecord) {
-            EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 audio configuration changed", category: .session); return false
+            EngineLog.emitLazy("[HLSVideoEngine] live reopen: fMP4 audio configuration changed", category: .session); return false
         }
         return true
     }
@@ -685,7 +685,7 @@ extension HLSVideoEngine {
         do { newProd = try makeProducer(baseIndex: nextIndex, liveReopenOutputEndSeconds: outputEnd, demuxerOverride: dem) }
         catch {
             dem.close(); freshReader?.close()
-            EngineLog.emit("[HLSVideoEngine] live reopen attempt \(attempt): producer build failed (\(error))", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] live reopen attempt \(attempt): producer build failed (\(error))", category: .session)
             return .retry
         }
         newProd.continueLiveReplayHistory(from: failedProducer); newProd.firstSegmentDiscontinuous = true
@@ -709,7 +709,7 @@ extension HLSVideoEngine {
         retireProducer(failedProducer); retireDemuxer(swapped.oldDem); swapped.oldDem?.close()
         if freshReader != nil { swapped.oldReader?.close() }
         newProd.start()
-        EngineLog.emit("[HLSVideoEngine] live reopen succeeded on attempt \(attempt): continuing at seg\(nextIndex) (outputEnd=\(String(format: "%.1f", outputEnd))s)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] live reopen succeeded on attempt \(attempt): continuing at seg\(nextIndex) (outputEnd=\(String(format: "%.1f", outputEnd))s)", category: .session)
         return .done
     }
 }

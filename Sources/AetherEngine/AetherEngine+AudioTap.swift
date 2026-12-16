@@ -39,7 +39,7 @@ extension AetherEngine {
             stream = controller.makeStream { _ in }
         }
         if !controller.hasDeliverySource { controller.teardown() }
-        EngineLog.emit("[AetherEngine] audio tap installed (backend=\(playbackBackend.rawValue) channels=\(channels) live=\(controller.hasDeliverySource))", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] audio tap installed (backend=\(playbackBackend.rawValue) channels=\(channels) live=\(controller.hasDeliverySource))", category: .engine)
         return stream
     }
 
@@ -59,7 +59,7 @@ extension AetherEngine {
         guard let session = nativeVideoSession, let cache = session.cache,
               let provider = session.provider, let yield = controller.makeYield() else { return nil }
         guard session.audioPipelineDescription != nil else {
-            EngineLog.emit("[AudioTap] source has no audio track", category: .engine)
+            EngineLog.emitLazy("[AudioTap] source has no audio track", category: .engine)
             return nil
         }
         let decoder = AudioTapSegmentDecoder(channels: channels)

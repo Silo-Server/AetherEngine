@@ -77,7 +77,7 @@ enum MallocBlockCensus {
         let timer = DispatchSource.makeTimerSource(queue: queue), interval = 1.0 / pollHz
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(10))
         timer.setEventHandler { poll() }; watchTimer = timer; timer.resume()
-        EngineLog.emit("[AetherEngine] census trigger armed: threshold=\(thresholdMB)MB/poll poll=\(String(format: "%.1f", pollHz))Hz baseline=\(highWater >> 20)MB cap=\(triggerCaptureCap == 0 ? "none" : String(triggerCaptureCap))", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] census trigger armed: threshold=\(thresholdMB)MB/poll poll=\(String(format: "%.1f", pollHz))Hz baseline=\(highWater >> 20)MB cap=\(triggerCaptureCap == 0 ? "none" : String(triggerCaptureCap))", category: .engine)
     }
     static func stopTriggerWatch() { watchTimer?.cancel(); watchTimer = nil; watchQueue = nil }
 
@@ -87,9 +87,9 @@ enum MallocBlockCensus {
         guard now >= prev + thresholdBytes, triggerCaptureCap == 0 || triggerCaptures < triggerCaptureCap else { return }
         triggerCaptures += 1
         let detail = census().map { format($0, topBuckets: 4, growth: triggerGrowth) } ?? "census=unavailable"
-        EngineLog.emit("[AetherEngine] census trigger #\(triggerCaptures) jump=+\((now - prev) >> 20)MB sizeInUse=\(now >> 20)MB peak=\(max(now, highWater) >> 20)MB mallocBlocks=\(blocksInUse()) " + detail, category: .engine)
+        EngineLog.emitLazy("[AetherEngine] census trigger #\(triggerCaptures) jump=+\((now - prev) >> 20)MB sizeInUse=\(now >> 20)MB peak=\(max(now, highWater) >> 20)MB mallocBlocks=\(blocksInUse()) " + detail, category: .engine)
         if triggerCaptureCap > 0, triggerCaptures == triggerCaptureCap {
-            EngineLog.emit("[AetherEngine] census trigger cap reached (\(triggerCaptureCap)); further jumps are not captured, peak keeps updating", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] census trigger cap reached (\(triggerCaptureCap)); further jumps are not captured, peak keeps updating", category: .engine)
         }
     }
 }

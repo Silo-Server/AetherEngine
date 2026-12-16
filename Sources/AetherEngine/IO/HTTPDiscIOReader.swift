@@ -102,10 +102,10 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     static func takePrewarm(for url: URL, extraHeaders: [String: String], store: SourcePrewarmStore = .shared) -> PrewarmedSource? {
         guard let warm = store.take(for: url), warm.head.start == 0, !warm.head.isEmpty, warm.contentLength > 0 else { return nil }
         guard warm.requestHeaders == extraHeaders else {
-            EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): a warm exists for this URL but was fetched with different headers; opening cold (#647)", category: .demux)
+            EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): a warm exists for this URL but was fetched with different headers; opening cold (#647)", category: .demux)
             return nil
         }
-        EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): adopted a prewarmed source: head=\(warm.head.data.count)B tail=\(warm.tail?.data.count ?? 0)B of \(warm.contentLength)B (#647)", category: .demux)
+        EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): adopted a prewarmed source: head=\(warm.head.data.count)B tail=\(warm.tail?.data.count ?? 0)B of \(warm.contentLength)B (#647)", category: .demux)
         return warm
     }
     static func rangeHeader(offset: Int64, length: Int) -> String { "bytes=\(offset)-\(offset + Int64(length) - 1)" }
@@ -235,12 +235,12 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             if shouldAbort?() == true { return .unreachable }
             if let r, r.status == 206, let cr = r.contentRange, let total = parseContentRangeTotal(cr) { return .size(total) }
             if let r, r.status == 200 {
-                EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): server answered 200 to a range probe (hung up at the head); remote disc images need HTTP byte-range support.", category: .demux)
+                EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): server answered 200 to a range probe (hung up at the head); remote disc images need HTTP byte-range support.", category: .demux)
                 return r.answer == .ignored ? .ignoresRange : .unreachable
             }
             attempt += 1
             if attempt > maxRetries {
-                EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): range probe failed after \(attempt) attempt(s) (status=\(r.map { String($0.status) } ?? "no response")). Falling back to the streaming path.", category: .demux)
+                EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): range probe failed after \(attempt) attempt(s) (status=\(r.map { String($0.status) } ?? "no response")). Falling back to the streaming path.", category: .demux)
                 return .unreachable
             }
             Thread.sleep(forTimeInterval: min(0.25 * Double(attempt), 1.0))
@@ -323,6 +323,7 @@ final class ProgressiveRangeStream: @unchecked Sendable {
     private var window = ChunkedByteWindow()
     private var readOffset: Int64, frontier: Int64, requestEnd: Int64 = 0
     private var transfer: StreamingHTTPTransfer?, generation = 0
+    private var validator: (field: String, value: String)?
     private var parked = false, failures = 0, failed = false, closed = false
     private let startOffset: Int64, openedAt = ProcessInfo.processInfo.systemUptime
     private var ranges = 0, requestStartedAt: TimeInterval = 0, awaitingFirstByte = false
@@ -366,7 +367,7 @@ final class ProgressiveRangeStream: @unchecked Sendable {
             window.removeAll(); cond.broadcast(); return (current, line)
         }
         toCancel?.cancelTransfer()
-        if let summary { EngineLog.emit(summary, category: .demux) }
+        if let summary { EngineLog.emitLazy(summary, category: .demux) }
     }
     private func summaryLocked() -> String {
         let now = ProcessInfo.processInfo.systemUptime, held = heldTime + (parked ? now - parkedAt : 0)
@@ -389,14 +390,33 @@ final class ProgressiveRangeStream: @unchecked Sendable {
         req.httpMethod = "GET"
         req.setValue(HTTPDiscIOReader.rangeHeader(offset: start, length: Int(reqEnd - start)), forHTTPHeaderField: "Range")
         for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        if let validator { req.setValue(validator.value, forHTTPHeaderField: "If-Range") }
         final class RefusalBox: @unchecked Sendable { var reason: String? }
         let refusal = RefusalBox()
         let xfer = StreamingHTTPTransfer(
             extraHeaders: extraHeaders,
-            onResponse: { _, response in
-                guard let http = response as? HTTPURLResponse else { refusal.reason = "not HTTP"; return .cancel }
+            onResponse: { [weak self] _, response in
+                guard let self, let http = response as? HTTPURLResponse else { refusal.reason = "not HTTP"; return .cancel }
                 switch AVIOReader.rangeAnswer(http, requestedStart: start, requestedEnd: reqEnd - 1) {
-                case .honoured, .overWide: return .allow
+                case .honoured, .overWide:
+                    // Some servers ignore If-Range. Reject a different image even
+                    // when the server sends a correctly positioned partial response.
+                    let matches = self.cond.withLock {
+                        guard gen == self.generation, !self.closed else { return false }
+                        if let previous = self.validator {
+                            if let current = http.value(forHTTPHeaderField: previous.field), current != previous.value {
+                                self.failed = true
+                                self.cond.broadcast()
+                                return false
+                            }
+                        } else if let tag = http.value(forHTTPHeaderField: "ETag"), tag.hasPrefix("\"") {
+                            self.validator = ("ETag", tag)
+                        } else if let date = http.value(forHTTPHeaderField: "Last-Modified") {
+                            self.validator = ("Last-Modified", date)
+                        }
+                        return true
+                    }
+                    return matches ? .allow : .cancel
                 case .misplaced(let served): refusal.reason = "206 starts at \(served)"; return .cancel
                 case .ignored, .wholeFile: refusal.reason = "status \(http.statusCode) without the range"; return .cancel
                 case .unjudged: refusal.reason = "status \(http.statusCode)"; return .cancel
@@ -440,9 +460,9 @@ final class ProgressiveRangeStream: @unchecked Sendable {
                 return
             }
             failures += 1
-            if let refused { EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): streamed range at \(frontier) refused (\(refused)) (#1007)", category: .demux) }
+            if let refused { EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): streamed range at \(frontier) refused (\(refused)) (#1007)", category: .demux) }
             if failures > maxRetries {
-                EngineLog.emit("[HTTPDiscIOReader] \(url.lastPathComponent): streamed range at \(frontier) failed \(failures) time(s), giving up (#1007)", category: .demux)
+                EngineLog.emitLazy("[HTTPDiscIOReader] \(url.lastPathComponent): streamed range at \(frontier) failed \(failures) time(s), giving up (#1007)", category: .demux)
                 failLocked(); return
             }
             let delay = min(0.25 * Double(failures), 1.0), retryGen = generation

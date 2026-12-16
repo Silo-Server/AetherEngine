@@ -114,7 +114,7 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
         let started = DispatchTime.now()
         guard let read = readPayload(entries[index]), !shutDown else { return nil }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit("[IFrameRendition] read idx=\(index) bytes=\(read.count) ms=\(String(format: "%.0f", ms))", category: .session, level: .verbose)
+        EngineLog.emitLazy("[IFrameRendition] read idx=\(index) bytes=\(read.count) ms=\(String(format: "%.0f", ms))", category: .session, level: .verbose)
         cache.store(read, for: index)
         return read
     }
@@ -127,7 +127,7 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
             if isAbandoned() {
                 abandonedSkips += 1
                 if let sup = abandonedLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] skipped idx=\(index), its request was abandoned (\(abandonedSkips) so far, \(sup) since the last line)", category: .session)
+                    EngineLog.emitLazy("[IFrameRendition] skipped idx=\(index), its request was abandoned (\(abandonedSkips) so far, \(sup) since the last line)", category: .session)
                 }
                 return nil
             }
@@ -136,11 +136,11 @@ final class IFrameRendition: IFrameSegmentSource, @unchecked Sendable {
             else if let neighbour = cache.nearestIndex(to: index), let sub = cache.payload(for: neighbour) {
                 payload = sub
                 if let sup = failureLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] no keyframe for idx=\(index), serving idx=\(neighbour) in its place (\(sup) more since the last line)", category: .session)
+                    EngineLog.emitLazy("[IFrameRendition] no keyframe for idx=\(index), serving idx=\(neighbour) in its place (\(sup) more since the last line)", category: .session)
                 }
             } else {
                 if let sup = failureLog.shouldEmit(now: Date()) {
-                    EngineLog.emit("[IFrameRendition] no keyframe for idx=\(index) and nothing cached to stand in (\(sup) more since the last line)", category: .session)
+                    EngineLog.emitLazy("[IFrameRendition] no keyframe for idx=\(index) and nothing cached to stand in (\(sup) more since the last line)", category: .session)
                 }
                 return nil
             }
@@ -191,54 +191,78 @@ struct IFrameLogThrottle {
 
 /// Byte-capped on-disk LRU cache of raw keyframe payloads (AE#682).
 final class IFramePayloadCache: @unchecked Sendable {
-    private struct State: Sendable { var sizes: [Int: Int] = [:], recency: [Int] = [], totalBytes = 0 }
-    private let directory: URL, byteLimit: Int
-    private let stateLock = OSAllocatedUnfairLock(initialState: State())
+    private let directory: URL
+    private let byteLimit: Int
+    // A cached scrub can bypass the source reader gate. Keep the file and
+    // index under one lock so a stale miss cannot unlink a replacement.
+    private let lock = NSLock()
+    private var sizes: [Int: Int] = [:]
+    private var recency: [Int] = []
+    private var totalBytes = 0
 
-    init(directory: URL, byteLimit: Int = 64 * 1024 * 1024) { self.directory = directory; self.byteLimit = byteLimit }
-    private func url(_ index: Int) -> URL { directory.appendingPathComponent("payload-\(index).bin") }
+    init(directory: URL, byteLimit: Int = 64 * 1024 * 1024) {
+        self.directory = directory
+        self.byteLimit = byteLimit
+    }
 
-    private func forgetLocked(_ index: Int, in s: inout State) -> URL? {
-        guard let size = s.sizes.removeValue(forKey: index) else { return nil }
-        s.totalBytes -= size; s.recency.removeAll { $0 == index }; return url(index)
+    private func url(_ index: Int) -> URL {
+        directory.appendingPathComponent("payload-\(index).bin")
+    }
+
+    private func forgetLocked(_ index: Int) {
+        guard let size = sizes.removeValue(forKey: index) else { return }
+        totalBytes -= size
+        recency.removeAll { $0 == index }
+        try? FileManager.default.removeItem(at: url(index))
     }
 
     func payload(for index: Int) -> Data? {
-        guard stateLock.withLock({ $0.sizes[index] != nil }) else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard sizes[index] != nil else { return nil }
         guard let data = try? Data(contentsOf: url(index)), !data.isEmpty else {
-            if let dead = stateLock.withLock({ forgetLocked(index, in: &$0) }) { try? FileManager.default.removeItem(at: dead) }
+            forgetLocked(index)
             return nil
         }
-        stateLock.withLock { s in guard s.sizes[index] != nil else { return }; s.recency.removeAll { $0 == index }; s.recency.append(index) }
+        recency.removeAll { $0 == index }
+        recency.append(index)
         return data
     }
 
     func store(_ data: Data, for index: Int) {
+        // Eviction never takes the entry it makes room for, so one larger than the cap would stay
+        // over it. The caller serves such a payload uncached.
         guard !data.isEmpty, data.count <= byteLimit else { return }
+        lock.lock(); defer { lock.unlock() }
+        forgetLocked(index)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: url(index), options: .atomic)
-        } catch { return }
-        let evicted = stateLock.withLock { s -> [URL] in
-            if let prev = s.sizes.removeValue(forKey: index) { s.totalBytes -= prev; s.recency.removeAll { $0 == index } }
-            s.sizes[index] = data.count; s.totalBytes += data.count; s.recency.append(index)
-            var drop: [URL] = []
-            while s.totalBytes > byteLimit, let oldest = s.recency.first, oldest != index {
-                if let u = forgetLocked(oldest, in: &s) { drop.append(u) }
-            }
-            return drop
+        } catch {
+            return
         }
-        for u in evicted { try? FileManager.default.removeItem(at: u) }
+        sizes[index] = data.count
+        totalBytes += data.count
+        recency.append(index)
+        while totalBytes > byteLimit, let oldest = recency.first, oldest != index {
+            forgetLocked(oldest)
+        }
     }
 
     func nearestIndex(to index: Int) -> Int? {
-        stateLock.withLock { Array($0.sizes.keys) }
+        lock.lock(); defer { lock.unlock() }
+        return sizes.keys
             .filter { FileManager.default.fileExists(atPath: url($0).path) }
-            .min { a, b in let da = abs(a - index), db = abs(b - index); return da != db ? da < db : a < b }
+            .min { a, b in
+                let da = abs(a - index), db = abs(b - index)
+                return da != db ? da < db : a < b
+            }
     }
 
     func removeAll() {
-        stateLock.withLock { s in s.sizes.removeAll(); s.recency.removeAll(); s.totalBytes = 0 }
+        lock.lock(); defer { lock.unlock() }
+        sizes.removeAll()
+        recency.removeAll()
+        totalBytes = 0
         try? FileManager.default.removeItem(at: directory)
     }
 }
@@ -429,7 +453,7 @@ final class IFrameSideReader: @unchecked Sendable {
             return (coolDown, s.consecutiveFailures)
         }
         if let (coolDown, failures) = info {
-            EngineLog.emit("[IFrameSideReader] \(what); leaving the source alone for \(Int(coolDown))s (consecutive failures: \(failures))", category: .session)
+            EngineLog.emitLazy("[IFrameSideReader] \(what); leaving the source alone for \(Int(coolDown))s (consecutive failures: \(failures))", category: .session)
         }
     }
 
@@ -457,7 +481,7 @@ final class IFrameSideReader: @unchecked Sendable {
         }) else { drop(dem); return nil }
         if largest > 0 { dem.capSourceRangeSize(Self.rangeCap(largestKeyframe: largest)) }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        EngineLog.emit("[IFrameSideReader] opened in \(String(format: "%.0f", ms))ms", category: .session)
+        EngineLog.emitLazy("[IFrameSideReader] opened in \(String(format: "%.0f", ms))ms", category: .session)
         return (dem, index)
     }
 

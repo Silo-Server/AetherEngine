@@ -66,7 +66,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
         do {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         } catch {
-            EngineLog.emit("[SegmentCache] parked directory create failed at \(url.path): \(error)", category: .session)
+            EngineLog.emitLazy("[SegmentCache] parked directory create failed at \(url.path): \(error)", category: .session)
             return nil
         }
         return (url, SessionDirectoryLiveness.acquire(sessionDir: url, logPrefix: "[SegmentCache]"))
@@ -76,7 +76,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
 
     func finishAdoption(segments: Int, bytes: Int, frontier: Int) {
         release(removingDirectory: true, reason: nil)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SegmentCache] adopted \(segments) parked segment(s), \(bytes / (1 << 20)) MiB; "
             + "the producer starts at idx=\(frontier) (AE#1095)",
             category: .session)
@@ -94,7 +94,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
         if fd >= 0 { Darwin.close(fd) }
         if removingDirectory { try? FileManager.default.removeItem(at: segments.directory) }
         if let reason {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[SegmentCache] discarded the parked session (\(segments.files.count) segment(s), "
                 + "\(segments.totalBytes / (1 << 20)) MiB): \(reason) (AE#1095)",
                 category: .session)
@@ -134,7 +134,7 @@ final class ParkedSegmentSessionStore: @unchecked Sendable {
             atexit { ParkedSegmentSessionStore.shared.discard(reason: "the process is exiting") }
         }
         result.previous?.discard(reason: "replaced by a newer stop")
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SegmentCache] parked \(session.segments.files.count) segment(s), "
             + "\(session.totalBytes / (1 << 20)) MiB, for the next load of the same source (AE#1095)",
             category: .session)
@@ -274,7 +274,7 @@ extension SessionDirectoryLiveness {
             let removed = result.segments.removedCount + result.packetSpool.removedCount
             let failures = result.segments.failureCount + result.packetSpool.failureCount
             guard removed > 0 || failures > 0 else { return }
-            EngineLog.emit("[AetherEngine] AE#1148: stale sweep at load removed=\(removed) failures=\(failures)",
+            EngineLog.emitLazy("[AetherEngine] AE#1148: stale sweep at load removed=\(removed) failures=\(failures)",
                            category: .session)
         }
     }

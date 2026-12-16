@@ -10,7 +10,7 @@ extension AetherEngine {
         subtitleOCRArmedOrdinal = ordinal; subtitleOCRArmedStore = store; store.fillStarted()
         let language = ordinal < nativeSubtitleTrackTable.count ? nativeSubtitleTrackTable[ordinal].language : nil
         let session = nativeVideoSession
-        EngineLog.emit("[SubtitleOCR] worker armed: ordinal=\(ordinal) stream=\(streamIndex)", category: .engine)
+        EngineLog.emitLazy("[SubtitleOCR] worker armed: ordinal=\(ordinal) stream=\(streamIndex)", category: .engine)
         subtitleOCRWorkerTask = BlockingWork.detached(priority: .utility) { [weak self, weak session] in
             while !Task.isCancelled {
                 guard self != nil else { return }
@@ -83,7 +83,7 @@ extension AetherEngine {
             guard nativeSubtitleSelectGeneration == generation, currentAVPlayer?.currentItem === item else { return "superseded" }
             if !reported, Date() >= reportAt {
                 reported = true
-                EngineLog.emit("[AetherEngine] native subtitle OCR pre-fill still waiting after \(Int(Self.subtitleOCRPrefillReportSeconds))s: " + subtitleOCRCoverageState(ordinal: ordinal), category: .engine)
+                EngineLog.emitLazy("[AetherEngine] native subtitle OCR pre-fill still waiting after \(Int(Self.subtitleOCRPrefillReportSeconds))s: " + subtitleOCRCoverageState(ordinal: ordinal), category: .engine)
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
@@ -139,7 +139,7 @@ extension AetherEngine {
         let language = nativeSubtitleTrackTable[ordinal].language
         let session = nativeVideoSession
         subtitleOCRSidecarFillTask?.cancel()
-        EngineLog.emit("[SubtitleOCR] sidecar fill starting: track=\(id) packets=\(source.packetCount)", category: .engine)
+        EngineLog.emitLazy("[SubtitleOCR] sidecar fill starting: track=\(id) packets=\(source.packetCount)", category: .engine)
         store.fillStarted()
         subtitleOCRSidecarFillTask = BlockingWork.detached(priority: .utility) { [weak session] in
             defer { store.fillEnded() }
@@ -202,7 +202,7 @@ extension AetherEngine {
     private func noteFirstBitmapTextRead(_ read: SubtitleRecognizedText, after seconds: TimeInterval) {
         guard !bitmapTextFirstReadLogged else { return }
         bitmapTextFirstReadLogged = true
-        EngineLog.emit("[SubtitleOCR] overlay text: first cue read in \(String(format: "%.2f", seconds))s, lines=\(read.lines.count) level=\(read.level) language=\(read.language ?? "unpinned")", category: .engine)
+        EngineLog.emitLazy("[SubtitleOCR] overlay text: first cue read in \(String(format: "%.2f", seconds))s, lines=\(read.lines.count) level=\(read.level) language=\(read.language ?? "unpinned")", category: .engine)
     }
 
     func nextBitmapTextJob(pending: [BitmapTextJob], playhead: Double? = nil) -> BitmapTextJob? {

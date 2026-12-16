@@ -55,7 +55,7 @@ final class DoviFelComposer: @unchecked Sendable {
     private static let loggedNonZeroDeadzone = OSAllocatedUnfairLock(initialState: false)
     private static let onceLines = OSAllocatedUnfairLock(initialState: Set<String>())
     private static func logOnce(_ line: String, category: EngineLog.Category = .swPlayback) {
-        if onceLines.withLock({ $0.count < 64 && $0.insert(line).inserted }) { EngineLog.emit(line, category: category) }
+        if onceLines.withLock({ $0.count < 64 && $0.insert(line).inserted }) { EngineLog.emitLazy(line, category: category) }
     }
 
     private static let parseCountKey = "DoviFelComposer.parseRpuCount"
@@ -130,7 +130,7 @@ final class DoviFelComposer: @unchecked Sendable {
                     return try compile(device: device, source: DoviShaderSource.coreSource(includingInPlace: inPlace),
                                        inPlace: inPlace, allowExtraLibraryFallback: true)
                 } catch {
-                    EngineLog.emit("[DoviFelComposer] Metal shader compilation error: \(error)", category: .swPlayback)
+                    EngineLog.emitLazy("[DoviFelComposer] Metal shader compilation error: \(error)", category: .swPlayback)
                     throw error
                 }
             }
@@ -200,7 +200,7 @@ final class DoviFelComposer: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice() else { return false }
         let start = CFAbsoluteTimeGetCurrent()
         guard (try? SharedPipelines.getOrCreate(device: device)) != nil else { return false }
-        EngineLog.emit(String(format: "[DoviFelComposer] pipelines ready after %.1f ms (prewarm)",
+        EngineLog.emitLazy(String(format: "[DoviFelComposer] pipelines ready after %.1f ms (prewarm)",
                               (CFAbsoluteTimeGetCurrent() - start) * 1000), category: .swPlayback, level: .verbose)
         return true
     }
@@ -547,7 +547,7 @@ final class DoviFelComposer: @unchecked Sendable {
             if attempt < Self.outputPoolAttempts - 1 { Thread.sleep(forTimeInterval: Self.outputPoolRetryInterval) }
         }
         guard poolStatus == kCVReturnSuccess, let dst = outBuffer else {
-            EngineLog.emit("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer",
+            EngineLog.emitLazy("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer",
                            category: .swPlayback, level: .verbose)
             return nil
         }
@@ -606,7 +606,7 @@ final class DoviFelComposer: @unchecked Sendable {
                                              params: DoviMetalParams, frameIndex: UInt32 = 0,
                                              completion: @escaping @Sendable (InPlaceResult) -> Void) {
         guard beginInPlace(baseBuffer) else {
-            EngineLog.emit("[DoviFelComposer] in-place compose refused: the buffer is already being composed; frame dropped", category: .swPlayback)
+            EngineLog.emitLazy("[DoviFelComposer] in-place compose refused: the buffer is already being composed; frame dropped", category: .swPlayback)
             releaseInFlightSlot(); completion(.baseCorrupted); return
         }
         startComposeAsync(baseBuffer: baseBuffer, enhancementBuffer: enhancementBuffer, params: params,
@@ -726,7 +726,7 @@ final class DoviFelComposer: @unchecked Sendable {
             return mean
         }
         if let closed {
-            EngineLog.emit(Self.gpuTimeLine(mean: closed, frames: Self.gpuTimeWindow,
+            EngineLog.emitLazy(Self.gpuTimeLine(mean: closed, frames: Self.gpuTimeWindow,
                                             chroma444ThreadLimit: chroma444ThreadLimitForLog.withLock { $0 }),
                            category: .swPlayback, level: .verbose)
         }
@@ -922,7 +922,7 @@ final class DoviFelComposer: @unchecked Sendable {
             logOnce("[DoviFelComposer] \(label) vdr_in_max \(scaledMax) zero or out of range; dropping residual"); return disabled
         }
         if threshold != 0, loggedNonZeroDeadzone.withLock({ let first = !$0; $0 = true; return first }) {
-            EngineLog.emit("[DoviFelComposer] \(label) linear_deadzone_threshold = \(threshold) (non-zero)", category: .swPlayback)
+            EngineLog.emitLazy("[DoviFelComposer] \(label) linear_deadzone_threshold = \(threshold) (non-zero)", category: .swPlayback)
         }
         var params = DoviNlqParams()
         params.nlqMethod = .linear; params.nlqPivots = pivots; params.nlqShift = nlqShift

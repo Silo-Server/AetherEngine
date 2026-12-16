@@ -284,7 +284,7 @@ final class DisplayCriteriaController {
     }
 
     private nonisolated static func fmt2(_ v: Double) -> String { String(format: "%.2f", v) }
-    private nonisolated static func log(_ msg: String) { EngineLog.emit("[DisplayCriteria] \(msg)", category: .engine) }
+    private nonisolated static func log(_ msg: @autoclosure () -> String) { EngineLog.emitLazy("[DisplayCriteria] \(msg())", category: .engine) }
 
     init() {}
 
@@ -621,7 +621,10 @@ final class DisplayCriteriaController {
     }
     func reset() {
         guard didApply else { return }
-        defer { didApply = false; lastApplied = nil; preWriteRelation = nil }
+        // Both panel logging and the criteria write can synchronously call the host.
+        didApply = false
+        lastApplied = nil
+        preWriteRelation = nil
         guard let window = resolveWindow() else { return }
         logPanelReadout("before reset", window: window)
         window.avDisplayManager.preferredDisplayCriteria = nil
@@ -638,7 +641,7 @@ final class DisplayCriteriaController {
     /// Deliberately bypasses `observeHeadroom` so diagnostic readouts never latch routing proof.
     private func logPanelReadout(_ phase: String, window: UIWindow) {
         let dm = window.avDisplayManager
-        EngineLog.emit(Self.panelReadoutLine(
+        EngineLog.emitLazy(Self.panelReadoutLine(
             phase: phase, currentEDR: window.screen.currentEDRHeadroom, potentialEDR: window.screen.potentialEDRHeadroom,
             switching: dm.isDisplayModeSwitchInProgress, matching: dm.isDisplayCriteriaMatchingEnabled,
             hdrEligible: AVPlayer.eligibleForHDRPlayback, proven: panelProvenToEngageHDR,

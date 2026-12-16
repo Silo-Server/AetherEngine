@@ -25,11 +25,11 @@ enum SessionRebuildCoordinator {
     ) {
         let initial = readValue(engine)
         guard AetherEngine.audioDelayRecutIsPossible(state: engine.state, isLive: engine.isLive, liveWindow: engine.liveWindow) else {
-            EngineLog.emit("[AetherEngine] \(tag): \(label) = \(describe(initial)) stands, but this session cannot \(unavailableVerb) at the playhead (state=\(engine.state), live=\(engine.isLive)); it arrives at \(unavailableArrival)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): \(label) = \(describe(initial)) stands, but this session cannot \(unavailableVerb) at the playhead (state=\(engine.state), live=\(engine.isLive)); it arrives at \(unavailableArrival)", category: .engine)
             return
         }
         guard !isInFlight(slot, on: engine) else {
-            EngineLog.emit("[AetherEngine] \(tag): \(label) = \(describe(initial)) folded into the rebuild already in flight", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): \(label) = \(describe(initial)) folded into the rebuild already in flight", category: .engine)
             return
         }
         if let preCheck, !preCheck(engine, initial) { return }
@@ -41,7 +41,7 @@ enum SessionRebuildCoordinator {
             guard await perform(engine, delivered) else { return }
             while isChange(delivered, readValue(engine)) {
                 guard AetherEngine.audioDelayRecutIsPossible(state: engine.state, isLive: engine.isLive, liveWindow: engine.liveWindow) else {
-                    EngineLog.emit("[AetherEngine] \(tag): \(label) = \(describe(readValue(engine))) was asked for while the last rebuild ran and this session can no longer \(unavailableVerb) (state=\(engine.state)); it arrives at \(unavailableArrival)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] \(tag): \(label) = \(describe(readValue(engine))) was asked for while the last rebuild ran and this session can no longer \(unavailableVerb) (state=\(engine.state)); it arrives at \(unavailableArrival)", category: .engine)
                     return
                 }
                 delivered = readValue(engine)
@@ -55,18 +55,18 @@ enum SessionRebuildCoordinator {
         actionVerb: String, arrivalOnRefusal: String, arrivalOnFailure: String, stopOnFailure: Bool
     ) async -> Bool {
         if let refusal = engine.sessionReloadRefusal {
-            EngineLog.emit("[AetherEngine] \(tag): \(label) = \(valueDescription) stands, but this session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at \(arrivalOnRefusal)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): \(label) = \(valueDescription) stands, but this session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at \(arrivalOnRefusal)", category: .engine)
             return !stopOnFailure
         }
         do {
             try await engine.reloadAtCurrentPosition()
-            EngineLog.emit("[AetherEngine] \(tag): \(actionVerb) at the playhead with \(label) \(valueDescription)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): \(actionVerb) at the playhead with \(label) \(valueDescription)", category: .engine)
             return true
         } catch is CancellationError {
-            EngineLog.emit("[AetherEngine] \(tag): the \(actionVerb) was superseded by a newer load, which reads the \(label) in force", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): the \(actionVerb) was superseded by a newer load, which reads the \(label) in force", category: .engine)
             return !stopOnFailure
         } catch {
-            EngineLog.emit("[AetherEngine] \(tag): the \(actionVerb) failed (\(error)); the \(label) \(valueDescription) stands and arrives at \(arrivalOnFailure)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] \(tag): the \(actionVerb) failed (\(error)); the \(label) \(valueDescription) stands and arrives at \(arrivalOnFailure)", category: .engine)
             return !stopOnFailure
         }
     }
@@ -93,21 +93,21 @@ extension AetherEngine {
     public func setAudioDelay(_ seconds: Double) {
         let clamped = AudioDelayPolicy.clamp(seconds)
         if AudioDelayPolicy.isOutOfRange(seconds) {
-            EngineLog.emit("[AetherEngine] AE#464: audio delay \(Self.ms(seconds)) is outside +/-\(Self.ms(AudioDelayPolicy.maxAbsSeconds)); using \(Self.ms(clamped))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#464: audio delay \(Self.ms(seconds)) is outside +/-\(Self.ms(AudioDelayPolicy.maxAbsSeconds)); using \(Self.ms(clamped))", category: .engine)
         }
         guard AudioDelayPolicy.isChange(from: loadedOptions.audioDelaySeconds, to: clamped) else { return }
         setLoadedAudioDelay(clamped)
         guard state != .loading else {
-            EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) set while the session is being rebuilt; the load in flight reads it from the options and delivers it", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) set while the session is being rebuilt; the load in flight reads it from the options and delivers it", category: .engine)
             return
         }
         let route = videoRoute
         switch AudioDelayPolicy.application(for: route) {
         case .unavailable:
-            EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)), kept for the next load: this session's audio timestamps are not the engine's to move (route=\(route.rawValue))", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)), kept for the next load: this session's audio timestamps are not the engine's to move (route=\(route.rawValue))", category: .engine)
         case .sampleTimestamps:
             softwareHost?.setAudioDelay(clamped)
-            EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the software path", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the software path", category: .engine)
             SessionRebuildCoordinator.coalesceSettingRebuild(
                 on: self, tag: "AE#464", label: "audio delay", slot: .audioDelay,
                 readValue: { $0.loadedOptions.audioDelaySeconds }, isChange: { AudioDelayPolicy.isChange(from: $0, to: $1) },
@@ -115,7 +115,7 @@ extension AetherEngine {
                 perform: { engine, _ -> Bool in await engine.seek(to: engine.positionForSessionRebuild, origin: .host); return true })
         case .segmentTimestamps:
             nativeVideoSession?.audioDelaySeconds = clamped
-            EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the loopback path", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the loopback path", category: .engine)
             SessionRebuildCoordinator.coalesceSettingRebuild(
                 on: self, tag: "AE#464", label: "audio delay", slot: .audioDelay,
                 readValue: { $0.loadedOptions.audioDelaySeconds }, isChange: { AudioDelayPolicy.isChange(from: $0, to: $1) },
@@ -145,13 +145,13 @@ extension AetherEngine {
         guard next != previous else { return }
         setLoadedAudioShaping(next); recomputeAudioShapingState()
         guard next.isActive || previous.isActive else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary) stored; nothing in it is active, so the session keeps its pipeline", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary) stored; nothing in it is active, so the session keeps its pipeline", category: .engine); return
         }
         guard state != .loading else {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary) set while the session is being rebuilt; the load in flight reads it from the options", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary) set while the session is being rebuilt; the load in flight reads it from the options", category: .engine); return
         }
         if videoRoute == .remoteBypass || audioAVPlayerActive || playbackBackend == .none {
-            EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(next.summary), kept for the next load: this session's audio is not decoded by the engine (route=\(videoRoute.rawValue))", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(next.summary), kept for the next load: this session's audio is not decoded by the engine (route=\(videoRoute.rawValue))", category: .engine); return
         }
         SessionRebuildCoordinator.coalesceSettingRebuild(
             on: self, tag: "AE#923", label: "audio shaping", slot: .audioShaping,
@@ -159,7 +159,7 @@ extension AetherEngine {
             unavailableVerb: "rebuild", unavailableArrival: "the next rebuild",
             preCheck: { engine, value -> Bool in
                 if let refusal = engine.sessionReloadRefusal {
-                    EngineLog.emit("[AetherEngine] AE#923: audio shaping = \(value.summary) stands, but this session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at the next load", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] AE#923: audio shaping = \(value.summary) stands, but this session cannot be rebuilt in place (\(refusal.rawValue)); it arrives at the next load", category: .engine)
                     return false
                 }
                 return true
@@ -198,7 +198,7 @@ extension AetherEngine {
         let interlaceBefore = interlaceRouteReceiverAtLoad, transcodeBefore = transcodeRouteReceiverAtLoad
         if interlaceBefore != nil { interlaceRouteReceiverAtLoad = receiverNow }
         if transcodeBefore != nil { transcodeRouteReceiverAtLoad = receiverNow }
-        EngineLog.emit(transcodeBefore != nil
+        EngineLog.emitLazy(transcodeBefore != nil
             ? "[AirPlay] a video receiver \(receiverNow ? "now holds" : "let go of") the route; reloading \(receiverNow ? "onto the transcode route so it gets the picture" : "off the transcode route")"
             : "[AirPlay] AE#1070 interlaced H.264: a video receiver \(receiverNow ? "now holds" : "let go of") the route; reloading onto the \(receiverNow ? "native route so it gets the picture" : "software deinterlacer")",
             category: .engine)
@@ -210,7 +210,7 @@ extension AetherEngine {
                                                                receiverAtLoadNow: self.airPlayRouteReceiverAtLoad, receiverNow: receiverNow) {
                     self.interlaceRouteReceiverAtLoad = interlaceBefore; self.transcodeRouteReceiverAtLoad = transcodeBefore
                 }
-                EngineLog.emit("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
             }
         }
         #endif
@@ -260,7 +260,7 @@ extension AetherEngine {
             message: "an H.264 HDR source plays the media playlist to a panel in SDR, which AVPlayer shows in wrong colours on this platform",
             positionSeconds: positionForSessionRebuild)
         guard SoftwarePathEscalation.shouldEscalate(errorDomain: request.domain, availability: currentEscalationAvailability) else {
-            EngineLog.emit("[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not on offer for this session, so it stays on the media playlist", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not on offer for this session, so it stays on the media playlist", category: .engine)
             return false
         }
         Task { @MainActor [weak self] in await self?.escalateToSoftwarePath(request, expectedGeneration: expectedGeneration) }
@@ -269,7 +269,7 @@ extension AetherEngine {
 
     @MainActor func escalateToSoftwarePath(_ request: SoftwarePathEscalation.Request, expectedGeneration: UInt64) async {
         guard loadGeneration == expectedGeneration else {
-            EngineLog.emit("[AetherEngine] #561 escalation dropped: the session it was raised for has ended", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] #561 escalation dropped: the session it was raised for has ended", category: .engine); return
         }
         var availability = currentEscalationAvailability; availability.rebuildPossible = true
         guard SoftwarePathEscalation.shouldEscalate(errorDomain: request.domain, availability: availability),
@@ -283,21 +283,21 @@ extension AetherEngine {
             verdict = "an H.264 HDR source plays the media playlist to a panel in SDR (code=\(request.code)), which shows it in wrong colours here"
         default: verdict = "AVPlayer refused the media (\(request.domain)/\(request.code))"
         }
-        EngineLog.emit("[AetherEngine] #561 \(verdict) at \(String(format: "%.2f", resumesAt))s; rebuilding this session on the software path, which decodes it with libavcodec instead\(duringStartup ? " (the waiting load follows it)" : ""): \(request.message)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] #561 \(verdict) at \(String(format: "%.2f", resumesAt))s; rebuilding this session on the software path, which decodes it with libavcodec instead\(duringStartup ? " (the waiting load follows it)" : ""): \(request.message)", category: .engine)
         softwarePathEscalations.send(SoftwarePathEscalationEvent(absorbedFailure: absorbed, positionSeconds: resumesAt, duringStartup: duringStartup))
 
         await SessionRebuildCoordinator.runTakeoverRebuild(
             on: self, expectedGeneration: nil, applying: { $0.preferredDecodePath = .software },
-            onSuccess: { EngineLog.emit("[AetherEngine] #561 rebuilt on the software path", category: .engine) },
-            onSuperseded: { EngineLog.emit("[AetherEngine] #561 software rebuild superseded; nothing to surface", category: .engine) },
+            onSuccess: { EngineLog.emitLazy("[AetherEngine] #561 rebuilt on the software path", category: .engine) },
+            onSuperseded: { EngineLog.emitLazy("[AetherEngine] #561 software rebuild superseded; nothing to surface", category: .engine) },
             onFailure: { error in
                 guard self.loadGeneration == expectedGeneration else {
-                    EngineLog.emit("[AetherEngine] #561 the software rebuild failed after its teardown (\(error)); its own failure is the one surfaced", category: .engine); return
+                    EngineLog.emitLazy("[AetherEngine] #561 the software rebuild failed after its teardown (\(error)); its own failure is the one surfaced", category: .engine); return
                 }
                 if request.domain == SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain {
-                    EngineLog.emit("[AetherEngine] #561 the software path cannot serve this session (\(error)); it stays on the media playlist", category: .engine); return
+                    EngineLog.emitLazy("[AetherEngine] #561 the software path cannot serve this session (\(error)); it stays on the media playlist", category: .engine); return
                 }
-                EngineLog.emit("[AetherEngine] #561 the software path cannot serve this session (\(error)); surfacing the original failure", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] #561 the software path cannot serve this session (\(error)); surfacing the original failure", category: .engine)
                 self.publishError(absorbed)
             })
     }
@@ -330,15 +330,15 @@ extension AetherEngine {
 
     @MainActor func fallBackToTwoDimensional(_ message: String, expectedGeneration: UInt64) async {
         guard loadGeneration == expectedGeneration else {
-            EngineLog.emit("[AetherEngine] stereo fallback dropped: the session it was raised for has ended", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] stereo fallback dropped: the session it was raised for has ended", category: .engine); return
         }
-        EngineLog.emit("[AetherEngine] stereo: AVPlayer refused the 3D session at startup; rebuilding it in 2D: \(message)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] stereo: AVPlayer refused the 3D session at startup; rebuilding it in 2D: \(message)", category: .engine)
         await SessionRebuildCoordinator.runTakeoverRebuild(
             on: self, expectedGeneration: expectedGeneration, applying: { $0.stereoPresentation = .mono },
-            onSuccess: { EngineLog.emit("[AetherEngine] stereo: rebuilt in 2D", category: .engine) },
-            onSuperseded: { EngineLog.emit("[AetherEngine] stereo: 2D rebuild superseded; nothing to surface", category: .engine) },
+            onSuccess: { EngineLog.emitLazy("[AetherEngine] stereo: rebuilt in 2D", category: .engine) },
+            onSuperseded: { EngineLog.emitLazy("[AetherEngine] stereo: 2D rebuild superseded; nothing to surface", category: .engine) },
             onFailure: { error in
-                EngineLog.emit("[AetherEngine] stereo: the 2D rebuild failed (\(error)); surfacing the original failure", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] stereo: the 2D rebuild failed (\(error)); surfacing the original failure", category: .engine)
                 self.publishError(NativeAVPlayerHost.itemFailureInfo(desc: message, itemError: nil))
             })
     }
@@ -349,14 +349,14 @@ extension AetherEngine {
 
     @MainActor func dropUndecodableLiveAudio(streamIndex: Int32, bridgeSummary: String) async {
         guard undecodableLiveAudioStreamIndices.insert(streamIndex).inserted else {
-            EngineLog.emit("[AetherEngine] AE#641 stream \(streamIndex) is already marked undecodable (\(bridgeSummary)); the session is already video-only for it", category: .engine); return
+            EngineLog.emitLazy("[AetherEngine] AE#641 stream \(streamIndex) is already marked undecodable (\(bridgeSummary)); the session is already video-only for it", category: .engine); return
         }
-        EngineLog.emit("[AetherEngine] AE#641 the live audio bridge decoded nothing from stream \(streamIndex) (\(bridgeSummary)); rebuilding the session video-only instead of serving an audio track that will never be filled", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] AE#641 the live audio bridge decoded nothing from stream \(streamIndex) (\(bridgeSummary)); rebuilding the session video-only instead of serving an audio track that will never be filled", category: .engine)
         await SessionRebuildCoordinator.runTakeoverRebuild(
             on: self, expectedGeneration: nil, applying: { _ in },
-            onSuccess: { EngineLog.emit("[AetherEngine] AE#641 rebuilt video-only, audio delivery = \(self.audioDelivery.rawValue)", category: .engine) },
-            onSuperseded: { EngineLog.emit("[AetherEngine] AE#641 video-only rebuild superseded; nothing to do", category: .engine) },
-            onFailure: { error in EngineLog.emit("[AetherEngine] AE#641 video-only rebuild refused (\(error)); the session keeps its silent audio track", category: .engine) })
+            onSuccess: { EngineLog.emitLazy("[AetherEngine] AE#641 rebuilt video-only, audio delivery = \(self.audioDelivery.rawValue)", category: .engine) },
+            onSuperseded: { EngineLog.emitLazy("[AetherEngine] AE#641 video-only rebuild superseded; nothing to do", category: .engine) },
+            onFailure: { error in EngineLog.emitLazy("[AetherEngine] AE#641 video-only rebuild refused (\(error)); the session keeps its silent audio track", category: .engine) })
     }
 }
 
@@ -366,9 +366,9 @@ extension AetherEngine {
     func urlForLiveReopen(of url: URL, site: String) -> URL {
         guard loadedOptions.isLive, !isCustomSource, let provider = liveReopenURL else { return url }
         guard let fresh = provider(url) else {
-            EngineLog.emit("[AetherEngine] AE#1100 \(site): liveReopenURL kept the loaded URL", category: .session); return url
+            EngineLog.emitLazy("[AetherEngine] AE#1100 \(site): liveReopenURL kept the loaded URL", category: .session); return url
         }
-        EngineLog.emit("[AetherEngine] AE#1100 \(site): reopening the live source on the URL the host handed over", category: .session)
+        EngineLog.emitLazy("[AetherEngine] AE#1100 \(site): reopening the live source on the URL the host handed over", category: .session)
         return fresh
     }
 
@@ -384,14 +384,14 @@ extension AetherEngine {
     @discardableResult
     public func updateRequestHeaders(_ headers: [String: String]) -> RequestHeaderUpdateOutcome {
         guard let url = loadedURL else {
-            EngineLog.emit("[AetherEngine] AE#792: request headers not updated, no active session", category: .engine); return .noActiveSession
+            EngineLog.emitLazy("[AetherEngine] AE#792: request headers not updated, no active session", category: .engine); return .noActiveSession
         }
         setLoadedHTTPHeaders(headers); sessionRequestHeaders.replace(headers)
         let outcome = RequestHeaderUpdateOutcome.forSession(
             isCustomSource: isCustomSource && (customReader as? HLSLiveIngestReader)?.followsSessionHeaders != true,
             isDiscImage: !isCustomSource && (Demuxer.isDiscImageURL(url) || DASHSourceOpener.isKnownManifest(url)),
             route: videoRoute, audioRequestsOwnedByAVFoundation: audioSessionRequestsOwnedByAVFoundation)
-        EngineLog.emit("[AetherEngine] AE#792: request headers replaced (\(headers.keys.sorted().joined(separator: ", "))): "
+        EngineLog.emitLazy("[AetherEngine] AE#792: request headers replaced (\(headers.keys.sorted().joined(separator: ", "))): "
             + (outcome == .appliedToLiveRequests ? "live, the next source request carries them" : "installed for the next rebuild, this session's requests are fixed at load"), category: .engine)
         return outcome
     }
@@ -450,7 +450,7 @@ extension AetherEngine {
         guard !alternates.isEmpty, let primary = provider.masterAudioRendition else { return }
         let servedID = Int(session.activeAudioSourceStreamIndex), primaryName = primary.name
         let declared = [AudioRenditionChoice(trackID: servedID, language: primary.language, name: primaryName, channels: 0)] + alternates
-        EngineLog.emit("[AetherEngine] AE#1049 audio menu: served=\(servedID) alternates=\(alternates.map { "\($0.trackID):\($0.name)" })", category: .session)
+        EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: served=\(servedID) alternates=\(alternates.map { "\($0.trackID):\($0.name)" })", category: .session)
         whenNativeHostReady(host, tag: "audioMenu", item: item) { [weak self] in
             guard let self else { return }
             self.audioMenuPickTask = Task { @MainActor [weak self] in
@@ -461,7 +461,7 @@ extension AetherEngine {
                 for option in group.options where await Self.renditionName(of: option) == primaryName { servedOption = option; break }
                 guard !Task.isCancelled, self.currentAVPlayer?.currentItem === item else { return }
                 if let served = servedOption, item.currentMediaSelection.selectedMediaOption(in: group) != served {
-                    EngineLog.emit("[AetherEngine] AE#1049 audio menu: item came up on \"\(item.currentMediaSelection.selectedMediaOption(in: group)?.displayName ?? "nil")\", selecting the served \"\(primaryName)\"", category: .session)
+                    EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: item came up on \"\(item.currentMediaSelection.selectedMediaOption(in: group)?.displayName ?? "nil")\", selecting the served \"\(primaryName)\"", category: .session)
                     item.select(served, in: group)
                 }
                 let itemBox = UncheckedSendable(item)
@@ -487,10 +487,10 @@ extension AetherEngine {
         let language = selected.extendedLanguageTag
         let rank = group.options.prefix { $0 != selected }.filter { Self.languageMatches($0.extendedLanguageTag, language ?? "") }.count
         guard let trackID = Self.audioMenuTrackID(selectedName: selectedName, selectedLanguage: language, rankInLanguage: rank, declared: declared) else {
-            EngineLog.emit("[AetherEngine] AE#1049 audio menu: pick \"\(selected.displayName)\" lang=\(language ?? "nil") matches no declared track, ignored", category: .session); return
+            EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: pick \"\(selected.displayName)\" lang=\(language ?? "nil") matches no declared track, ignored", category: .session); return
         }
         guard trackID != servedID else { return }
-        EngineLog.emit("[AetherEngine] AE#1049 audio menu: viewer picked \"\(selected.displayName)\", switching to stream \(trackID)", category: .session)
+        EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: viewer picked \"\(selected.displayName)\", switching to stream \(trackID)", category: .session)
         selectAudioTrack(index: trackID)
     }
 
@@ -520,7 +520,7 @@ extension AetherEngine {
                 let options = (group?.options ?? []).map { AudibleSelectionReadback.Option(displayName: $0.displayName, languageTag: $0.extendedLanguageTag) }
                 let selected = group.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
                     .map { AudibleSelectionReadback.Option(displayName: $0.displayName, languageTag: $0.extendedLanguageTag) }
-                EngineLog.emit(AudibleSelectionReadback.line(served: served, declaredUntagged: declaredUntagged, servingMaster: servingMaster,
+                EngineLog.emitLazy(AudibleSelectionReadback.line(served: served, declaredUntagged: declaredUntagged, servingMaster: servingMaster,
                                                              groupPresent: group != nil, options: options, selected: selected), category: .session)
             }
         }

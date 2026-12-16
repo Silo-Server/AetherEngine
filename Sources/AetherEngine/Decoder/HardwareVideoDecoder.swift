@@ -146,7 +146,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         pixelAspectRatio = Self.resolvePixelAspectRatio(
             bitstream: codecpar.pointee.sample_aspect_ratio, container: stream.pointee.sample_aspect_ratio, width: width, height: height)
         if let sar = pixelAspectRatio, logsOpen {
-            EngineLog.emit("[HWDecoder] SAR \(sar.num):\(sar.den) on \(width)x\(height) (bitstream=\(codecpar.pointee.sample_aspect_ratio.num):\(codecpar.pointee.sample_aspect_ratio.den) container=\(stream.pointee.sample_aspect_ratio.num):\(stream.pointee.sample_aspect_ratio.den))", category: .swPlayback)
+            EngineLog.emitLazy("[HWDecoder] SAR \(sar.num):\(sar.den) on \(width)x\(height) (bitstream=\(codecpar.pointee.sample_aspect_ratio.num):\(codecpar.pointee.sample_aspect_ratio.den) container=\(stream.pointee.sample_aspect_ratio.num):\(stream.pointee.sample_aspect_ratio.den))", category: .swPlayback)
         }
         if codecpar.pointee.codec_id == AV_CODEC_ID_AV1, !Self.canDecodeAV1InHardware {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
@@ -199,7 +199,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard createdStatus == noErr else { unmanaged.release(); throw VideoDecoderError.sessionCreationFailed(status: createdStatus) }
         attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
         if logsOpen {
-            EngineLog.emit("[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
+            EngineLog.emitLazy("[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
                            + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
                            + "\(use10Bit ? "10-bit" : "8-bit") transfer=\(codecpar.pointee.color_trc.rawValue)", category: .swPlayback)
         }
@@ -243,7 +243,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             return noErr
         }
         guard createdStatus == noErr else { unmanaged.release(); throw VideoDecoderError.sessionCreationFailed(status: createdStatus) }
-        if logsOpen { EngineLog.emit("[HardwareVideoDecoder] opened secondary HEVC \(width)x\(height) 10-bit from parameter sets", category: .swPlayback) }
+        if logsOpen { EngineLog.emitLazy("[HardwareVideoDecoder] opened secondary HEVC \(width)x\(height) 10-bit from parameter sets", category: .swPlayback) }
     }
 
     private func makeSession(formatDescription: CMVideoFormatDescription, refCon: Unmanaged<RefConBox>) -> (session: VTDecompressionSession?, status: OSStatus) {
@@ -268,11 +268,11 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let created = makeSession(formatDescription: formatDescription, refCon: refConBox)
             guard let fresh = created.session else {
                 sessionLost = true
-                EngineLog.emit("[HardwareVideoDecoder] AE#739 session rebuild refused (status \(created.status))", category: .swPlayback)
+                EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session rebuild refused (status \(created.status))", category: .swPlayback)
                 return false
             }
             session = fresh; beginSessionLocked(); sessionLost = false; awaitingKeyframe = true; droppedAwaitingKeyframe = 0
-            EngineLog.emit("[HardwareVideoDecoder] AE#739 session rebuilt", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session rebuilt", category: .swPlayback)
             return true
         }
     }
@@ -302,9 +302,9 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let oldW = width, oldH = height
             if replaceSessionLocked(
                 old: old, refCon: refConBox, width: size.width, height: size.height, extensions: formatExtensions,
-                descriptionFailed: { EngineLog.emit("[HardwareVideoDecoder] VP9 resize to \(size.width)x\(size.height): format description failed (\($0))", category: .swPlayback) },
-                sessionRefused: { EngineLog.emit("[HardwareVideoDecoder] VP9 resize to \(size.width)x\(size.height): session refused (\($0)), keeping \(oldW)x\(oldH)", category: .swPlayback) }
-            ) { EngineLog.emit("[HardwareVideoDecoder] VP9 key frame resizes \(oldW)x\(oldH) -> \(size.width)x\(size.height), session rebuilt", category: .swPlayback) }
+                descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] VP9 resize to \(size.width)x\(size.height): format description failed (\($0))", category: .swPlayback) },
+                sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] VP9 resize to \(size.width)x\(size.height): session refused (\($0)), keeping \(oldW)x\(oldH)", category: .swPlayback) }
+            ) { EngineLog.emitLazy("[HardwareVideoDecoder] VP9 key frame resizes \(oldW)x\(oldH) -> \(size.width)x\(size.height), session rebuilt", category: .swPlayback) }
         }
     }
 
@@ -393,12 +393,12 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         #if DEBUG
         onSubmittedToVideoToolboxForTesting?()
         #endif
-        if let recovered { EngineLog.emit("[HardwareVideoDecoder] AE#739 recovered at keyframe pts=\(packet.pointee.pts) after dropping \(recovered) packet(s)", category: .swPlayback) }
+        if let recovered { EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 recovered at keyframe pts=\(packet.pointee.pts) after dropping \(recovered) packet(s)", category: .swPlayback) }
         if lostNow {
-            EngineLog.emit("[HardwareVideoDecoder] AE#739 session invalidated by the system (\(decodeStatus)) at pts=\(packet.pointee.pts); dropping video until it is rebuilt", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session invalidated by the system (\(decodeStatus)) at pts=\(packet.pointee.pts); dropping video until it is rebuilt", category: .swPlayback)
             onSessionLost?()
         } else if decodeStatus != noErr {
-            EngineLog.emit("[HardwareVideoDecoder] decode error \(decodeStatus) at pts=\(packet.pointee.pts)", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] decode error \(decodeStatus) at pts=\(packet.pointee.pts)", category: .swPlayback)
         }
     }
 
@@ -426,7 +426,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         retiredBox?.release()
         let o = outputMetadataNormalizer.takeOutcomes()
         if o.total > 0 {
-            EngineLog.emit("[HardwareVideoDecoder] output metadata over \(o.total) frames: \(o.asDecoded) as decoded, \(o.inPlace) in place, \(o.copied) copied, \(o.copyFailed) copy failed", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] output metadata over \(o.total) frames: \(o.asDecoded) as decoded, \(o.inPlace) in place, \(o.copied) copied, \(o.copyFailed) copy failed", category: .swPlayback)
         }
         outputMetadataNormalizer.reset()
         staticHDR10State.withLock { $0 = StaticHDR10State() }
@@ -445,7 +445,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let scansInBand = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC || codecpar.pointee.codec_id == AV_CODEC_ID_AV1
             keyFrames = values.isComplete || !scansInBand || !appliesOutputMetadata ? 0 : HDR10StaticMetadataSEI.keyFramesToScan
             if logsOpen {
-                EngineLog.emit("[HardwareVideoDecoder] HDR10 static metadata: \(source) \(Self.describe(values))"
+                EngineLog.emitLazy("[HardwareVideoDecoder] HDR10 static metadata: \(source) \(Self.describe(values))"
                                + (keyFrames > 0 ? ", scanning the first \(keyFrames) key frames" : ""), category: .swPlayback)
             }
         }
@@ -472,7 +472,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             return s.keyFramesLeft == 0 ? s.values : nil
         }
         guard let values else { return nil }
-        EngineLog.emit("[HardwareVideoDecoder] HDR10 static metadata from the stream's key frames: \(Self.describe(values))", category: .swPlayback)
+        EngineLog.emitLazy("[HardwareVideoDecoder] HDR10 static metadata from the stream's key frames: \(Self.describe(values))", category: .swPlayback)
         return values
     }
 
@@ -486,11 +486,11 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             guard Self.needsNewDescription(found: values, described: describedHDR10), let old = session, !sessionLost, let refConBox else { return }
             guard replaceSessionLocked(
                 old: old, refCon: refConBox, width: width, height: height, extensions: Self.extensions(formatExtensions, carrying: values),
-                descriptionFailed: { EngineLog.emit("[HardwareVideoDecoder] HDR10 values found in a key frame: format description failed (\($0)), frames keep the copy", category: .swPlayback) },
-                sessionRefused: { EngineLog.emit("[HardwareVideoDecoder] HDR10 values found in a key frame: session refused (\($0)), frames keep the copy", category: .swPlayback) }
+                descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] HDR10 values found in a key frame: format description failed (\($0)), frames keep the copy", category: .swPlayback) },
+                sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] HDR10 values found in a key frame: session refused (\($0)), frames keep the copy", category: .swPlayback) }
             ) else { return }
             describedHDR10 = values
-            EngineLog.emit("[HardwareVideoDecoder] HDR10 values found in a key frame go into the format description, session rebuilt", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] HDR10 values found in a key frame go into the format description, session rebuilt", category: .swPlayback)
         }
     }
 
@@ -530,7 +530,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             s.callbackFailures += 1; return (s.callbackFailures, s.callbackFailureSession)
         }
         if count == 1 || count % Self.callbackFailureLogInterval == 0 {
-            EngineLog.emit("[HardwareVideoDecoder] decode callback error \(status) at pts=\(pts.isValid ? String(format: "%.3f", pts.seconds) : "invalid") (dropped=\(infoFlags.contains(.frameDropped)), \(count) this session)", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] decode callback error \(status) at pts=\(pts.isValid ? String(format: "%.3f", pts.seconds) : "invalid") (dropped=\(infoFlags.contains(.frameDropped)), \(count) this session)", category: .swPlayback)
         }
         if pts.isValid {
             hdr10PlusState.withLock { _ = $0.removeValue(forKey: HDR10PlusKey(pts)) }
@@ -553,7 +553,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             sessionLost = true; return true
         }
         guard lostNow else { return }
-        EngineLog.emit("[HardwareVideoDecoder] AE#739 session failed in the decode callback (\(status)); dropping video until it is rebuilt", category: .swPlayback)
+        EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session failed in the decode callback (\(status)); dropping video until it is rebuilt", category: .swPlayback)
         onSessionLost?()
     }
 

@@ -138,7 +138,7 @@ extension DiscReader {
             makeReader: { vobs in
                 let segments = vobs.compactMap { byName[$0.name.uppercased()].map { MultiFileConcatIOReader.Segment(path: $0.path, size: $0.size) } }
                 guard !segments.isEmpty else { return nil }
-                EngineLog.emit("[disc] DVD-Video folder recognized: VOBs=\(segments.map(\.path)) bytes=\(segments.reduce(0) { $0 + $1.size })", category: .demux)
+                EngineLog.emitLazy("[disc] DVD-Video folder recognized: VOBs=\(segments.map(\.path)) bytes=\(segments.reduce(0) { $0 + $1.size })", category: .demux)
                 return MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) })
             })
     }
@@ -150,7 +150,7 @@ extension DiscReader {
         var playlists = files.filter { $0.path.uppercased().hasPrefix("BDMV/PLAYLIST/") }
         if let preferred = folder.preferredPlaylist, selectPlaylist.map({ DiscPlaylistName.matches($0, preferred) }) ?? true {
             if let hit = file("BDMV/PLAYLIST/\(preferred)") { playlists = [hit] }
-            else { EngineLog.emit("[disc] BDMV folder: preferred playlist \(preferred) not listed; scanning all", category: .demux) }
+            else { EngineLog.emitLazy("[disc] BDMV folder: preferred playlist \(preferred) not listed; scanning all", category: .demux) }
         }
         let parsed = scanPlaylists(playlists, name: { $0.path }, extents: { [(offset: 0, length: $0.size)] },
                                    batchSize: folder.supportsParallelPlaylistScan ? parallelPlaylistBatchSize : 1,

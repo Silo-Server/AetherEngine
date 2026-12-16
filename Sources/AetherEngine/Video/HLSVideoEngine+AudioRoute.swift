@@ -112,7 +112,7 @@ extension HLSVideoEngine {
     }
     func handleBridgeDecodedNothing(streamIndex: Int32, summary: String) {
         if isLiveSession { onLiveAudioDecodesNothing?(streamIndex, summary); return }
-        EngineLog.emit("[HLSVideoEngine] AE#641 the VOD audio bridge decoded nothing from stream \(streamIndex) (\(summary)); surfacing it instead of playing silently", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] AE#641 the VOD audio bridge decoded nothing from stream \(streamIndex) (\(summary)); surfacing it instead of playing silently", category: .session)
         surfaceVODSourceFailure(FFmpegErr.einval, "Audio track could not be decoded", kind: .audioBridgeProducedNoOutput)
     }
     static func isAudioStream(demuxer: Demuxer, index: Int32) -> Bool {
@@ -169,9 +169,9 @@ extension HLSVideoEngine {
     ) throws -> HLSSegmentProducer {
         let sourceIsAtmos = sourceAudioStream.map { $0.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_EAC3 && $0.pointee.codecpar.pointee.profile == 30 } ?? false
         let forcedForTesting = AetherEngine.forceAudioPipelineFailureForTesting
-        if forcedForTesting { EngineLog.emit("[HLSVideoEngine] TEST-ONLY: audio pipeline forced to fail, skipping stream-copy and bridge", category: .session) }
+        if forcedForTesting { EngineLog.emitLazy("[HLSVideoEngine] TEST-ONLY: audio pipeline forced to fail, skipping stream-copy and bridge", category: .session) }
         let knownUndecodable = Self.isKnownUndecodable(undecodableAudioStreamIndices, sourceAudioStreamIndex: sourceAudioStreamIndex)
-        if knownUndecodable { EngineLog.emit("[HLSVideoEngine] AE#641 audio stream \(sourceAudioStreamIndex) decoded nothing earlier in this session; skipping stream-copy and bridge", category: .session) }
+        if knownUndecodable { EngineLog.emitLazy("[HLSVideoEngine] AE#641 audio stream \(sourceAudioStreamIndex) decoded nothing earlier in this session; skipping stream-copy and bridge", category: .session) }
         let forcedDrop = forcedForTesting || knownUndecodable
         jocObjectsProbe = nil
         let shapes = audioShaping.isActive(forSourceChannels: sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
@@ -182,7 +182,7 @@ extension HLSVideoEngine {
                 : audioShaping.shapesBedInPlace
                 ? "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): TrueHD Atmos and DTS:X are shaped on their rendered bed, \(sourceIsAtmos ? "E-AC-3 JOC on the system-decoded bed, " : "")everything else decodes through the PCM bridge instead of stream copy"
                 : "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): decoding \(sourceIsAtmos ? "the EAC3+JOC Atmos track (objects not carried) " : "")through the PCM bridge instead of stream copy"
-            EngineLog.emit(msg, category: .session)
+            EngineLog.emitLazy(msg, category: .session)
         }
         let sourceCodecLabel = sourceAudioStream.flatMap { avcodec_get_name($0.pointee.codecpar.pointee.codec_id) }.map { String(cString: $0).uppercased() } ?? "audio"
 
@@ -194,9 +194,9 @@ extension HLSVideoEngine {
                 audio: MP4SegmentMuxer.AudioConfig(codecpar: cfg.codecpar, timeBase: cfg.timeBase))
             if probeRet < 0 {
                 if sourceIsAtmos {
-                    EngineLog.emit("[HLSVideoEngine] WARNING: Atmos downgrade, EAC3+JOC stream-copy probe rejected by mp4 muxer (ret=\(probeRet)). Falling back to FLAC bridge: bed channels stay lossless, but object metadata is lost. Source: \(sourceAudioStream?.pointee.codecpar.pointee.profile.description ?? "?") profile, channels=\(sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? -1), codec_tag=\(MP4SegmentMuxer.fourCCDescription(sourceAudioStream?.pointee.codecpar.pointee.codec_tag ?? 0)). The source container's codec_tag is already sanitised for the mp4 muxer (AE#382), so the cause is elsewhere; the muxer's own error line above this one names it.", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] WARNING: Atmos downgrade, EAC3+JOC stream-copy probe rejected by mp4 muxer (ret=\(probeRet)). Falling back to FLAC bridge: bed channels stay lossless, but object metadata is lost. Source: \(sourceAudioStream?.pointee.codecpar.pointee.profile.description ?? "?") profile, channels=\(sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? -1), codec_tag=\(MP4SegmentMuxer.fourCCDescription(sourceAudioStream?.pointee.codecpar.pointee.codec_tag ?? 0)). The source container's codec_tag is already sanitised for the mp4 muxer (AE#382), so the cause is elsewhere; the muxer's own error line above this one names it.", category: .session)
                 } else {
-                    EngineLog.emit("[HLSVideoEngine] audio stream-copy probe failed (ret=\(probeRet)), retrying with FLAC bridge", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] audio stream-copy probe failed (ret=\(probeRet)), retrying with FLAC bridge", category: .session)
                 }
             } else {
                 savedAudioConfig = cfg
@@ -205,18 +205,18 @@ extension HLSVideoEngine {
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {
-                        EngineLog.emit("[HLSVideoEngine] EAC3+JOC Atmos: stream-copy engaged; DD+/JOC bitstream preserved for the downstream renderer (HDMI passthrough / AirPods spatial; plain Bluetooth A2DP / LE downmixes natively)", category: .session)
+                        EngineLog.emitLazy("[HLSVideoEngine] EAC3+JOC Atmos: stream-copy engaged; DD+/JOC bitstream preserved for the downstream renderer (HDMI passthrough / AirPods spatial; plain Bluetooth A2DP / LE downmixes natively)", category: .session)
                     }
                     audioPipelineDescription = sourceIsAtmos ? "Stream-copy (EAC3+JOC Atmos)" : "Stream-copy (\(sourceCodecLabel))"
                     audioDelivery = .streamCopy; return prod
                 } catch {
                     jocObjectsProbe = nil
-                    EngineLog.emit("[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge", category: .session)
                     savedAudioConfig = nil
                 }
             }
         } else if preferBridge && sourceIsAtmos && !shapes {
-            EngineLog.emit("[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.", category: .session)
         }
 
         if !forcedDrop, !shapes || audioShaping.isBinauralOnly || audioShaping.shapesBedInPlace,
@@ -247,11 +247,11 @@ extension HLSVideoEngine {
                     bridge = try AudioBridge(srcCodecpar: audioStream.pointee.codecpar, srcTimeBase: audioStream.pointee.time_base,
                                              mode: audioBridgeMode, forcedEncoder: attemptIndex == 0 ? nil : encoderAttempt, shaping: audioShaping)
                 } catch AudioBridge.AudioBridgeError.encoderNotFound(let missing) where !isLast {
-                    EngineLog.emit(Self.encoderAbsentMessage(missing: missing, cascadingTo: AudioBridge.alternateEncoder(to: missing)), category: .session); continue attempts
+                    EngineLog.emitLazy(Self.encoderAbsentMessage(missing: missing, cascadingTo: AudioBridge.alternateEncoder(to: missing)), category: .session); continue attempts
                 } catch where encoderAttempt == AudioBridge.pcmOutputCodecID && !isLast {
-                    EngineLog.emit("[HLSVideoEngine] PCM bridge init failed (\(error)), falling back to FLAC in the default layout", category: .session); continue attempts
+                    EngineLog.emitLazy("[HLSVideoEngine] PCM bridge init failed (\(error)), falling back to FLAC in the default layout", category: .session); continue attempts
                 } catch {
-                    EngineLog.emit("[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, falling back to SILENT video-only", category: .session); break attempts
+                    EngineLog.emitLazy("[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, falling back to SILENT video-only", category: .session); break attempts
                 }
                 bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
                 do {
@@ -263,12 +263,12 @@ extension HLSVideoEngine {
                     audioPipelineDescription = shapes ? label + " (shaped)" : label
                     audioDelivery = .bridged; audioShapingApplied = shapes; audioIsWidePCM = isPCMOut && cp.pointee.ch_layout.nb_channels > 8
                     if attemptIndex > 0 {
-                        EngineLog.emit("[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → \(Self.encoderLabel(bridge.outputCodecID)) (configured encoder absent); \(label)", category: .session)
+                        EngineLog.emitLazy("[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → \(Self.encoderLabel(bridge.outputCodecID)) (configured encoder absent); \(label)", category: .session)
                     }
                     return prod
                 } catch {
                     let isPCMOut = bridge.outputCodecID == AudioBridge.pcmOutputCodecID
-                    EngineLog.emit("[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed (\(error)), falling back to \(isPCMOut && !isLast ? "FLAC in the default layout" : "video-only")", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed (\(error)), falling back to \(isPCMOut && !isLast ? "FLAC in the default layout" : "video-only")", category: .session)
                     if isPCMOut && !isLast { continue attempts }
                     break attempts
                 }
@@ -277,7 +277,7 @@ extension HLSVideoEngine {
         if sideAudioDemuxer != nil { throw HLSVideoEngineError.openFailed(reason: "demuxed-audio companion present but no audio pipeline could be built") }
         savedAudioConfig = nil; audioBridge = nil; audioHLSCodecs = nil; audioPipelineDescription = nil
         audioDelivery = Self.videoOnlyAudioDelivery(hadSourceAudioStream: sourceCarriesAudio || (sourceAudioStream != nil && sourceAudioStreamIndex >= 0))
-        EngineLog.emit("[HLSVideoEngine] audio delivery = \(audioDelivery.rawValue)" + (audioDelivery == .droppedNoPipeline
+        EngineLog.emitLazy("[HLSVideoEngine] audio delivery = \(audioDelivery.rawValue)" + (audioDelivery == .droppedNoPipeline
             ? ": the source has audio and none of it could be delivered, the session plays video-only (a host with a fallback ladder demotes here)"
             : ": the source carries no audio to deliver"), category: .session)
         return try makeProducer(baseIndex: initialProducerBaseIndex)
@@ -300,28 +300,28 @@ extension HLSVideoEngine {
         guard par.codec_id == AV_CODEC_ID_EAC3 else { return nil }
         guard let layout = Self.jocBedLayout(shaping: audioShaping, rendering: objectAudioRendering(for: par.codec_id),
                                              isLive: isLiveSession, routeFormat: SpatialBedFormat.forCurrentRoute()) else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): object rendering off, a live session, or an APAC route", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): object rendering off, a live session, or an APAC route", category: .session); return nil
         }
         if !SoftwareAtmosRoute.decodesJOCOnThisPlatform, !AtmosDecoderPrimer.isRegistered {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered in this process yet, so the channel bridge plays the 5.1 core", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered in this process yet, so the channel bridge plays the 5.1 core", category: .session); return nil
         }
         let probe = SoftwarePlaybackHost.firstEAC3Entry(demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)
         guard let entry = probe.entry, entry.carriesJOC else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (\(probe.pcmReason(channels: par.ch_layout.nb_channels)))", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (\(probe.pcmReason(channels: par.ch_layout.nb_channels)))", category: .session); return nil
         }
         let bridge: EAC3JOCBedBridge
         do { bridge = try EAC3JOCBedBridge(stream: audioStream, entry: entry, layout: layout, shaping: audioShaping) }
-        catch { EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC system decode unavailable (\(error)); the channel bridge plays the 5.1 core", category: .session); return nil }
+        catch { EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC system decode unavailable (\(error)); the channel bridge plays the 5.1 core", category: .session); return nil }
         bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
         do {
             guard let (producer, _) = try installBridgedProducer(bridge: bridge, audioStream: audioStream, sourceAudioStreamIndex: sourceAudioStreamIndex, audioLanguage: audioLanguage) else { return nil }
             audioHLSCodecs = bridge.hlsCodecs
             audioPipelineDescription = "EAC3 Atmos → PCM \(layout.rawValue)" + (bridge.shapesBed ? " (shaped)" : "")
             audioDelivery = .bridged; audioIsRenderedBed = true; audioShapingApplied = bridge.shapesBed
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC decoded by the system into \(layout.rawValue), delivered as \(bridge.hlsCodecs) (lossless 24-bit PCM), shaped on the bed (\(audioShaping.summary))", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC decoded by the system into \(layout.rawValue), delivered as \(bridge.hlsCodecs) (lossless 24-bit PCM), shaped on the bed (\(audioShaping.summary))", category: .session)
             return producer
         } catch {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC PCM producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] AE#923 E-AC-3 JOC PCM producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
         }
     }
 
@@ -379,7 +379,7 @@ extension HLSVideoEngine {
         if audioDemuxer === demuxer { seekToInitialProducerStart(audioDemuxer); demuxerAtInitialProducerStart = true }
         let peek = Self.trueHDMajorSyncVerdict(demuxer: audioDemuxer, streamIndex: streamIndex)
         if peek.isAtmos == true { audioStream.pointee.codecpar.pointee.profile = AV_PROFILE_TRUEHD_ATMOS }
-        EngineLog.emit("[HLSVideoEngine] \(peek.summary)", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] \(peek.summary)", category: .session)
     }
 
     static func needsTrueHDMajorSyncVerdict(codecID: AVCodecID, profile: Int32, rendering: ObjectAudioRendering) -> Bool {
@@ -412,23 +412,23 @@ extension HLSVideoEngine {
         guard let layout = Self.spatialRenderingLayout(rendering: rendering, codecID: par.codec_id, profile: par.profile, sampleRate: par.sample_rate),
               let source = Self.objectAudioSource(codecID: par.codec_id, profile: par.profile) else {
             if rendering != .off, let source = Self.objectAudioSource(codecID: par.codec_id, profile: par.profile), !source.isBuiltIn {
-                EngineLog.emit("[HLSVideoEngine] \(source.name) rendering requested but not built in (\(source.traitName) trait off); keeping the channel bridge", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering requested but not built in (\(source.traitName) trait off); keeping the channel bridge", category: .session)
             } else if par.codec_id == AV_CODEC_ID_TRUEHD {
-                if rendering != .off { EngineLog.emit("[HLSVideoEngine] object rendering requested but TrueHD is not 48 kHz Atmos (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session) }
-                else if par.profile == AV_PROFILE_TRUEHD_ATMOS { EngineLog.emit("[HLSVideoEngine] TrueHD Atmos with objectAudioRendering off; the channel bridge carries the 7.1 presentation, with the objects mixed into the floor channels", category: .session) }
+                if rendering != .off { EngineLog.emitLazy("[HLSVideoEngine] object rendering requested but TrueHD is not 48 kHz Atmos (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session) }
+                else if par.profile == AV_PROFILE_TRUEHD_ATMOS { EngineLog.emitLazy("[HLSVideoEngine] TrueHD Atmos with objectAudioRendering off; the channel bridge carries the 7.1 presentation, with the objects mixed into the floor channels", category: .session) }
             } else if par.codec_id == AV_CODEC_ID_DTS, objectAudioRendering != .off, !rendersDTSXObjectAudio {
-                EngineLog.emit("[HLSVideoEngine] DTS:X rendering is off for this load (rendersDTSXObjectAudio false); keeping the channel bridge", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] DTS:X rendering is off for this load (rendersDTSXObjectAudio false); keeping the channel bridge", category: .session)
             } else if par.codec_id == AV_CODEC_ID_DTS, rendering != .off {
-                EngineLog.emit("[HLSVideoEngine] object rendering requested but DTS is not 48 kHz DTS-HD Master Audio (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] object rendering requested but DTS is not 48 kHz DTS-HD Master Audio (profile=\(par.profile) rate=\(par.sample_rate)); keeping the channel bridge", category: .session)
             }
             return nil
         }
         if let asked = rendering.layout, asked != layout {
-            EngineLog.emit("[HLSVideoEngine] DTS:X is rendered into \(layout.rawValue) instead of \(asked.rawValue), the smallest bed that carries its channels one to one", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] DTS:X is rendered into \(layout.rawValue) instead of \(asked.rawValue), the smallest bed that carries its channels one to one", category: .session)
         }
-        guard !isLiveSession else { EngineLog.emit("[HLSVideoEngine] \(source.name) rendering is VOD only; keeping the channel bridge on this live session", category: .session); return nil }
+        guard !isLiveSession else { EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering is VOD only; keeping the channel bridge on this live session", category: .session); return nil }
         guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else {
-            EngineLog.emit("[HLSVideoEngine] \(source.name) rendering needs OS 26 (APAC encoder API); keeping the channel bridge", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] \(source.name) rendering needs OS 26 (APAC encoder API); keeping the channel bridge", category: .session); return nil
         }
         #if TrueHDObjectAudio || DTSXObjectAudio
         return buildSpatialAudioProducer(audioStream: audioStream, audioDemuxer: audioDemuxer, sourceAudioStreamIndex: sourceAudioStreamIndex,
@@ -465,12 +465,12 @@ extension HLSVideoEngine {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
                 switch verdict {
                 case .renders(let p):
-                    EngineLog.emit("[HLSVideoEngine] DTS-HD MA track is DTS:X \(p) (first frame, \(String(format: "%.0f", ms)) ms)", category: .session)
+                    EngineLog.emitLazy("[HLSVideoEngine] DTS-HD MA track is DTS:X \(p) (first frame, \(String(format: "%.0f", ms)) ms)", category: .session)
                     dtsx.reset(); decoder = dtsx; audioIsConfirmedDTSX = true
                 case .refused(let r):
-                    EngineLog.emit("[HLSVideoEngine] DTS-HD MA track is not DTS:X this engine renders (\(r)); keeping the channel bridge", category: .session); return nil
+                    EngineLog.emitLazy("[HLSVideoEngine] DTS-HD MA track is not DTS:X this engine renders (\(r)); keeping the channel bridge", category: .session); return nil
                 case nil:
-                    EngineLog.emit("[HLSVideoEngine] no DTS:X verdict within \(Self.dtsxVerdictPacketBudget) packets or \(Self.dtsxVerdictByteBudget >> 20) MiB; keeping the channel bridge", category: .session); return nil
+                    EngineLog.emitLazy("[HLSVideoEngine] no DTS:X verdict within \(Self.dtsxVerdictPacketBudget) packets or \(Self.dtsxVerdictByteBudget >> 20) MiB; keeping the channel bridge", category: .session); return nil
                 }
                 #else
                 return nil
@@ -481,7 +481,7 @@ extension HLSVideoEngine {
                 format: objectAudioRendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) ?? .apac,
                 binaural: audioShaping.isBinauralOnly, shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
         } catch {
-            EngineLog.emit("[HLSVideoEngine] ERROR: \(source.name) rendering unavailable (\(error)); keeping the channel bridge", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] ERROR: \(source.name) rendering unavailable (\(error)); keeping the channel bridge", category: .session); return nil
         }
         bridge.onDecoderProducedNothing = bridgeNoOutputHandler(streamIndex: sourceAudioStreamIndex)
         do {
@@ -491,12 +491,12 @@ extension HLSVideoEngine {
             audioPipelineDescription = source == .trueHDAtmos ? "\(sourceCodecLabel) Atmos → \(bed)" : "DTS:X → \(bed)"
             audioDelivery = .bridged; audioIsRenderedBed = !bridge.binaural; audioShapingApplied = bridge.binaural || bridge.shapesBed
             let rendering = source == .trueHDAtmos ? "the stream's channel presentation regressed onto \(layout.rawValue) by its objects" : "bed and heights routed one to one into \(layout.rawValue)"
-            EngineLog.emit("[HLSVideoEngine] \(source.name): \(rendering), delivered as \(bridge.hlsCodecs) "
+            EngineLog.emitLazy("[HLSVideoEngine] \(source.name): \(rendering), delivered as \(bridge.hlsCodecs) "
                 + (bridge.binaural ? "(binaural stereo for headphones, 24-bit PCM)" : "(\(bridge.format == .lpcm ? "lossless 24-bit PCM" : "lossy"))")
                 + (bridge.shapesBed ? ", AE#923 shaped on the bed (\(audioShaping.summary))" : ""), category: .session)
             return producer
         } catch {
-            EngineLog.emit("[HLSVideoEngine] \(bridge.format == .lpcm ? "PCM" : "APAC") producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
+            EngineLog.emitLazy("[HLSVideoEngine] \(bridge.format == .lpcm ? "PCM" : "APAC") producer header write failed (\(error)); keeping the channel bridge", category: .session); return nil
         }
     }
     #endif

@@ -59,7 +59,7 @@ final class MP4SegmentMuxer {
     static func installingSoundSampleEntry(_ entry: Data?, in initBytes: Data) -> Data {
         guard let entry else { return initBytes }
         if let replaced = APACSampleEntry.replacingSoundSampleEntry(in: initBytes, with: entry) { return replaced }
-        EngineLog.emit("[MP4SegmentMuxer] ERROR: audio sample entry override could not be installed (no sound track in the \(initBytes.count) B init); AVPlayer will read the stand-in", category: .session)
+        EngineLog.emitLazy("[MP4SegmentMuxer] ERROR: audio sample entry override could not be installed (no sound track in the \(initBytes.count) B init); AVPlayer will read the stand-in", category: .session)
         return initBytes
     }
 
@@ -195,10 +195,10 @@ final class MP4SegmentMuxer {
         self.isHEVCVideo = video.codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
         removesUHDPaddingCrop = Self.cropFreeConfiguration(for: video) != nil
         if removesUHDPaddingCrop {
-            EngineLog.emit("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in init and in-band SPS, clap crops to 2160",
+            EngineLog.emitLazy("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in init and in-band SPS, clap crops to 2160",
                            category: .session, level: isOneShot ? .verbose : .info)
         } else if Self.dropsSourceCleanAperture(for: video) {
-            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of init segment (AVFoundation squeezes PQ/DV into clap)",
+            EngineLog.emitLazy("[MP4SegmentMuxer] HDR source crop left out of init segment (AVFoundation squeezes PQ/DV into clap)",
                            category: .session, level: isOneShot ? .verbose : .info)
         }
         if let override = video.extradataOverride {
@@ -234,11 +234,11 @@ final class MP4SegmentMuxer {
                 var initBytes = Self.installingSoundSampleEntry(sampleEntryOverride, in: initBytes)
                 if marksAACUnprimed {
                     if let edited = AACPrimingEditList.installing(in: initBytes) { initBytes = edited }
-                    else { EngineLog.emit("[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (\(initBytes.count) B init)", category: .session) }
+                    else { EngineLog.emitLazy("[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (\(initBytes.count) B init)", category: .session) }
                 }
                 if case .framePacked(let packing)? = stereo {
                     if let packed = StereoVideoSignal.installingViewPacking(packing, in: initBytes) { initBytes = packed }
-                    else { EngineLog.emit("[MP4SegmentMuxer] ERROR: no video sample entry in \(initBytes.count) B init for frame packing; plays 2D", category: .session) }
+                    else { EngineLog.emitLazy("[MP4SegmentMuxer] ERROR: no video sample entry in \(initBytes.count) B init for frame packing; plays 2D", category: .session) }
                 }
                 let clean = HLSVideoEngine.stripEmptyVideoSampleDependencyBox(fromInit: [UInt8](initBytes)).map { Data($0) } ?? initBytes
                 onInitCaptured(clean)
@@ -266,7 +266,7 @@ final class MP4SegmentMuxer {
             muxerAudioTimeBase = ctx.pointee.streams.advanced(by: 1).pointee!.pointee.time_base
             audioDelayTicks = Self.audioDelayTicks(seconds: audioDelaySeconds, audioTimeBase: muxerAudioTimeBase)
             if audioDelayTicks != 0 {
-                EngineLog.emit("[MP4SegmentMuxer] AE#464 cutting seg\(initialSegmentIndex)+ with audio delay "
+                EngineLog.emitLazy("[MP4SegmentMuxer] AE#464 cutting seg\(initialSegmentIndex)+ with audio delay "
                     + String(format: "%+.0f ms", audioDelaySeconds * 1000)
                     + " (\(audioDelayTicks) ticks @ \(muxerAudioTimeBase.den)/\(muxerAudioTimeBase.num))", category: .session)
             }
@@ -507,7 +507,7 @@ final class MP4SegmentMuxer {
         if let complete = inspected.truncatedAt {
             truncatedVideoSamples += 1
             if truncatedVideoSamples <= 5 || truncatedVideoSamples % 100 == 0 {
-                EngineLog.emit("[MP4SegmentMuxer] #561 video sample at dts=\(packet.pointee.dts) incomplete NAL chain: \(packet.pointee.size) B, \(complete) complete (#\(truncatedVideoSamples))", category: .session)
+                EngineLog.emitLazy("[MP4SegmentMuxer] #561 video sample at dts=\(packet.pointee.dts) incomplete NAL chain: \(packet.pointee.size) B, \(complete) complete (#\(truncatedVideoSamples))", category: .session)
             }
             if complete == 0 { av_packet_unref(packet); return 0 }
             av_shrink_packet(packet, Int32(complete))
@@ -536,7 +536,7 @@ final class MP4SegmentMuxer {
                 if readPos < count { memmove(writable + writePos, writable + readPos, count - readPos); writePos += count - readPos }
                 shortHEVCHeadersRemoved += ranges.count
                 if shortHEVCHeadersRemoved <= 5 || shortHEVCHeadersRemoved % 100 == 0 {
-                    EngineLog.emit("[MP4SegmentMuxer] removed \(ranges.count) incomplete HEVC NAL header(s) at dts=\(packet.pointee.dts), preserving \(writePos) B", category: .session)
+                    EngineLog.emitLazy("[MP4SegmentMuxer] removed \(ranges.count) incomplete HEVC NAL header(s) at dts=\(packet.pointee.dts), preserving \(writePos) B", category: .session)
                 }
                 av_shrink_packet(packet, Int32(writePos))
                 if writePos == 0 { av_packet_unref(packet); return 0 }
@@ -556,7 +556,7 @@ final class MP4SegmentMuxer {
     private func primeMoovWithAudioFrame(_ frame: [UInt8]) {
         guard let ctx = formatContext, headerWritten, fd >= 0, !frame.isEmpty, !moovFlushed else { return }
         guard let priv = ctx.pointee.priv_data, av_opt_set(priv, "movflags", "+frag_discont", 0) >= 0 else {
-            EngineLog.emit("[MP4SegmentMuxer] AE#222 cannot re-arm +frag_discont; skipping moov prime", category: .session)
+            EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 cannot re-arm +frag_discont; skipping moov prime", category: .session)
             return
         }
         var pktOpt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
@@ -567,19 +567,19 @@ final class MP4SegmentMuxer {
         pkt.pointee.stream_index = audioOutputStreamIndex; pkt.pointee.pts = 0; pkt.pointee.dts = 0
         pkt.pointee.duration = 0; pkt.pointee.flags |= AV_PKT_FLAG_KEY
         let rc = av_interleaved_write_frame(ctx, pkt)
-        guard rc >= 0 else { EngineLog.emit("[MP4SegmentMuxer] AE#222 moov prime write failed (\(rc))", category: .session); return }
+        guard rc >= 0 else { EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 moov prime write failed (\(rc))", category: .session); return }
         _ = av_interleaved_write_frame(ctx, nil); _ = av_write_frame(ctx, nil)
         moovFlushed = true; _ = av_write_frame(ctx, nil); audioPacketWritten = true
         _ = av_opt_set(ctx.pointee.priv_data, "movflags", "+frag_discont", 0)
         discardStagedFragmentBytes()
-        EngineLog.emit("[MP4SegmentMuxer] AE#222 moov primed from \(frame.count) B audio frame; primed fragment discarded", category: .session)
+        EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 moov primed from \(frame.count) B audio frame; primed fragment discarded", category: .session)
     }
 
     private func discardStagedFragmentBytes() {
         guard fd >= 0 else { return }
         byteCounter.resetCurrentSegmentBuffers()
         guard ftruncate(fd, 0) == 0, lseek(fd, 0, SEEK_SET) == 0 else {
-            EngineLog.emit("[MP4SegmentMuxer] AE#222 could not discard primed fragment (errno=\(errno)); wedging", category: .session)
+            EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 could not discard primed fragment (errno=\(errno)); wedging", category: .session)
             isWedged = true; return
         }
         byteCounter.discardStaging?(currentStagingPath)
@@ -604,7 +604,7 @@ final class MP4SegmentMuxer {
             byteCounter.fd = nextFd; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
         } catch {
             if Self.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
-            EngineLog.emit("[MP4SegmentMuxer] open next staging file seg-\(nextIdx) FAILED: \(error)", category: .session)
+            EngineLog.emitLazy("[MP4SegmentMuxer] open next staging file seg-\(nextIdx) FAILED: \(error)", category: .session)
             isWedged = true
         }
         return .completed(path: completedPath, bytesWritten: completedBytes)
@@ -721,7 +721,7 @@ final class MP4SegmentMuxer {
         guard !mp4AcceptsAudioCodecTag(tags: ctx.pointee.oformat?.pointee.codec_tag, codecID: codecID, tag: tag)
         else { return }
         codecpar.pointee.codec_tag = 0
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] cleared rejected audio codec_tag \(Self.fourCCDescription(tag)) for "
             + "\(avcodec_get_name(codecID).map { String(cString: $0) } ?? "?")",
             category: .session
@@ -786,7 +786,7 @@ final class MP4SegmentMuxer {
         var bytes = [UInt8](UnsafeBufferPointer(start: extradata, count: Int(codecpar.pointee.extradata_size)))
         bytes[0] = UInt8(repaired >> 8)
         bytes[1] = UInt8(repaired & 0xFF)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[MP4SegmentMuxer] FLAC STREAMINFO min_blocksize=\(minBlockSize) clamped to max_blocksize=\(maxBlockSize)",
             category: .session
         )

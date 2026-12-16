@@ -70,7 +70,7 @@ final class AudioAVPlayerHost {
         diagnostics.onSnapshot = { [weak self, weak diagnostics] snapshot, _ in
             guard let self, let diagnostics, self.itemDiagnostics === diagnostics else { return }
             for e in diagnostics.newErrors(in: snapshot) where self.itemDiagnostics === diagnostics {
-                EngineLog.emit("[AudioAVPlayerHost] item error log: domain=\(e.domain) status=\(e.code) comment=\(e.comment ?? "-") uri=\(e.uri ?? "-")", category: .swPlayback)
+                EngineLog.emitLazy("[AudioAVPlayerHost] item error log: domain=\(e.domain) status=\(e.code) comment=\(e.comment ?? "-") uri=\(e.uri ?? "-")", category: .swPlayback)
             }
         }
 

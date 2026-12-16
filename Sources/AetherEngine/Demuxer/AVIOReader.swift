@@ -108,7 +108,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var _resolvedURL: URL?, _droppedResolvedURL: URL?
     private func connectionURL(generation: Int) -> URL {
         guard isLive, generation > 1, let fresh = liveReopenURL?(url) else { return requestURL() }
-        EngineLog.emit("[AVIOReader] \(label) AE#1100 live reconnect gen=\(generation) on the URL the host handed over", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) AE#1100 live reconnect gen=\(generation) on the URL the host handed over", category: .demux)
         return fresh
     }
     private func requestURL() -> URL { resolvedURLLock.withLock { _resolvedURL ?? url } }
@@ -127,7 +127,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             guard resolved != url && resolved != _resolvedURL else { return false }
             _resolvedURL = resolved; return true
         }
-        if changed { EngineLog.emit("[AVIOReader] Cached resolved URL host=\(resolved.host ?? "?")", category: .demux) }
+        if changed { EngineLog.emitLazy("[AVIOReader] Cached resolved URL host=\(resolved.host ?? "?")", category: .demux) }
     }
     private func invalidateResolvedURL(reason: String = "expiry status") {
         let droppedNow: URL? = resolvedURLLock.withLock {
@@ -135,7 +135,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             _droppedResolvedURL = cur; _resolvedURL = nil; return cur
         }
         if let droppedNow {
-            EngineLog.emit("[AVIOReader] Dropped resolved URL cache (\(reason))", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] Dropped resolved URL cache (\(reason))", category: .demux)
             OriginRequestBudget.shared.noteTargetDropped(droppedNow, from: url)
         }
     }
@@ -493,16 +493,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private func classifyOpenPrefix(_ prefix: [UInt8], forwardOnly: Bool) throws {
         if Self.bodyBeginsWithHLSPlaylistTag(prefix) {
             if forwardOnly {
-                EngineLog.emit("[AVIOReader] \(label) HLS playlist body on the forward-only open (AE#733); rerouting like AE#140/#154.", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) HLS playlist body on the forward-only open (AE#733); rerouting like AE#140/#154.", category: .demux)
             } else if isLive {
-                EngineLog.emit("[AVIOReader] HLS playlist body on the raw live path (AE#140); stopping here. A URL source is routed onto the live ingest by load() (AE#363); a custom reader keeps the typed rejection.", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] HLS playlist body on the raw live path (AE#140); stopping here. A URL source is routed onto the live ingest by load() (AE#363); a custom reader keeps the typed rejection.", category: .demux)
             } else {
-                EngineLog.emit("[AVIOReader] HLS playlist body on the VOD loopback path (AE#154); rerouting to the native remote-HLS bypass.", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] HLS playlist body on the VOD loopback path (AE#154); rerouting to the native remote-HLS bypass.", category: .demux)
             }
             try failOpen(isLive ? .hlsPlaylistOnRawLivePath : .hlsPlaylistOnVODPath)
         }
         if DASHManifest.bodyBeginsWithManifest(prefix) {
-            EngineLog.emit("[AVIOReader] \(label) MPEG-DASH manifest body\(forwardOnly ? " on the forward-only open" : "") (AE#859); handing it to the DASH opener.", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) MPEG-DASH manifest body\(forwardOnly ? " on the forward-only open" : "") (AE#859); handing it to the DASH opener.", category: .demux)
             try failOpen(.dashManifest)
         }
         if isLive, Self.allowsMPEGTSPrefixFastPath(contentType: openResponseContentType), Self.bodyBeginsWithMPEGTS(prefix) {
@@ -544,7 +544,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             startPersistentConnection(at: 0, boundedTo: boundedInitialFetch)
             var opened = awaitFirstPersistentData()
             if !opened, isLive, let refusal = refusalOfLiveOpenConnection(), Self.isResolvedHardServerError(refusal) {
-                EngineLog.emit("[AVIOReader] \(label) live open answered status=\(refusal); asking once more", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) live open answered status=\(refusal); asking once more", category: .demux)
                 backoffBeforeReconnect(streak: 1, retryAfter: 0)
                 try probeControl?.check()
                 guard !isClosed else { throw CancellationError() }
@@ -552,11 +552,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 opened = awaitFirstPersistentData()
             }
             if !opened, isLive, let refusal = refusalOfLiveOpenConnection() {
-                EngineLog.emit("[AVIOReader] \(label) live open refused status=\(refusal); failing the open typed", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) live open refused status=\(refusal); failing the open typed", category: .demux)
                 try failOpen(.httpStatus(refusal))
             }
             if !opened, !isLive, let refusal = refusalOfOpenConnection() {
-                EngineLog.emit("[AVIOReader] \(label) ranged open refused status=\(refusal) at offset 0; asking once more before settling the source forward-only (AE#693)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) ranged open refused status=\(refusal) at offset 0; asking once more before settling the source forward-only (AE#693)", category: .demux)
                 try probeControl?.check()
                 winCond.withLock { rangeVerdictPending = true }
                 startPersistentConnection(at: 0, boundedTo: boundedInitialFetch)
@@ -578,7 +578,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let suggests = DiscImageMediaType.suggestsDiscImage(contentType: contentType, prefix: discPrefix)
             winCond.withLock { openSuggestsDisc = suggests }
             if suggests {
-                EngineLog.emit("[AVIOReader] \(label) the source declares a disc image type or carries a volume signature (AE#860); handing it to the disc adapter.", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) the source declares a disc image type or carries a volume signature (AE#860); handing it to the disc adapter.", category: .demux)
                 try failOpen(.discImageMediaType, restoreWarm: warm)
             }
         }
@@ -600,10 +600,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 tookFallback = true
                 let pumpRefusal = (!gotData && Self.isResolvedExpiryStatus(pumpStatus)) ? pumpStatus : 0
                 if pumpRefusal != 0 {
-                    EngineLog.emit("[AVIOReader] \(label) data connection refused status=\(pumpRefusal) at offset 0; skipping the size probes, trying one unranged GET", category: .demux)
+                    EngineLog.emitLazy("[AVIOReader] \(label) data connection refused status=\(pumpRefusal) at offset 0; skipping the size probes, trying one unranged GET", category: .demux)
                     winCond.withLock { fileSize = -1 }
                 } else {
-                    EngineLog.emit("[AVIOReader] Data connection resolved no size, falling back to probe", category: .demux, level: .verbose)
+                    EngineLog.emitLazy("[AVIOReader] Data connection resolved no size, falling back to probe", category: .demux, level: .verbose)
                     let probedSize = resolveInitialFileSize()
                     winCond.withLock { fileSize = probedSize; dropTailSpanOffSizeLocked() }
                     try probeControl?.check()
@@ -629,17 +629,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         }
                     }
                     if !gotPostProbe {
-                        EngineLog.emit("[AVIOReader] Persistent open (post-probe): no data within the open budget, proceeding to read-loop reconnect", category: .demux)
+                        EngineLog.emitLazy("[AVIOReader] Persistent open (post-probe): no data within the open budget, proceeding to read-loop reconnect", category: .demux)
                     }
                 }
             }
         }
         if warm != nil, let refusal = refusalOfOpenConnection() {
-            EngineLog.emit("[AVIOReader] \(label) the warm open found the source already refused: HTTP \(refusal); failing the open typed (#551)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) the warm open found the source already refused: HTTP \(refusal); failing the open typed (#551)", category: .demux)
             try failOpen(.httpStatus(refusal))
         }
         if !tookFallback && !gotData {
-            EngineLog.emit("[AVIOReader] Persistent open: no first byte within the opening budget, proceeding to read-loop reconnect", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] Persistent open: no first byte within the opening budget, proceeding to read-loop reconnect", category: .demux)
         }
     }
     private func openNonPrefetch() throws {
@@ -650,14 +650,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard let data = fetchChunk(from: 0, size: chunkSize) else { return }
         currentBuffer = data; currentOffset = 0
         if DASHManifest.bodyBeginsWithManifest([UInt8](data.prefix(Self.openSniffBytes))) {
-            EngineLog.emit("[AVIOReader] \(label) MPEG-DASH manifest body (AE#859); handing it to the DASH opener.", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) MPEG-DASH manifest body (AE#859); handing it to the DASH opener.", category: .demux)
             try failOpen(.dashManifest)
         }
         let suggests = DiscImageMediaType.suggestsDiscImage(
             contentType: openResponseContentType, prefix: [UInt8](data.prefix(DiscImageMediaType.volumeSignatureEnd)))
         winCond.withLock { openSuggestsDisc = suggests }
         if routesDiscMediaType, suggests {
-            EngineLog.emit("[AVIOReader] \(label) the source declares a disc image type or carries a volume signature (AE#860); handing it to the disc adapter.", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) the source declares a disc image type or carries a volume signature (AE#860); handing it to the disc adapter.", category: .demux)
             try failOpen(.discImageMediaType)
         }
     }
@@ -673,7 +673,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let res = got ? "data" : (isClosed ? "cancelled" : (connEnded ? "ended" : "timeout"))
             return (got, res, connGeneration, connStatus, fileSize)
         }
-        EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=\(phase) gen=\(generation) result=\(result) elapsed_ms=\(Int(Self.elapsedMs(since: started))) budget=\(budget)s status=\(status) size=\(knownSize)", category: .demux)
+        EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=\(phase) gen=\(generation) result=\(result) elapsed_ms=\(Int(Self.elapsedMs(since: started))) budget=\(budget)s status=\(status) size=\(knownSize)", category: .demux)
         return gotData
     }
     private func recoverUnansweredOpenIfNeeded(gotData: Bool) throws -> Bool {
@@ -682,7 +682,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !isClosed else { throw CancellationError() }
         guard winCond.withLock({ fileSize <= 0 && connStatus == 0 && window.isEmpty }) else { return gotData }
         try failIfStreamingRefused(fallbackStatus: 0)
-        EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=data-retry reason=no-response budget=\(sourceOpenPolicy.sizeProbeTimeout)s", category: .demux)
+        EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=data-retry reason=no-response budget=\(sourceOpenPolicy.sizeProbeTimeout)s", category: .demux)
         startPersistentConnection(at: 0, openEnded: true)
         let recovered = awaitFirstPersistentData(timeout: sourceOpenPolicy.sizeProbeTimeout, phase: "data-retry")
         try probeControl?.check()
@@ -690,7 +690,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         try failIfStreamingRefused(fallbackStatus: 0)
         let (unresolved, ended) = winCond.withLock { (fileSize <= 0 && connStatus == 0 && window.isEmpty, connEnded) }
         if unresolved {
-            EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=failed reason=no-response seekability=unknown not downgrading to sequential", category: .demux)
+            EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=failed reason=no-response seekability=unknown not downgrading to sequential", category: .demux)
             try failOpen(ended ? .noResponse : .requestTimeout)
         }
         return recovered
@@ -705,7 +705,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard let code = TransportSecurityFailure.code(in: error) else { return }
         let first: Bool = streamLock.withLock { let f = transportSecurityCode == 0; transportSecurityCode = code; return f }
         if first {
-            EngineLog.emit("[AVIOReader] \(label) TLS refused (NSURLError \(code)): \(TransportSecurityFailure.sentence(for: code))", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) TLS refused (NSURLError \(code)): \(TransportSecurityFailure.sentence(for: code))", category: .demux)
         }
     }
     private func failIfStreamingRefused(fallbackStatus: Int) throws {
@@ -719,14 +719,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         let status = refused != 0 ? refused : ((ended && empty) ? fallbackStatus : (isLive ? persistentStatus : 0))
         if tlsCode != 0 {
-            EngineLog.emit("[AVIOReader] \(label) source unreachable: \(TransportSecurityFailure.sentence(for: tlsCode)); failing the open typed", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) source unreachable: \(TransportSecurityFailure.sentence(for: tlsCode)); failing the open typed", category: .demux)
             try failOpen(.transportSecurityFailed(code: tlsCode))
         }
         if let code = streamCode ?? persistentCode, (-1206 ... -1200).contains(code), status == 0 {
             try failOpen(.transportSecurityFailed(code: code))
         }
         guard status != 0 else { return }
-        EngineLog.emit("[AVIOReader] \(label) source refused: HTTP \(status); failing the open typed", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) source refused: HTTP \(status); failing the open typed", category: .demux)
         try failOpen(.httpStatus(status))
     }
     func noteOpenResponseContentType(_ value: String?) {
@@ -816,14 +816,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
               let http = response as? HTTPURLResponse else { return .ignored }
         switch Self.rangeAnswer(http, requestedStart: 1, requestedEnd: 1) {
         case .honoured:
-            EngineLog.emit("[AVIOReader] \(label) the origin answered the ranged open with a 200 (Content-Length \(contentLength)) but honours a one byte range; keeping the seekable path (audit DMX-101)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) the origin answered the ranged open with a 200 (Content-Length \(contentLength)) but honours a one byte range; keeping the seekable path (audit DMX-101)", category: .demux)
             return .honoured
         case .overWide: return .honoured
         default: return .ignored
         }
     }
     private func openForwardOnlyBecauseRangeIsIgnored(contentLength: Int64) throws {
-        EngineLog.emit("[AVIOReader] \(label) origin does not honour Range (Content-Length \(contentLength)); playing forward-only from one unranged GET (audit DMX-101)", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) origin does not honour Range (Content-Length \(contentLength)); playing forward-only from one unranged GET (audit DMX-101)", category: .demux)
         originIgnoresRange = true
         let tailTask: URLSessionDataTask? = winCond.withLock { fileSize = -1; return cancelTailPrefetchLocked() }
         streamLock.withLock { streamExpectedBytes = contentLength > 0 ? contentLength : -1 }
@@ -985,7 +985,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 }
                 if let line = diag.line(elapsedMs: elapsedMs, offset: diagEntryPosition,
                                         generationSpan: (diagGenAtStart, genAtEnd), origin: budget) {
-                    EngineLog.emit(line, category: .demux)
+                    EngineLog.emitLazy(line, category: .demux)
                 }
             }
         }
@@ -1020,7 +1020,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 default: break
                 }
                 position = spanPos + Int64(served.bytes); winCond.broadcast(); winCond.unlock()
-                if let spanLine { EngineLog.emit(spanLine, category: .demux) }
+                if let spanLine { EngineLog.emitLazy(spanLine, category: .demux) }
                 totalRead += served.bytes; diag.recordDetourServe(ms: 0, fetched: false)
                 continue
             }
@@ -1070,7 +1070,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 winCond.unlock()
                 if liveDropped {
                     lastUnplannedReconnectAt = Date()
-                    EngineLog.emit("[AVIOReader] \(label) live connection dropped at offset \(target) after \(droppedKB)KB (status=\(droppedStatus)), reconnecting at once", category: .demux)
+                    EngineLog.emitLazy("[AVIOReader] \(label) live connection dropped at offset \(target) after \(droppedKB)KB (status=\(droppedStatus)), reconnecting at once", category: .demux)
                 }
                 timedReconnect(seek: true, at: target); continue
             }
@@ -1098,7 +1098,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     case .rateLimited(let retryAfter):
                         diag.recordDetourFetchAttempt(ms: Self.elapsedMs(since: t0))
                         if recordRateLimitAndShouldGiveUp() {
-                            EngineLog.emit("[AVIOReader] Detour rate-limit gave up at offset \(curPosition) (\(rateLimitStreak) consecutive rate-limited)", category: .demux)
+                            EngineLog.emitLazy("[AVIOReader] Detour rate-limit gave up at offset \(curPosition) (\(rateLimitStreak) consecutive rate-limited)", category: .demux)
                             emitNetworkPhase(.exhausted); return totalRead > 0 ? Int32(totalRead) : -1
                         }
                         emitNetworkPhase(.reconnecting)
@@ -1162,10 +1162,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 if isPastReadDeadline { continue }
                 if !signaled {
                     if recordReconnectAndShouldGiveUp() {
-                        EngineLog.emit("[AVIOReader] \(label) stall gave up at offset \(frontier) (\(unproductiveReconnects) unproductive)\(isLive ? " [live source lost]" : "")", category: .demux)
+                        EngineLog.emitLazy("[AVIOReader] \(label) stall gave up at offset \(frontier) (\(unproductiveReconnects) unproductive)\(isLive ? " [live source lost]" : "")", category: .demux)
                         emitNetworkPhase(.exhausted); return exhaustedResult()
                     }
-                    EngineLog.emit("[AVIOReader] \(label) stall at offset \(frontier), reconnecting", category: .demux)
+                    EngineLog.emitLazy("[AVIOReader] \(label) stall at offset \(frontier), reconnecting", category: .demux)
                     lastUnplannedReconnectAt = Date(); emitNetworkPhase(.reconnecting)
                     timedBackoff(streak: unproductiveReconnects, retryAfter: 0)
                     timedReconnect(seek: false, at: frontier)
@@ -1174,16 +1174,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             }
             winCond.unlock()
             if endedByBP {
-                EngineLog.emit("[AVIOReader] \(label) window drained after backpressure end; re-requesting at \(frontier)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) window drained after backpressure end; re-requesting at \(frontier)", category: .demux)
                 timedReconnect(seek: false, at: frontier); continue
             }
             if endedByRangeEnd { timedReconnect(seek: false, at: frontier); continue }
             let refusal = chargeRefusal(status: status)
             if refusal.giveUp {
-                EngineLog.emit("[AVIOReader] \(label) reconnect exhausted at offset \(frontier) status=\(status) (\(refusal.streakDescription))\(isLive ? " [live source lost]" : "")", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) reconnect exhausted at offset \(frontier) status=\(status) (\(refusal.streakDescription))\(isLive ? " [live source lost]" : "")", category: .demux)
                 emitNetworkPhase(.exhausted); return exhaustedResult()
             }
-            EngineLog.emit("[AVIOReader] \(label) conn ended at offset \(frontier) status=\(status), reconnecting (streak=\(refusal.streak) retryAfter=\(retryAfter)s)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) conn ended at offset \(frontier) status=\(status), reconnecting (streak=\(refusal.streak) retryAfter=\(retryAfter)s)", category: .demux)
             lastUnplannedReconnectAt = Date(); emitNetworkPhase(.reconnecting)
             let repinned = refusal.isCredentialRefusal ? false : dropPinIfTheRefusalCallsForIt(isRateLimited: refusal.isRateLimited)
             timedBackoff(streak: repinned ? 0 : refusal.streak, retryAfter: retryAfter, isRateLimited: refusal.isRateLimited)
@@ -1248,22 +1248,28 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let refusal = chargeRefusal(status: status)
         if refusal.giveUp {
             winCond.withLock { nextFaultedRefillAt = .distantFuture }
-            EngineLog.emit("[AVIOReader] \(label) faulted refill exhausted at offset \(frontier) status=\(status); serving the remaining \(ahead / 1024)KB, then the read will fail", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) faulted refill exhausted at offset \(frontier) status=\(status); serving the remaining \(ahead / 1024)KB, then the read will fail", category: .demux)
             return false
         }
         let repinned = refusal.isCredentialRefusal ? false : dropPinIfTheRefusalCallsForIt(isRateLimited: refusal.isRateLimited)
         lastUnplannedReconnectAt = Date()
         let delay = backoffDelay(streak: repinned ? 0 : refusal.streak, retryAfter: retryAfter, isRateLimited: refusal.isRateLimited)
         winCond.withLock { nextFaultedRefillAt = Date().addingTimeInterval(delay) }
-        EngineLog.emit("[AVIOReader] \(label) replacing a faulted connection at offset \(frontier) with \(ahead / 1024)KB of read-ahead left (streak=\(refusal.streak) status=\(status), next attempt in \(String(format: "%.1f", delay))s)", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) replacing a faulted connection at offset \(frontier) with \(ahead / 1024)KB of read-ahead left (streak=\(refusal.streak) status=\(status), next attempt in \(String(format: "%.1f", delay))s)", category: .demux)
         return true
     }
     /// Condition-backed wait so `markClosed()` wakes immediately without 10 Hz `Thread.sleep` polling.
     private func backoffBeforeReconnect(streak: Int, retryAfter: TimeInterval, isRateLimited: Bool = false) {
         let total = backoffDelay(streak: streak, retryAfter: retryAfter, isRateLimited: isRateLimited)
         guard total > 0 else { return }
-        let deadline = Date(timeIntervalSinceNow: total)
-        winCond.withLock { while !isClosed && Date() < deadline { _ = winCond.wait(until: deadline) } }
+        let started = DispatchTime.now()
+        winCond.withLock {
+            while !isClosed {
+                let remaining = total - Self.elapsedSec(since: started, now: .now())
+                guard remaining > 0 else { break }
+                _ = winCond.wait(until: Date(timeIntervalSinceNow: remaining))
+            }
+        }
     }
     func recordRateLimitAndShouldGiveUp() -> Bool {
         rateLimitStreak += 1
@@ -1294,7 +1300,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if fetched.count == blockLen, !isFullyClosed {
                 detourCache.insert(blockStart / Int64(Self.detourBlockSize), fetched)
                 #if DEBUG
-                EngineLog.emit("[AVIOReader] detour fill block=\(blockStart / Int64(Self.detourBlockSize)) offset=\(blockStart) size=\(fetched.count) (resident=\(detourCache.residentCount) cap=\(detourCache.capacity))", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] detour fill block=\(blockStart / Int64(Self.detourBlockSize)) offset=\(blockStart) size=\(fetched.count) (resident=\(detourCache.residentCount) cap=\(detourCache.capacity))", category: .demux)
                 #endif
             }
             block = fetched
@@ -1319,11 +1325,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if Self.isRateLimitStatus(status) { return .rateLimited(Self.parseRetryAfter(http)) }
             if status != 200 && status != 206 { if Self.isResolvedExpiryStatus(status) { invalidateResolvedURL() }; return .failed }
             if status == 200 && offset > 0 && !isLive {
-                EngineLog.emit("[AVIOReader] detour: server ignored Range (200 for offset \(offset)); rejecting", category: .demux, level: .verbose)
+                EngineLog.emitLazy("[AVIOReader] detour: server ignored Range (200 for offset \(offset)); rejecting", category: .demux, level: .verbose)
                 return .failed
             }
             if !isLive, let served = Self.misplacedRangeStart(http, requestedOffset: offset) {
-                EngineLog.emit("[AVIOReader] detour: 206 starts at \(served), not \(offset); rejecting (audit DMX-5)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] detour: 206 starts at \(served), not \(offset); rejecting (audit DMX-5)", category: .demux)
                 return .failed
             }
         }
@@ -1336,7 +1342,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         lastDetourIdleSweepNs = now
         let evicted = detourCache.evictIdle(olderThan: detourBlockIdleSeconds)
         if evicted > 0 {
-            EngineLog.emit("[AVIOReader] \(label) released \(evicted) idle detour block(s) (\(detourCache.residentCount) resident)", category: .demux, level: .verbose)
+            EngineLog.emitLazy("[AVIOReader] \(label) released \(evicted) idle detour block(s) (\(detourCache.residentCount) resident)", category: .demux, level: .verbose)
         }
     }
     private func detourTrackSequential(at offset: Int64, length: Int) {
@@ -1350,7 +1356,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !isLive, let warm = SourcePrewarmStore.shared.take(for: url),
               warm.head.start == 0, !warm.head.isEmpty, warm.contentLength > 0 else { return nil }
         guard warm.requestHeaders == extraHeaders else {
-            EngineLog.emit("[AVIOReader] \(label) a warm exists for this URL but was fetched with different headers; opening cold (#551)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) a warm exists for this URL but was fetched with different headers; opening cold (#551)", category: .demux)
             return nil
         }
         winCond.withLock {
@@ -1361,7 +1367,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         SourceContentLengthCache.store(warm.contentLength, for: url)
         recordResolvedURL(warm.resolvedURL)
-        EngineLog.emit("[AVIOReader] \(label) adopted a prewarmed source: head=\(warm.head.data.count)B tail=\(warm.tail?.data.count ?? 0)B of \(warm.contentLength)B; the data connection starts at \(warm.head.end) (#551)", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) adopted a prewarmed source: head=\(warm.head.data.count)B tail=\(warm.tail?.data.count ?? 0)B of \(warm.contentLength)B; the data connection starts at \(warm.head.end) (#551)", category: .demux)
         return warm
     }
     private enum TailPrefetchVerdict { case declinedByOrigin, transportFailure, unrelated }
@@ -1373,11 +1379,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let targetURL = requestURL(), isExplicit = explicitStart != nil
         let tag = isExplicit ? "mkv trailing prefetch" : "tail prefetch"
         if originRequiresSerialRequests {
-            if !isExplicit { EngineLog.emit("[AVIOReader] \(label) tail prefetch skipped: this origin is down to one request at a time (#377)", category: .demux) }
+            if !isExplicit { EngineLog.emitLazy("[AVIOReader] \(label) tail prefetch skipped: this origin is down to one request at a time (#377)", category: .demux) }
             return
         }
         if !isExplicit, let reason = SuffixRangeSupport.shared.denialReason(for: targetURL) {
-            EngineLog.emit("[AVIOReader] \(label) tail prefetch skipped: this origin declined suffix ranges earlier this session (\(reason))", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) tail prefetch skipped: this origin declined suffix ranges earlier this session (\(reason))", category: .demux)
             return
         }
         let generation: UInt64, ticket: OriginRequestBudget.Ticket
@@ -1399,7 +1405,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             ticket = acquired
         } else {
             guard let acquired = OriginRequestBudget.shared.tryAcquire(for: targetURL, label: "\(label) \(tag)") else {
-                EngineLog.emit("[AVIOReader] \(label) tail prefetch skipped: no origin request slot free (#377)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) tail prefetch skipped: no origin request slot free (#377)", category: .demux)
                 return
             }
             ticket = acquired; generation = 0
@@ -1473,7 +1479,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if rejection == nil, let spanStart = state.spanStart {
                 if !isExplicit { SuffixRangeSupport.shared.noteServed(targetURL) }
                 self.addBytesFetched(result.data.count)
-                EngineLog.emit("[AVIOReader] \(self.label) \(tag) \(installed ? "installed" : "dropped") \(result.data.count)B at \(spanStart) after \(Int(elapsedMs))ms", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(self.label) \(tag) \(installed ? "installed" : "dropped") \(result.data.count)B at \(spanStart) after \(Int(elapsedMs))ms", category: .demux)
             } else if let (reason, verdict) = rejection, isCurrent {
                 var learned = false
                 if !isExplicit {
@@ -1483,16 +1489,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     case .unrelated: break
                     }
                 }
-                EngineLog.emit("[AVIOReader] \(self.label) \(tag) rejected after \(Int(elapsedMs))ms: \(reason)\(learned ? "; not asking this origin again this session" : "")", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(self.label) \(tag) rejected after \(Int(elapsedMs))ms: \(reason)\(learned ? "; not asking this origin again this session" : "")", category: .demux)
             }
         }
         task.resume()
-        EngineLog.emit("[AVIOReader] \(label) \(tag) issued \(rangeHeader)\(isExplicit ? " (\(length)B)" : "")", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) \(tag) issued \(rangeHeader)\(isExplicit ? " (\(length)B)" : "")", category: .demux)
     }
     private func dropTailSpanOffSizeLocked() {
         guard let tail = tailSpan, fileSize > 0, tail.end != fileSize else { return }
         tailSpan = nil
-        EngineLog.emit("[AVIOReader] \(label) tail span ends at \(tail.end), the source is \(fileSize)B; dropping it", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) tail span ends at \(tail.end), the source is \(fileSize)B; dropping it", category: .demux)
     }
     private enum FragmentHeaderServe { case served(Int), wait(start: Bool), waitForIndex, needsIndex(Range<Int64>), none }
     func setFragmentHeadersOnDemand(_ onDemand: Bool) {
@@ -1550,9 +1556,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         plan.next = starts.firstIndex { $0 + Int64(Self.fragmentHeaderLead) >= offset } ?? starts.count
         plan.onDemand = fragmentHeadersOnDemand
         if plan.onDemand {
-            EngineLog.emit("[AVIOReader] \(label) fragment headers: lazy index, \(offsets.count) moof offsets from the mfra; a fragment the demuxer reads is fetched on its own, on the side", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) fragment headers: lazy index, \(offsets.count) moof offsets from the mfra; a fragment the demuxer reads is fetched on its own, on the side", category: .demux)
         } else {
-            EngineLog.emit("[AVIOReader] \(label) fragment headers: the mfra lists \(offsets.count) moof offsets; fetching \(starts.count - plan.next) ranges of about \(estimate) B, up to \(Self.fragmentHeaderConnections) at a time within the origin's request budget, for the index walk", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) fragment headers: the mfra lists \(offsets.count) moof offsets; fetching \(starts.count - plan.next) ranges of about \(estimate) B, up to \(Self.fragmentHeaderConnections) at a time within the origin's request budget, for the index walk", category: .demux)
         }
         return plan
     }
@@ -1585,7 +1591,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 return .fetch(i, start, plan.lengths[i], (i + 1 < plan.starts.count ? plan.starts[i + 1] : fileSize) - start)
             }
             switch work {
-            case .exit(let line): if let line { EngineLog.emit(line, category: .demux) }; return
+            case .exit(let line): if let line { EngineLog.emitLazy(line, category: .demux) }; return
             case .skip: continue
             case .fetch(let i, let start, let length, let ceiling):
                 var block = fragmentHeaderFetch(from: start, size: length), requests = 1
@@ -1620,7 +1626,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard let plan = fragmentHeaders else { return }
         for i in plan.failed.indices where plan.blocks[i] == nil { plan.failed[i] = true }
         plan.next = plan.starts.count
-        EngineLog.emit("[AVIOReader] \(label) fragment headers: stopped (\(reason)); the index walk continues through the data connection", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) fragment headers: stopped (\(reason)); the index walk continues through the data connection", category: .demux)
     }
     private func fragmentHeaderFetch(from offset: Int64, size: Int) -> Data? {
         guard size > 0 else { return nil }
@@ -1725,7 +1731,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             fragmentHeaders = nil; fragmentHeadersIndexPrefix = Data(); winCond.broadcast()
             return s
         }
-        if served > 0 { EngineLog.emit("[AVIOReader] \(label) fragment headers: answered \(served) reads of the index walk", category: .demux) }
+        if served > 0 { EngineLog.emitLazy("[AVIOReader] \(label) fragment headers: answered \(served) reads of the index walk", category: .demux) }
     }
     func beginIndexPass() { winCond.withLock { indexPassActive = true } }
     func endIndexPass() { winCond.withLock { indexPassActive = false } }
@@ -1837,7 +1843,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     ReaderTransportLog.note(metrics, for: budgetURL)
                     let hops = metrics.transactionMetrics.compactMap(AVIOReader.hopTiming)
                     if let line = AVIOReader.slowFirstByteLine(taskSeconds: metrics.taskInterval.duration, hops: hops) {
-                        EngineLog.emit(line, category: .engine)
+                        EngineLog.emitLazy(line, category: .engine)
                     }
                 })
             xfer.attach(to: (persistentRequestSession ?? sharedSessions.persistent.session).dataTask(with: request))
@@ -1854,7 +1860,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             self?.reportMissingFirstByte(generation: generation, originURL: budgetURL)
         }
         guard let skippedConnStarts else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AVIOReader] \(label) conn start gen=\(generation) offset=\(target)"
             + (offset < target ? " check=\(target - offset)B" : "")
             + (resolvedBound.map { " len=\($0 / 1024 / 1024)MB" } ?? " open-ended")
@@ -1872,7 +1878,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         guard let (waited, offset) = state else { return }
         let inflight = OriginRequestBudget.shared.snapshot(for: originURL)?.inflight
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AVIOReader] \(label) gen=\(generation) no first byte after \(String(format: "%.1f", waited))s at offset \(offset); "
             + (inflight.map { "\($0) request(s) open to this origin" } ?? "origin not in the budget's books")
             + ", transport pool allows \(Self.longLivedConnectionsPerHost) connections per host", category: .demux)
@@ -1918,10 +1924,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         case .rearm(let delay): armDeliveryGapWatchdog(generation: generation, after: delay)
         case .killGap(let transfer, let gap, let frontier, let ahead, let sawData):
             teardownTransfer(transfer)
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) no delivery for \(String(format: "%.1f", gap))s at offset \(frontier) (\(ahead / 1024)KB read-ahead held, \(sawData ? "had delivered" : "never delivered") data); ending it", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) no delivery for \(String(format: "%.1f", gap))s at offset \(frontier) (\(ahead / 1024)KB read-ahead held, \(sawData ? "had delivered" : "never delivered") data); ending it", category: .demux)
         case .killTrickle(let transfer, let v):
             teardownTransfer(transfer)
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) trickle: \(v.bytes / 1024) KB in \(String(format: "%.1f", v.span))s while a read waited \(String(format: "%.1f", v.waited))s at offset \(v.offset); ending it", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) trickle: \(v.bytes / 1024) KB in \(String(format: "%.1f", v.span))s while a read waited \(String(format: "%.1f", v.waited))s at offset \(v.offset); ending it", category: .demux)
         }
     }
     private struct TrickleVerdict { let bytes: Int64, span: Double, waited: Double, offset: Int64 }
@@ -1962,7 +1968,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 FabricatedRangeOrigins.record(url)
                 winCond.broadcast(); winCond.unlock()
                 teardownTransfer(transfer)
-                EngineLog.emit("[AVIOReader] \(label) gen=\(generation) the 206 for bytes=\(probe.start)- carries other bytes than the \(probe.expected.count) B already held there\(note); this origin fabricates ranges, only byte 0 is addressable. Failing reads; the host should load it with LoadOptions.sequentialOrigin (AE#958)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) the 206 for bytes=\(probe.start)- carries other bytes than the \(probe.expected.count) B already held there\(note); this origin fabricates ranges, only byte 0 is addressable. Failing reads; the host should load it with LoadOptions.sequentialOrigin (AE#958)", category: .demux)
                 return
             }
         }
@@ -2026,21 +2032,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.unlock()
         if let trailing = mkvTrailing { startTrailingRangePrefetch(start: trailing.start, length: trailing.length) }
         if let overDeliveredTransfer {
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) origin delivered past the requested range end; ending the connection (audit DMX-1)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) origin delivered past the requested range end; ending the connection (audit DMX-1)", category: .demux)
             teardownTransfer(overDeliveredTransfer)
         }
         if let toCancel {
-            EngineLog.emit("[AVIOReader] \(label) window high water: \(ahead / 1024 / 1024)MB ahead; ending the connection, will re-request at the frontier once the consumer drains", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) window high water: \(ahead / 1024 / 1024)MB ahead; ending the connection, will re-request at the frontier once the consumer drains", category: .demux)
             teardownTransfer(toCancel)
         }
         if let overshootToLog {
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) \(overshootToLog / 1024 / 1024)MB delivered AFTER the backpressure end; the cancel is not stopping this transport", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) \(overshootToLog / 1024 / 1024)MB delivered AFTER the backpressure end; the cancel is not stopping this transport", category: .demux)
         }
         if let firstDataMs {
-            if firstDataMs > 2000 { EngineLog.emit("[AVIOReader] \(label) gen=\(generation) first data after \(Int(firstDataMs))ms", category: .demux) }
+            if firstDataMs > 2000 { EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) first data after \(Int(firstDataMs))ms", category: .demux) }
             else {
                 #if DEBUG
-                EngineLog.emit("[AVIOReader] \(label) gen=\(generation) first data after \(Int(firstDataMs))ms", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) first data after \(Int(firstDataMs))ms", category: .demux)
                 #endif
             }
         }
@@ -2069,7 +2075,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             var joined = false
             if isLive, status == 416, reqOff > 0, !liveOffsetsUnsatisfiable { liveOffsetsUnsatisfiable = true; joined = true }
             if !isLive, let adopted = adoptedWarmSize, let total = Self.sizeFromResponse(http, requestedOffset: reqOff), total != adopted {
-                EngineLog.emit("[AVIOReader] \(label) the warm said \(adopted)B, this connection says \(total)B; dropping the prewarmed bytes (#551)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] \(label) the warm said \(adopted)B, this connection says \(total)B; dropping the prewarmed bytes (#551)", category: .demux)
                 headSpan = Data(); headSpanCheckTail = nil; tailSpan = nil; fileSize = 0; adoptedWarmSize = nil
             }
             if isOK, openContentType == nil { openContentType = http.value(forHTTPHeaderField: "Content-Type") }
@@ -2077,29 +2083,29 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 fileSize = total; dropTailSpanOffSizeLocked()
                 SourceContentLengthCache.store(total, for: url)
                 #if DEBUG
-                EngineLog.emit("[AVIOReader] File size: \(total) bytes (data connection)", category: .demux)
+                EngineLog.emitLazy("[AVIOReader] File size: \(total) bytes (data connection)", category: .demux)
                 #endif
             }
             return (hMs, rev, ignored, joined, reqOff, true)
         }
-        if let headerMs, headerMs > 2000 { EngineLog.emit("[AVIOReader] gen=\(generation) response headers after \(Int(headerMs))ms status=\(status)", category: .demux) }
+        if let headerMs, headerMs > 2000 { EngineLog.emitLazy("[AVIOReader] gen=\(generation) response headers after \(Int(headerMs))ms status=\(status)", category: .demux) }
         if let sentRevision, Self.isCredentialRefusalStatus(status) { requestHeaderStore?.noteCredentialRefusal(status: status, revision: sentRevision) }
-        if latchedJoinShape { EngineLog.emit("[AVIOReader] \(label) live origin rejected offset \(requestedOffset) (416); requesting the stream as a join from here", category: .demux) }
+        if latchedJoinShape { EngineLog.emitLazy("[AVIOReader] \(label) live origin rejected offset \(requestedOffset) (416); requesting the stream as a join from here", category: .demux) }
         if status == 200 && requestedOffset > 0 && !isLive {
-            EngineLog.emit("[AVIOReader] server ignored Range (200 for offset \(requestedOffset)); rejecting body", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] server ignored Range (200 for offset \(requestedOffset)); rejecting body", category: .demux)
             isOK = false
         }
         if rangeIgnoredAtOpen {
-            EngineLog.emit("[AVIOReader] \(label) origin answered the ranged open with a 200 (Content-Length \(http.expectedContentLength)); hanging up at the head (audit DMX-101)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) origin answered the ranged open with a 200 (Content-Length \(http.expectedContentLength)); hanging up at the head (audit DMX-101)", category: .demux)
             isOK = false
         }
         if isOK, !isLive, isCurrent, let served = Self.misplacedRangeStart(http, requestedOffset: requestedOffset) {
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) 206 starts at \(served), not the requested \(requestedOffset); rejecting body (audit DMX-5)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) 206 starts at \(served), not the requested \(requestedOffset); rejecting body (audit DMX-5)", category: .demux)
             isOK = false
         }
         if isOK { recordResolvedURL(respondedBy); return true }
         if status != 200 {
-            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) rejected response status=\(status) at offset \(requestedOffset)\(respondingTargetDescription(respondedBy))\(retryAfter > 0 ? " retryAfter=\(Int(retryAfter))s" : "")", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) rejected response status=\(status) at offset \(requestedOffset)\(respondingTargetDescription(respondedBy))\(retryAfter > 0 ? " retryAfter=\(Int(retryAfter))s" : "")", category: .demux)
         }
         if Self.isResolvedExpiryStatus(status) { invalidateResolvedURL() }
         else if Self.isResolvedHardServerError(status) { invalidateResolvedURL(reason: "hard \(status) from pinned URL") }
@@ -2119,7 +2125,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             return (retry, xfer)
         }
         guard let (retryAfter, transfer) = settled else { return }
-        EngineLog.emit("[AVIOReader] \(label) gen=\(generation) live origin answered 2xx with a \(bytes.count) B text notice (\"\(Self.noticeExcerpt(bytes))\"); taking it as a connection-cap refusal, status=509 (AE#925)", category: .demux)
+        EngineLog.emitLazy("[AVIOReader] \(label) gen=\(generation) live origin answered 2xx with a \(bytes.count) B text notice (\"\(Self.noticeExcerpt(bytes))\"); taking it as a connection-cap refusal, status=509 (AE#925)", category: .demux)
         noteOriginRefusal(status: 509, retryAfter: retryAfter > 0 ? retryAfter : nil)
         teardownTransfer(transfer)
     }
@@ -2144,11 +2150,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             return (current, deliberate, ahead)
         }
         if let error, !(deliberateEnd && (error as? URLError)?.code == .cancelled) {
-            EngineLog.emit("[AVIOReader] \(label) conn gen=\(generation) ended with error: \(error.localizedDescription)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) conn gen=\(generation) ended with error: \(error.localizedDescription)", category: .demux)
             noteTransportSecurityFailure(error)
         }
         if isCurrentGen && isLive {
-            EngineLog.emit("[AVIOReader] \(label) live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
         }
     }
     private static func parseRetryAfter(_ http: HTTPURLResponse) -> TimeInterval {
@@ -2226,11 +2232,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
              streamBytesRead + Int64(streamBuffer.count), streamExpectedBytes)
         }
         if refused != 0 {
-            EngineLog.emit("[AVIOReader] \(label) streaming GET refused status=\(refused) after open; reporting EIO", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) streaming GET refused status=\(refused) after open; reporting EIO", category: .demux)
             return FFmpegErr.eio
         }
         if !ended || failed || (expected > 0 && received < expected) {
-            EngineLog.emit("[AVIOReader] \(label) stream \(!ended ? "stalled out" : failed ? "failed" : "ended short") at \(received)\(expected > 0 ? "/\(expected)" : "") bytes\(cause.map { " (\($0))" } ?? ""); reporting EIO", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) stream \(!ended ? "stalled out" : failed ? "failed" : "ended short") at \(received)\(expected > 0 ? "/\(expected)" : "") bytes\(cause.map { " (\($0))" } ?? ""); reporting EIO", category: .demux)
             return FFmpegErr.eio
         }
         return FFmpegErr.eof
@@ -2254,7 +2260,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     let s = http.statusCode
                     self.streamLock.withLock { self.streamRefusedStatus = s }
                     if Self.isRateLimitStatus(s) { self.noteOriginRefusal(status: s, respondedBy: dataTask.currentRequest?.url ?? http.url) }
-                    EngineLog.emit("[AVIOReader] \(self.label) streaming GET refused status=\(s); hanging up at the header", category: .demux)
+                    EngineLog.emitLazy("[AVIOReader] \(self.label) streaming GET refused status=\(s); hanging up at the header", category: .demux)
                     return .cancel
                 }
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
@@ -2280,7 +2286,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     return (nil, nil)
                 }
                 if let toCancel {
-                    EngineLog.emit("[AVIOReader] \(self.label) streaming buffer passed \(self.streamHardCap / 1024)KB with the transfer suspended: the origin ignores flow control, so the source is ended here to keep memory bounded and the read will fail (audit DMX-7, DMX-107)", category: .demux)
+                    EngineLog.emitLazy("[AVIOReader] \(self.label) streaming buffer passed \(self.streamHardCap / 1024)KB with the transfer suspended: the origin ignores flow control, so the source is ended here to keep memory bounded and the read will fail (audit DMX-7, DMX-107)", category: .demux)
                     toCancel.cancel()
                 } else {
                     toSuspend?.suspend()
@@ -2292,7 +2298,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 lease.release()
                 guard let self else { semaphore.signal(); return }
                 #if DEBUG
-                if let error { EngineLog.emit("[AVIOReader] Stream error: \(error.localizedDescription)", category: .demux) }
+                if let error { EngineLog.emitLazy("[AVIOReader] Stream error: \(error.localizedDescription)", category: .demux) }
                 #endif
                 self.streamLock.withLock {
                     self.streamURLFailureCode = SourceNetworkDiagnostics.urlErrorCode(error)
@@ -2380,7 +2386,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let probed = probeFileSize()
         if probed > 0 { SourceContentLengthCache.store(probed, for: url); return probed }
         if let cached = SourceContentLengthCache.lookup(url), cached > 0 {
-            EngineLog.emit("[AVIOReader] size probe empty; reusing cached \(cached) bytes to keep seekability (#112)", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] size probe empty; reusing cached \(cached) bytes to keep seekability (#112)", category: .demux)
             return cached
         }
         return probed
@@ -2398,7 +2404,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         let scope = SourceSizeProbeScope(timeout: min(sourceOpenPolicy.sizeProbeTimeout, chunkRequestTimeout))
         let serial = OriginRequestBudget.shared.requiresSerialRequests(url)
-        EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=size-probes mode=\(serial ? "serial" : "staggered") budget=\(sourceOpenPolicy.sizeProbeTimeout)s", category: .demux)
+        EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=size-probes mode=\(serial ? "serial" : "staggered") budget=\(sourceOpenPolicy.sizeProbeTimeout)s", category: .demux)
         func spawn(_ body: @escaping @Sendable () -> Void) {
             scope.addWorker()
             Thread.detachNewThread { defer { scope.finishWorker() }; body() }
@@ -2423,7 +2429,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             }
         }
         let size = scope.join { [weak self] in self?.isClosed ?? true }
-        if size <= 0, !isClosed { EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=size-probes result=unresolved", category: .demux) }
+        if size <= 0, !isClosed { EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=size-probes result=unresolved", category: .demux) }
         return size
     }
     private func runHeaderSizeProbe(
@@ -2442,7 +2448,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         request.timeoutInterval = scope != nil ? max(0.001, remaining()) : requestTimeout
         applyExtraHeaders(&request)
         if scope != nil {
-            EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe-start method=\(method) range=\(range ?? "none") budget=\(budget)s", category: .demux)
+            EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe-start method=\(method) range=\(range ?? "none") budget=\(budget)s", category: .demux)
         }
         let ticket: OriginRequestBudget.Ticket?
         do {
@@ -2452,7 +2458,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 timeout: scope != nil ? min(Self.shortFetchSlotWaitSeconds, remaining()) : Self.shortFetchSlotWaitSeconds,
                 shouldAbort: scope.map { s in { s.isStopped || remaining() <= 0 } }, requireGranted: scope != nil)
         } catch {
-            if scope != nil { EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe-stop method=\(method) range=\(range ?? "none") reason=slot-unavailable-or-cancelled", category: .demux) }
+            if scope != nil { EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe-stop method=\(method) range=\(range ?? "none") reason=slot-unavailable-or-cancelled", category: .demux) }
             return nil
         }
         let lease = OriginRequestBudget.Lease(ticket)
@@ -2487,17 +2493,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if outcome == .signaled {
             size = state.totalSize; status = state.statusCode
             noteTransportSecurityFailure(state.result?.error)
-            if scope == nil, size == nil { EngineLog.emit("[AVIOReader] Range probe (\(range ?? method)) didn't yield a size", category: .demux, level: .verbose) }
+            if scope == nil, size == nil { EngineLog.emitLazy("[AVIOReader] Range probe (\(range ?? method)) didn't yield a size", category: .demux, level: .verbose) }
         } else {
             task.cancel()
             if scope == nil {
                 finishCancelledProbeRequest(sem)
-                EngineLog.emit("[AVIOReader] Range probe (\(range ?? method)) timed out", category: .demux, level: .verbose)
+                EngineLog.emitLazy("[AVIOReader] Range probe (\(range ?? method)) timed out", category: .demux, level: .verbose)
             }
             size = nil; status = 0
         }
         if scope != nil {
-            EngineLog.emit("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe method=\(method) range=\(range ?? "none") slot_ms=\(Int(ticket?.waitedMs ?? 0)) total_ms=\(Int(Self.elapsedMs(since: started))) status=\(status) size=\(size ?? -1) outcome=\(outcome)", category: .demux)
+            EngineLog.emitLazy("[SourceOpen] reader=\(openDiagnosticID) phase=size-probe method=\(method) range=\(range ?? "none") slot_ms=\(Int(ticket?.waitedMs ?? 0)) total_ms=\(Int(Self.elapsedMs(since: started))) status=\(status) size=\(size ?? -1) outcome=\(outcome)", category: .demux)
         }
         return size
     }
@@ -2524,15 +2530,15 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     let s = http.statusCode
                     if s != 200 && s != 206 {
                         if usingCachedURL && Self.isResolvedExpiryStatus(s) { invalidateResolvedURL() }
-                        EngineLog.emit("[AVIOReader] chunk fetch got HTTP \(s) at offset \(offset)\(usingCachedURL ? " (cached URL, will retry source)" : "")", category: .demux, level: .verbose)
+                        EngineLog.emitLazy("[AVIOReader] chunk fetch got HTTP \(s) at offset \(offset)\(usingCachedURL ? " (cached URL, will retry source)" : "")", category: .demux, level: .verbose)
                         return nil
                     }
                     if s == 200 && offset > 0 && !isLive {
-                        EngineLog.emit("[AVIOReader] server ignored Range (200 for offset \(offset)); rejecting chunk", category: .demux)
+                        EngineLog.emitLazy("[AVIOReader] server ignored Range (200 for offset \(offset)); rejecting chunk", category: .demux)
                         return nil
                     }
                     if !isLive, let served = Self.misplacedRangeStart(http, requestedOffset: offset) {
-                        EngineLog.emit("[AVIOReader] chunk fetch: 206 starts at \(served), not \(offset); rejecting (audit DMX-5)", category: .demux)
+                        EngineLog.emitLazy("[AVIOReader] chunk fetch: 206 starts at \(served), not \(offset); rejecting (audit DMX-5)", category: .demux)
                         return nil
                     }
                     if !isLive { noteOpenResponseContentType(http.value(forHTTPHeaderField: "Content-Type")) }
@@ -2544,7 +2550,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 if attempt < chunkMaxRetries - 1 { Thread.sleep(forTimeInterval: Double(1 << attempt) * 0.5) }
             }
         }
-        EngineLog.emit("[AVIOReader] Fetch failed after \(chunkMaxRetries) retries at offset \(offset): \(lastError?.localizedDescription ?? "?")", category: .demux, level: .verbose)
+        EngineLog.emitLazy("[AVIOReader] Fetch failed after \(chunkMaxRetries) retries at offset \(offset): \(lastError?.localizedDescription ?? "?")", category: .demux, level: .verbose)
         return nil
     }
     enum WaitOutcome: Equatable { case signaled, timedOut, aborted }
@@ -2637,7 +2643,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if let err = result.error, !result.truncated { noteTransportSecurityFailure(err); throw err }
         guard let response = result.response else { throw AVIOReaderError.noResponse }
         if result.truncated {
-            EngineLog.emit("[AVIOReader] response body ran past the requested range; kept \(result.data.count) bytes and hung up (origin ignored Range?)", category: .demux, level: .verbose)
+            EngineLog.emitLazy("[AVIOReader] response body ran past the requested range; kept \(result.data.count) bytes and hung up (origin ignored Range?)", category: .demux, level: .verbose)
         }
         return (result.data, response)
     }
@@ -2687,7 +2693,7 @@ extension AVIOReader: HeldSourceConnectionDelegate {
         }
         if rearmWatchdog { armDeliveryGapWatchdog(generation: connection.generation, after: connStallTimeout) }
         if let pausedEndAhead {
-            EngineLog.emit("[AVIOReader] \(label) held connection paused for \(Int(heldPausedBudgetSeconds))s with \(pausedEndAhead / 1024 / 1024)MB ahead; ending it, will re-request at the frontier when playback resumes", category: .demux)
+            EngineLog.emitLazy("[AVIOReader] \(label) held connection paused for \(Int(heldPausedBudgetSeconds))s with \(pausedEndAhead / 1024 / 1024)MB ahead; ending it, will re-request at the frontier when playback resumes", category: .demux)
         }
         return budget
     }

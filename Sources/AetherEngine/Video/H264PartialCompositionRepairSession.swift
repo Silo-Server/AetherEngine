@@ -84,7 +84,7 @@ final class H264PartialCompositionRepairSession {
                    rank - first.meta.decodeIndex <= depth {
                     forwardDepth = depth; forwardProofs += 1
                     if forwardProofs <= 8 {
-                        EngineLog.emit("[Demuxer] H264 slot forward wait proven: rank=\(rank) decode_index=\(first.meta.decodeIndex) samples=\(proofRanks.count) reorder_depth=\(reorderDepth) forward_depth=\(depth)", category: .demux)
+                        EngineLog.emitLazy("[Demuxer] H264 slot forward wait proven: rank=\(rank) decode_index=\(first.meta.decodeIndex) samples=\(proofRanks.count) reorder_depth=\(reorderDepth) forward_depth=\(depth)", category: .demux)
                     }
                 } else if proofRanks.count < H264PartialCompositionRepair.maximumProofPictures {
                     deepestWait = max(deepestWait, pending.count); return
@@ -98,7 +98,7 @@ final class H264PartialCompositionRepairSession {
                 first.packet.pointee.pts = pts; repairedCount += 1
                 if !confirmed {
                     confirmed = true; reason = confirmedReason
-                    EngineLog.emit("[Demuxer] H264 slot composition offsets confirmed: kind=\(confirmedReason) reorder_depth=\(reorderDepth) presentation_lead=\(lead) decode_offset=0 time_base=\(timeBase.num)/\(timeBase.den)", category: .demux)
+                    EngineLog.emitLazy("[Demuxer] H264 slot composition offsets confirmed: kind=\(confirmedReason) reorder_depth=\(reorderDepth) presentation_lead=\(lead) decode_offset=0 time_base=\(timeBase.num)/\(timeBase.den)", category: .demux)
                 }
                 promoteFirst()
             }
@@ -118,7 +118,7 @@ final class H264PartialCompositionRepairSession {
         if !abandoned, inSequence {
             abandoned = true; abandonedSequences += 1
             if abandonedSequences <= 8 {
-                EngineLog.emit("[Demuxer] H264 slot repair refused: cause=\(cause) rank=\(pending.first?.meta.rank ?? -1) decode_index=\(pending.first?.meta.decodeIndex ?? decodeIndex) samples=\(decodeIndex) reorder_depth=\(reorderDepth) forward_depth=\(forwardDepth ?? reorderDepth) presentation_lead=\(lead) held_packets=\(pending.count) held_bytes=\(pending.bytes)", category: .demux)
+                EngineLog.emitLazy("[Demuxer] H264 slot repair refused: cause=\(cause) rank=\(pending.first?.meta.rank ?? -1) decode_index=\(pending.first?.meta.decodeIndex ?? decodeIndex) samples=\(decodeIndex) reorder_depth=\(reorderDepth) forward_depth=\(forwardDepth ?? reorderDepth) presentation_lead=\(lead) held_packets=\(pending.count) held_bytes=\(pending.bytes)", category: .demux)
             }
             reason = reason == confirmedReason ? "partial_composition_sequence_unproven_after_repair" : "partial_composition_sequence_unproven"
         }

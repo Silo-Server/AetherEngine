@@ -311,7 +311,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     }
     private func logFailureOnce(_ reason: String) {
         if state.withLockUnchecked({ s -> Bool in let f = !s.loggedFailure; s.loggedFailure = true; return f }) {
-            EngineLog.emit("[SubtitleCompositor] degraded to passthrough: \(reason)", category: .swPlayback)
+            EngineLog.emitLazy("[SubtitleCompositor] degraded to passthrough: \(reason)", category: .swPlayback)
         }
     }
     func reset() {

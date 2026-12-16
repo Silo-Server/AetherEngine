@@ -79,9 +79,9 @@ enum RemoteHLSResumeWarm {
         let pos = String(format: "%.1f", startPosition)
         switch outcome {
         case .answered(let status, let seconds):
-            EngineLog.emit("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) answered HTTP \(status) after \(String(format: "%.2f", seconds)) s; the variant goes out now, so the player asks for the init after the job runs at the resume point", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) answered HTTP \(status) after \(String(format: "%.2f", seconds)) s; the variant goes out now, so the player asks for the init after the job runs at the resume point", category: .engine)
         case .failed(let reason, let seconds):
-            EngineLog.emit("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) did not answer (\(reason), \(String(format: "%.2f", seconds)) s); the variant goes out as before", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#1122: resume segment \(target.index) (start \(pos) s) did not answer (\(reason), \(String(format: "%.2f", seconds)) s); the variant goes out as before", category: .engine)
         }
     }
 }
@@ -271,7 +271,7 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         anchorCond.unlock()
         store.noteServed()
         if anchor.pending {
-            EngineLog.emit("[AetherEngine] #316: subs_\(ordinal) served before the timestamp probe answered, cue time 0 stays at timestamp 0", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #316: subs_\(ordinal) served before the timestamp probe answered, cue time 0 stays at timestamp 0", category: .engine)
         }
         return .ready(WebVTTBuilder.body(cues: store.allCues(), timestampAnchorSeconds: anchor.seconds))
     }
@@ -308,10 +308,10 @@ enum RemoteHLSSubtitleProxy {
                     originURL: originURL, tracks: tracks, httpHeaders: httpHeaders, needsRelay: needsRelay,
                     httpRequestAuthorization: httpRequestAuthorization, timelineOrigin: timelineOrigin,
                     startPosition: startPosition, budgetSeconds: budgetSeconds, resumeWarmWaitSeconds: resumeWarmWaitSeconds)
-                EngineLog.emit("[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a rewritten master at \(prepared.masterURL.absoluteString), media \(needsRelay ? "comes back through the AE#495 relay" : "stays at the origin")", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a rewritten master at \(prepared.masterURL.absoluteString), media \(needsRelay ? "comes back through the AE#495 relay" : "stays at the origin")", category: .engine)
                 return prepared
             } catch {
-                EngineLog.emit("[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), the declared sidecars stay host-overlay only", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), the declared sidecars stay host-overlay only", category: .engine)
             }
         }
         guard needsRelay, !Task.isCancelled else { return nil }
@@ -324,9 +324,9 @@ enum RemoteHLSSubtitleProxy {
         let relay = HLSOriginRelay(authorization: httpRequestAuthorization, timelineOrigin: timelineOrigin)
         relay.grantCredentials(to: originURL, httpHeaders: httpHeaders)
         let server = HLSLocalServer(relay: relay)
-        do { try server.start() } catch { EngineLog.emit("[AetherEngine] remote HLS relay did not start (\(error))", category: .engine); relay.stop(); return nil }
+        do { try server.start() } catch { EngineLog.emitLazy("[AetherEngine] remote HLS relay did not start (\(error))", category: .engine); relay.stop(); return nil }
         guard let entry = server.relayURL(for: originURL) else { server.stop(); relay.stop(); return nil }
-        EngineLog.emit(proxied
+        EngineLog.emitLazy(proxied
             ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so the requests carry the host's proxy configurations"
             : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the handshake runs where the evaluator is asked", category: .engine)
         return Prepared(server: server, provider: nil, masterURL: entry)
@@ -375,7 +375,7 @@ enum RemoteHLSSubtitleProxy {
                                                  programDuration: duration + (timelineOrigin ?? 0),
                                                  defaultHeaders: httpHeaders, mediaURL: originURL)
         if servedVariant != nil, !rewritten.servesVariant {
-            EngineLog.emit("[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AE#1122: no variant line in the master matched the fetched variant, so AVPlayer fetches it from the origin and there is no resume warm", category: .engine)
         }
         if rewritten.servesVariant {
             provider.setVariantPlaylistBody(RemoteHLSMasterRewrite.absolutizedMediaPlaylist(program.body, against: program.url))

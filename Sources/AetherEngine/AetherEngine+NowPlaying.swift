@@ -164,7 +164,7 @@ extension AetherEngine: SharedNowPlayingClient {
         #if os(iOS) || os(tvOS)
         if rendererAudioSessionActivationEnabled || nativeAudioSessionActivationEnabled, state != .playing {
             do { try AVAudioSession.sharedInstance().setActive(true) }
-            catch { EngineLog.emit("[NowPlaying] audio session reactivation failed: \(error)", category: .engine) }
+            catch { EngineLog.emitLazy("[NowPlaying] audio session reactivation failed: \(error)", category: .engine) }
         }
         #endif
         play()

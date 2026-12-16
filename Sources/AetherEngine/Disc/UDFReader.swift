@@ -8,7 +8,7 @@ struct UDFEntry: Equatable {
 final class UDFReader {
     nonisolated(unsafe) static var diagnostics = false
     private func dbg(_ line: @autoclosure () -> String) {
-        if UDFReader.diagnostics { EngineLog.emit("[udf] \(line())", category: .demux) }
+        if UDFReader.diagnostics { EngineLog.emitLazy("[udf] \(line())", category: .demux) }
     }
 
     private let reader: IOReader

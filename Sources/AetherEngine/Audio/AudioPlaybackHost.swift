@@ -133,10 +133,17 @@ final class AudioPlaybackHost {
     @discardableResult
     func seek(to seconds: Double) async -> Demuxer.RepositionOutcome {
         guard let dem = demuxer else { return .stalled }
-        let generation: UInt64 = flags.withLock { $0.seekGeneration &+= 1; return $0.seekGeneration }
-        wakeDemux(); didParkClockAtEnd = false
-        inFlightSeekResumeIntent = SeekResumeIntent.resolve(isPlaying: isPlaying, seekInFlight: seekInFlight, inFlightIntent: inFlightSeekResumeIntent)
-        isPlaying = false; audioDecoder?.flush(); audioOutput?.flush()
+        let (generation, wasPlaying) = flags.withLock { state in
+            let playing = state.isPlaying
+            state.isPlaying = false
+            state.seekGeneration &+= 1
+            return (state.seekGeneration, playing)
+        }
+        wakeDemux()
+        didParkClockAtEnd = false
+        inFlightSeekResumeIntent = SeekResumeIntent.resolve(isPlaying: wasPlaying, seekInFlight: seekInFlight, inFlightIntent: inFlightSeekResumeIntent)
+        audioDecoder?.flush()
+        audioOutput?.flush()
 
         let sourceSeconds = SWClockAnchorPolicy.sourceSeconds(forSession: seconds, sessionZeroSeconds: flags.withLock { $0.sessionZeroSeconds })
         currentTime = seconds; seekInFlight = true
@@ -190,10 +197,11 @@ final class AudioPlaybackHost {
         }
 
         func iteration() -> Bool {
-            if !flags.withLock({ $0.isPlaying }) {
-                wake.wait(for: nil) { flags.withLock { !$0.isPlaying && !$0.stopRequested } }; return true
-            }
             let snap = flags.withLock { $0 }
+            if !snap.isPlaying {
+                wake.wait(for: nil) { flags.withLock { !$0.isPlaying && !$0.stopRequested } }
+                return true
+            }
             if snap.seekGeneration != seenGen { seenGen = snap.seekGeneration; lastEnqueuedEnd = 0 }
 
             if snap.clockArmed, let aOut = audioOutput {
@@ -225,11 +233,12 @@ final class AudioPlaybackHost {
                 }
                 audioDecoder?.flush()
                 while flags.withLockUnchecked({ !$0.stopRequested && $0.seekGeneration == seenGen }) {
-                    if !flags.withLock({ $0.isPlaying }) {
-                        wake.wait(for: nil) { flags.withLockUnchecked { !$0.isPlaying && !$0.stopRequested && $0.seekGeneration == seenGen } }; continue
-                    }
                     let remaining = (lastEnqueuedEnd - 0.25) - (audioOutput?.currentTimeSeconds ?? lastEnqueuedEnd)
                     guard remaining > 0 else { break }
+                    if !flags.withLock({ $0.isPlaying }) {
+                        wake.wait(for: nil) { flags.withLockUnchecked { !$0.isPlaying && !$0.stopRequested && $0.seekGeneration == seenGen } }
+                        continue
+                    }
                     let wait = max(0.05, min(1.0, remaining / Double(max(audioOutput?.rate ?? 0, 0.25))))
                     wake.wait(for: wait) { flags.withLockUnchecked { !$0.stopRequested && $0.isPlaying && $0.seekGeneration == seenGen } }
                 }

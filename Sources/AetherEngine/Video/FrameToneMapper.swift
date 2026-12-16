@@ -35,7 +35,8 @@ final class FrameToneMapper: @unchecked Sendable {
     }
 
     func process(_ input: CVPixelBuffer, pts: CMTime, carriesHDR10Plus: Bool) -> CVPixelBuffer? {
-        begin(input, pts: pts, carriesHDR10Plus: carriesHDR10Plus).runSync()
+        let start = DispatchTime.now().uptimeNanoseconds
+        return begin(input, pts: pts, carriesHDR10Plus: carriesHDR10Plus).runSync(start: start)
     }
 
     func begin(_ input: CVPixelBuffer, pts: CMTime, carriesHDR10Plus: Bool) -> PipelinedFrameStage.Begun {
@@ -74,7 +75,7 @@ final class FrameToneMapper: @unchecked Sendable {
         }
         let status = VideoProcessingStatus(stages: [.toneMap], sourcePeakNits: curve.sourcePeakNits, sourcePeak: peak.from, targetPeakNits: target)
         func log(_ verb: String, _ c: FrameChain) {
-            EngineLog.emit(String(format: "[VideoProcessing] chain %@ for %dx%d: tone map %g nit (%@) to %g nit, knee at %.0f nit, %@",
+            EngineLog.emitLazy(String(format: "[VideoProcessing] chain %@ for %dx%d: tone map %g nit (%@) to %g nit, knee at %.0f nit, %@",
                                   verb, width, height, curve.sourcePeakNits, peak.from.rawValue, target, curve.kneeNits, c.isRoundTripOnly ? "one kernel" : "two passes"), category: .swPlayback)
         }
         if let chain, chainSize.map({ $0 == (width, height) }) == true {
@@ -101,7 +102,7 @@ final class FrameToneMapper: @unchecked Sendable {
         let windowMean = recentMs.reduce(0, +) / Double(recentMs.count)
         if frames % Self.budgetWindow == 0, timingLinesLogged < Self.timingLines {
             timingLinesLogged += 1
-            EngineLog.emit(String(format: "[VideoProcessing] timing: %.2f ms mean over %d frames at %.1f ms interval", windowMean, recentMs.count, tracker.frameInterval * 1000), category: .swPlayback)
+            EngineLog.emitLazy(String(format: "[VideoProcessing] timing: %.2f ms mean over %d frames at %.1f ms interval", windowMean, recentMs.count, tracker.frameInterval * 1000), category: .swPlayback)
         }
         let budgetMs = Self.budgetFraction * tracker.frameInterval * 1000
         if recentMs.count == Self.budgetWindow, windowMean > budgetMs {
@@ -119,7 +120,7 @@ final class FrameToneMapper: @unchecked Sendable {
         guard !isDisabled else { return }
         isDisabled = true; chain = nil
         let (stats, handler) = stateLock.withLock { () -> (Stats, (@Sendable (Event) -> Void)?) in state.disabledReason = reason; state.disabledCause = cause; return (state.stats, state.onEvent) }
-        EngineLog.emit(String(format: "[VideoProcessing] disabled: %@ (frames %d, failures %d, mean %.2f ms, max %.2f ms)",
+        EngineLog.emitLazy(String(format: "[VideoProcessing] disabled: %@ (frames %d, failures %d, mean %.2f ms, max %.2f ms)",
                               reason, stats.framesProcessed, stats.failures, stats.meanMs, stats.maxMs), category: .swPlayback)
         handler?(.disabled(reason: reason, cause: cause, stats: stats))
     }

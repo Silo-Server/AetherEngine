@@ -106,7 +106,7 @@ final class PipelinedFrameStage: @unchecked Sendable {
 
     func settle() {
         if undelivered.wait(timeout: .now() + settleTimeout) == .timedOut {
-            EngineLog.emit("[FramePipeline] settle: \(inFlight) frame(s) still in flight after \(settleTimeout) s", category: .swPlayback)
+            EngineLog.emitLazy("[FramePipeline] settle: \(inFlight) frame(s) still in flight after \(settleTimeout) s", category: .swPlayback)
         }
     }
 
@@ -151,14 +151,14 @@ struct FrameStageTracker {
     mutating func clearNote() { lastNote = nil }
     mutating func notePassThrough(_ note: String, tag: String) {
         guard note != lastNote else { return }
-        lastNote = note; EngineLog.emit("[\(tag)] passing frames through: \(note)", category: .swPlayback)
+        lastNote = note; EngineLog.emitLazy("[\(tag)] passing frames through: \(note)", category: .swPlayback)
     }
 
     mutating func handleBackgroundRefusal(_ error: Error, tag: String) -> Bool {
         guard EncodedGPUWork.isBackgroundRefusal(error) else { return false }
         if !backgroundRefusalNoted {
             backgroundRefusalNoted = true
-            EngineLog.emit("[\(tag)] GPU work not permitted in the background, passing frames through", category: .swPlayback)
+            EngineLog.emitLazy("[\(tag)] GPU work not permitted in the background, passing frames through", category: .swPlayback)
         }
         return true
     }

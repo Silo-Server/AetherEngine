@@ -19,13 +19,13 @@ enum DiscReader {
     static func wrapBluRay(_ reader: IOReader, selectTitleID: Int? = nil, selectPlaylist: String? = nil,
                            cacheKey: String? = nil, udfAnchorChecked: Bool = false) throws -> DiscInfo? {
         guard udfAnchorChecked || looksLikeUDF(reader) else { return nil }
-        EngineLog.emit("[disc] UDF anchor present; attempting Blu-ray BDMV", category: .demux)
+        EngineLog.emitLazy("[disc] UDF anchor present; attempting Blu-ray BDMV", category: .demux)
         let udf: UDFReader
         do { udf = try UDFReader(reader: reader) }
-        catch DiscError.notUDF { EngineLog.emit("[disc] UDF anchor present but volume structure not UDF", category: .demux); return nil }
+        catch DiscError.notUDF { EngineLog.emitLazy("[disc] UDF anchor present but volume structure not UDF", category: .demux); return nil }
         let root = (try? udf.list(path: [])) ?? []
         guard root.contains(where: { $0.isDir && $0.name == "BDMV" }) else {
-            EngineLog.emit("[disc] no BDMV directory in UDF root (entries: \(root.isEmpty ? "<none>" : root.map(\.name).joined(separator: ", "))); not a Blu-ray", category: .demux)
+            EngineLog.emitLazy("[disc] no BDMV directory in UDF root (entries: \(root.isEmpty ? "<none>" : root.map(\.name).joined(separator: ", "))); not a Blu-ray", category: .demux)
             return nil
         }
         let playlistDir = (try? udf.list(path: ["BDMV", "PLAYLIST"])) ?? []
@@ -62,7 +62,7 @@ enum DiscReader {
     ) -> DiscInfo? {
         let titles = BDTitleSelector.enumerateTitles(parsed)
         guard !titles.isEmpty else {
-            EngineLog.emit("[disc] \(logTag): no parseable .mpls (\(playlistCount) PLAYLIST entries, \(parsed.count) parsed)", category: .demux); return nil
+            EngineLog.emitLazy("[disc] \(logTag): no parseable .mpls (\(playlistCount) PLAYLIST entries, \(parsed.count) parsed)", category: .demux); return nil
         }
         let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist), selected = titles[selectedIndex]
         let entriesOf = clipEntryPoints(readCLPI: readCLPI)
@@ -73,12 +73,12 @@ enum DiscReader {
                                             cumulativeBeforeTicks: plan.cumulativeBeforeTicks, cuts: plan.cuts,
                                             piecesOfClip: piecesOfClip, length: length, trim: trim)
         guard !assembled.pieces.isEmpty else {
-            EngineLog.emit("[disc] \(logTag): title \(selectedIndex) clips=\(selected.bdClipIDs ?? []) resolved no m2ts stream", category: .demux); return nil
+            EngineLog.emitLazy("[disc] \(logTag): title \(selectedIndex) clips=\(selected.bdClipIDs ?? []) resolved no m2ts stream", category: .demux); return nil
         }
         var clipTimeline = assembled.clipTimeline
         if clipTimeline.count < 2 || !clipTimeline.contains(where: { $0.predictedShiftSec != 0 }) { clipTimeline = [] }
         let totalBytes = assembled.pieces.reduce(Int64(0)) { $0 + max(0, length($1)) }
-        EngineLog.emit("[disc] \(logTag) recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) pieces=\(assembled.pieces.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) stnLanguages=\(selected.streamLanguages.count)\(extraLog)", category: .demux)
+        EngineLog.emitLazy("[disc] \(logTag) recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) pieces=\(assembled.pieces.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) stnLanguages=\(selected.streamLanguages.count)\(extraLog)", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         var published = titles; published[selectedIndex] = plan.retimed(selected)
         onBuilt?(published, selectedIndex, assembled.pieces, clipTimeline, seekTable)
@@ -89,7 +89,7 @@ enum DiscReader {
     static func selectedTitleIndex(_ titles: [DiscTitle], selectTitleID: Int?, selectPlaylist: String?) -> Int {
         if let selectPlaylist {
             if let hit = DiscPlaylistName.index(of: selectPlaylist, in: titles) { return hit }
-            EngineLog.emit("[disc] playlist \(selectPlaylist) is not a title of this disc (\(titles.compactMap(\.bdPlaylist))); opening main title", category: .demux)
+            EngineLog.emitLazy("[disc] playlist \(selectPlaylist) is not a title of this disc (\(titles.compactMap(\.bdPlaylist))); opening main title", category: .demux)
             return 0
         }
         return selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
@@ -121,14 +121,14 @@ enum DiscReader {
                 let n = name(e); guard n.lowercased().hasSuffix(".mpls") else { continue }
                 examined += 1
                 guard examined <= maxPlaylistFiles else {
-                    EngineLog.emit("[disc] PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries", category: .demux); exhausted = true; break
+                    EngineLog.emitLazy("[disc] PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries", category: .demux); exhausted = true; break
                 }
                 let exts = extents(e); guard !exts.isEmpty else { continue }
                 let declared = exts.reduce(Int64(0)) { $0 + max(0, $1.length) }
                 guard declared > 0, declared <= maxSmallFileBytes else { continue }
                 bytesBudget += declared
                 guard bytesBudget <= maxPlaylistBytes else {
-                    EngineLog.emit("[disc] PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists", category: .demux); exhausted = true; break
+                    EngineLog.emitLazy("[disc] PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists", category: .demux); exhausted = true; break
                 }
                 batch.append((e, n, exts, declared))
             }
@@ -137,14 +137,14 @@ enum DiscReader {
                 if Int64(bytes.count) < c.declared {
                     shortReads += 1
                     if shortReads >= maxConsecutiveShortReads {
-                        EngineLog.emit("[disc] PLAYLIST scan stopped, \(shortReads) unreadable playlists in a row", category: .demux); break outer
+                        EngineLog.emitLazy("[disc] PLAYLIST scan stopped, \(shortReads) unreadable playlists in a row", category: .demux); break outer
                     }
                 } else { shortReads = 0 }
                 guard var pl = MPLSParser.parse(bytes) else { continue }
                 pl.fileName = c.name.split(separator: "/").last.map(String.init)
                 items += pl.clipIDs.count
                 guard items <= maxPlaylistItems else {
-                    EngineLog.emit("[disc] PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems", category: .demux); break outer
+                    EngineLog.emitLazy("[disc] PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems", category: .demux); break outer
                 }
                 parsed.append(pl)
             }
@@ -173,11 +173,11 @@ enum DiscReader {
             if k < cuts.count, let cut = cuts[k] {
                 exts = PlayItemRanges.slice(exts, to: cut, length: length, trim: trim)
                 loggedCuts += 1
-                if loggedCuts <= 8 { EngineLog.emit("[disc] AE#1169 play item \(k) id=\(clip) bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux) }
+                if loggedCuts <= 8 { EngineLog.emitLazy("[disc] AE#1169 play item \(k) id=\(clip) bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux) }
                 guard !exts.isEmpty else { continue }
             }
             guard allExtents.count + exts.count <= maxTitleExtents else {
-                EngineLog.emit("[disc] title truncated at clip[\(k)]: more than \(maxTitleExtents) extents", category: .demux); break
+                EngineLog.emitLazy("[disc] title truncated at clip[\(k)]: more than \(maxTitleExtents) extents", category: .demux); break
             }
             resolvedClips.append((k, clip, byteStart))
             clipTimeline.append(ClipSpan(concatByteStart: byteStart,
@@ -254,7 +254,7 @@ enum DiscReader {
 
     private static func dvdTitleID(_ selectTitleID: Int?, _ selectPlaylist: String?) -> Int? {
         guard let selectPlaylist else { return selectTitleID }
-        EngineLog.emit("[disc] playlist \(selectPlaylist) asked of a DVD-Video disc; opening main title", category: .demux); return nil
+        EngineLog.emitLazy("[disc] playlist \(selectPlaylist) asked of a DVD-Video disc; opening main title", category: .demux); return nil
     }
 
     static func wrapUDFDVD(_ reader: IOReader, selectTitleID: Int?, cacheKey: String?) -> DiscInfo? {
@@ -268,7 +268,7 @@ enum DiscReader {
             for ext in extents { guard ext.offset == end else { return nil }; end += ext.length }
             return DiscFile(name: entry.name, startSector: Int(first.offset / Int64(ss)), length: Int(end - first.offset))
         }
-        EngineLog.emit("[disc] UDF-only image with VIDEO_TS (\(files.count) files); attempting DVD-Video", category: .demux)
+        EngineLog.emitLazy("[disc] UDF-only image with VIDEO_TS (\(files.count) files); attempting DVD-Video", category: .demux)
         return wrapDVD(reader, files: files, sectorSize: ss, selectTitleID: selectTitleID, cacheKey: cacheKey)
     }
 
@@ -335,7 +335,7 @@ enum DiscReader {
             cumulative += cell.durationSec
         }
         let timeMap = DVDIFOParser.parseMainTimeMap(ifo).map { DVDTimeMap(unitSec: $0.unitSec, titleStartByte: 0, byteOffsets: $0.sectors.map { Int64($0) * sector }) }
-        EngineLog.emit("[disc] DVD title: \(cells.count) cells, time map \(timeMap.map { "\($0.byteOffsets.count) x \(Int($0.unitSec))s" } ?? "none")", category: .demux)
+        EngineLog.emitLazy("[disc] DVD title: \(cells.count) cells, time map \(timeMap.map { "\($0.byteOffsets.count) x \(Int($0.unitSec))s" } ?? "none")", category: .demux)
         return (spans, timeMap)
     }
 }

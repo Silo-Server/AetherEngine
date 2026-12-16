@@ -43,7 +43,7 @@ final class VideoToolboxOutputMetadataNormalizer: @unchecked Sendable {
             guard let copiedBuffer = transferToOwnedBuffer(imageBuffer) else {
                 outcomes.withLock { $0.copyFailed += 1 }
                 if transferState.withLockUnchecked({ let f = !$0.loggedFailure; $0.loggedFailure = true; return f }) {
-                    EngineLog.emit("[HardwareVideoDecoder] unable to normalize immutable frame metadata", category: .swPlayback)
+                    EngineLog.emitLazy("[HardwareVideoDecoder] unable to normalize immutable frame metadata", category: .swPlayback)
                 }
                 return imageBuffer
             }

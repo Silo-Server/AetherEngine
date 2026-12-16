@@ -77,7 +77,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             accepted = true; return reader
         } catch is CancellationError { throw CancellationError() } catch {
             if Task.isCancelled { throw CancellationError() }
-            EngineLog.emit("[HLSVODIngest] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
+            EngineLog.emitLazy("[HLSVODIngest] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
             return nil
         }
     }
@@ -108,7 +108,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             await produce(resolved: resolved, startIndex: startIndex, generation: currentGeneration)
         }
         condition.broadcast(); condition.unlock(); previous?.cancel()
-        EngineLog.emit("[HLSVODIngest] seek elapsed=\(String(format: "%.2f", seconds))s segment=\(startIndex) segmentStart=\(String(format: "%.2f", resolved.starts[startIndex]))s", category: .engine)
+        EngineLog.emitLazy("[HLSVODIngest] seek elapsed=\(String(format: "%.2f", seconds))s segment=\(startIndex) segmentStart=\(String(format: "%.2f", resolved.starts[startIndex]))s", category: .engine)
         return true
     }
     func cancel() {
@@ -164,7 +164,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         while true {
             do { return try await operation() } catch {
                 guard attempt < attempts, isTransientSegmentFailure(error) else { throw error }
-                EngineLog.emit("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))), attempt \(attempt)/\(attempts); retrying", category: .engine)
+                EngineLog.emitLazy("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))), attempt \(attempt)/\(attempts); retrying", category: .engine)
                 let pause = delay(attempt); if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
                 try Task.checkCancellation(); attempt += 1
             }
@@ -199,7 +199,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                     let media: ResolvedMedia
                     if let preResolved { media = preResolved } else { media = try await resolveMedia(allowsGrowth: false) }
                     guard condition.withLock({ guard generation == currentGeneration, !closed else { return false }; resolved = media; condition.broadcast(); return true }) else { return }
-                    EngineLog.emit("[HLSVODIngest] resolved \(media.isGrowing ? "growing EVENT playlist" : "finite MPEG-TS VOD") segments=\(media.segments.count) duration=\(String(format: "%.2f", media.duration))s", category: .engine)
+                    EngineLog.emitLazy("[HLSVODIngest] resolved \(media.isGrowing ? "growing EVENT playlist" : "finite MPEG-TS VOD") segments=\(media.segments.count) duration=\(String(format: "%.2f", media.duration))s", category: .engine)
                     await produce(resolved: media, startIndex: 0, generation: currentGeneration)
                 } catch is CancellationError {} catch { fail(error, generation: currentGeneration) }
             }
@@ -245,7 +245,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 if Task.isCancelled { return }
                 misses += 1; condition.withLock { refreshFailures = misses }
                 if misses >= Self.maximumRefreshFailures { freezeRecording(because: EngineLog.summary(of: error)); return }
-                EngineLog.emit("[HLSVODIngest] EVENT refresh miss \(misses)/\(Self.maximumRefreshFailures): \(EngineLog.summary(of: error))", category: .engine)
+                EngineLog.emitLazy("[HLSVODIngest] EVENT refresh miss \(misses)/\(Self.maximumRefreshFailures): \(EngineLog.summary(of: error))", category: .engine)
                 continue
             }
             misses = 0
@@ -263,8 +263,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             } catch { freezeRecording(because: EngineLog.summary(of: error)); return }
             guard condition.withLock({ guard !closed else { return false }; resolved = grown; refreshFailures = 0; condition.broadcast(); return true }) else { return }
             let dur = String(format: "%.2f", grown.duration)
-            if !grown.isGrowing { EngineLog.emit("[HLSVODIngest] EVENT playlist complete segments=\(grown.segments.count) duration=\(dur)s", category: .engine); return }
-            if added { EngineLog.emit("[HLSVODIngest] EVENT grew segments=\(grown.segments.count) duration=\(dur)s", category: .engine) }
+            if !grown.isGrowing { EngineLog.emitLazy("[HLSVODIngest] EVENT playlist complete segments=\(grown.segments.count) duration=\(dur)s", category: .engine); return }
+            if added { EngineLog.emitLazy("[HLSVODIngest] EVENT grew segments=\(grown.segments.count) duration=\(dur)s", category: .engine) }
         }
     }
     private func freezeRecording(because reason: String) {
@@ -274,7 +274,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                                      duration: c.duration, mediaSequence: c.mediaSequence, targetDuration: c.targetDuration, isGrowing: false)
             condition.broadcast(); return true
         }
-        if frozen { EngineLog.emit("[HLSVODIngest] EVENT growth ended, playing what is listed: \(reason)", category: .engine) }
+        if frozen { EngineLog.emitLazy("[HLSVODIngest] EVENT growth ended, playing what is listed: \(reason)", category: .engine) }
     }
 
     // MARK: - Segment Ingest
@@ -380,7 +380,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             guard self.generation == generation, !closed else { return false }
             failed = true; producer = nil; fifo.fail(generation: generation); condition.broadcast(); return true
         }
-        if log { EngineLog.emit("[HLSVODIngest] terminal: \(EngineLog.summary(of: error))", category: .engine) }
+        if log { EngineLog.emitLazy("[HLSVODIngest] terminal: \(EngineLog.summary(of: error))", category: .engine) }
     }
     private func resolveMedia(allowsGrowth: Bool) async throws -> ResolvedMedia {
         let (root, rootURL) = try await fetchPlaylist(playlistURL)

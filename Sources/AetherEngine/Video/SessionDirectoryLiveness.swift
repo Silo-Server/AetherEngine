@@ -17,11 +17,11 @@ enum SessionDirectoryLiveness {
         let path = sessionDir.appendingPathComponent(markerName).path
         let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
-            EngineLog.emit("\(logPrefix) live marker open failed at \(path): errno=\(errno)", category: .session)
+            EngineLog.emitLazy("\(logPrefix) live marker open failed at \(path): errno=\(errno)", category: .session)
             return -1
         }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            EngineLog.emit("\(logPrefix) live marker lock failed at \(path): errno=\(errno)", category: .session)
+            EngineLog.emitLazy("\(logPrefix) live marker lock failed at \(path): errno=\(errno)", category: .session)
             Darwin.close(fd)
             return -1
         }
@@ -89,7 +89,7 @@ enum SessionDirectoryLiveness {
             defer { Darwin.close(markerFD) }
             guard flock(markerFD, LOCK_EX | LOCK_NB) == 0 else {
                 if errno != EWOULDBLOCK && errno != EAGAIN { failures += 1 }
-                EngineLog.emit("\(logPrefix) sweep spared live session dir \(name)", category: .session, level: .verbose)
+                EngineLog.emitLazy("\(logPrefix) sweep spared live session dir \(name)", category: .session, level: .verbose)
                 continue
             }
             var held = stat()

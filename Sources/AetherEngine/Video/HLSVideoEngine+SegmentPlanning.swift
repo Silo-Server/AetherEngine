@@ -332,7 +332,7 @@ extension HLSVideoEngine {
             return sets.isComplete || packetsScanned >= 16
         }
         guard let vps = sets.vps, let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit("[HLSVideoEngine] in-band parameter-set scan found none: packets=\(packetsScanned) vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] in-band parameter-set scan found none: packets=\(packetsScanned) vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .session)
             return nil
         }
         return VideoConfigRecord.hevcRecord(header: extradata, vps: vps, sps: sps, pps: pps)
@@ -354,7 +354,7 @@ extension HLSVideoEngine {
             return sets.isComplete || packetsScanned >= 16
         }
         guard let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit("[HLSVideoEngine] in-band H.264 parameter-set scan found none: packets=\(packetsScanned) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] in-band H.264 parameter-set scan found none: packets=\(packetsScanned) sps=\(sets.sps != nil) pps=\(sets.pps != nil)", category: .session)
             return nil
         }
         return VideoConfigRecord.avcRecord(sps: sps, pps: pps, naluLengthSize: naluLengthSize,
@@ -396,20 +396,20 @@ extension HLSVideoEngine {
             if codecID == AV_CODEC_ID_HEVC, case .annexB? = framing,
                let record = VideoConfigRecord.fromAnnexB(canonical ?? source, codecID: codecID,
                                                          width: codecpar.pointee.width, height: codecpar.pointee.height) {
-                EngineLog.emit("[HLSVideoEngine] #365 HEVC on Annex-B packets: the muxer gets a length-prefixed record (\(source.count) B → \(record.count) B) and converts the samples itself, keeping their in-band parameter sets", category: .session)
+                EngineLog.emitLazy("[HLSVideoEngine] #365 HEVC on Annex-B packets: the muxer gets a length-prefixed record (\(source.count) B → \(record.count) B) and converts the samples itself, keeping their in-band parameter sets", category: .session)
                 return VideoFramingNormalization(extradataOverride: record, measuredFraming: framing, convertsAnnexBSamples: true)
             }
-            EngineLog.emit("[HLSVideoEngine] #365 the muxer will reformat this track's samples and the packets are \(framing == nil ? "not conclusively framed" : "Annex B"); the muxer builds the config record itself out of \(source.count) B of Annex B [\(VideoConfigRecord.annexBNALSummary(source))]"
+            EngineLog.emitLazy("[HLSVideoEngine] #365 the muxer will reformat this track's samples and the packets are \(framing == nil ? "not conclusively framed" : "Annex B"); the muxer builds the config record itself out of \(source.count) B of Annex B [\(VideoConfigRecord.annexBNALSummary(source))]"
                 + (canonical.map { ", dropped the non-parameter-set NALs before it does (→ \($0.count) B, AE#187)" } ?? ", nothing to drop"),
                 category: .session)
             return VideoFramingNormalization(extradataOverride: canonical, measuredFraming: framing)
         }
         guard let record = VideoConfigRecord.fromAnnexB(source, codecID: codecID,
                                                         width: codecpar.pointee.width, height: codecpar.pointee.height) else {
-            EngineLog.emit("[HLSVideoEngine] #365 Annex-B config record on a length-prefixed source, but no config record could be built from it (\(source.count) B); the muxer will empty the video samples", category: .session)
+            EngineLog.emitLazy("[HLSVideoEngine] #365 Annex-B config record on a length-prefixed source, but no config record could be built from it (\(source.count) B); the muxer will empty the video samples", category: .session)
             return VideoFramingNormalization(extradataOverride: nil, measuredFraming: framing)
         }
-        EngineLog.emit("[HLSVideoEngine] #365 converted the Annex-B config record to a length-prefixed one: \(source.count) B → \(record.count) B; source packets are length-prefixed, so the muxer must not run its Annex-B converter over them", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] #365 converted the Annex-B config record to a length-prefixed one: \(source.count) B → \(record.count) B; source packets are length-prefixed, so the muxer must not run its Annex-B converter over them", category: .session)
         return VideoFramingNormalization(extradataOverride: record, measuredFraming: framing)
     }
 
@@ -426,7 +426,7 @@ extension HLSVideoEngine {
         }
         let framing: VideoNALFraming? = (lengthPrefixed > 0 && annexB == 0) ? .lengthPrefixed(size: 4)
             : (annexB > 0 && lengthPrefixed == 0) ? .annexB : nil
-        EngineLog.emit("[HLSVideoEngine] video NAL framing probe: inspected=\(inspected) lengthPrefixed=\(lengthPrefixed) annexB=\(annexB) → \(framing.map { "\($0)" } ?? "inconclusive")", category: .session)
+        EngineLog.emitLazy("[HLSVideoEngine] video NAL framing probe: inspected=\(inspected) lengthPrefixed=\(lengthPrefixed) annexB=\(annexB) → \(framing.map { "\($0)" } ?? "inconclusive")", category: .session)
         return framing
     }
 

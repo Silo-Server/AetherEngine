@@ -16,10 +16,10 @@ enum VTCapabilityProbe {
         }
         #endif
         let supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
-        EngineLog.emit("[VTProbe] codec=av01 hwSupported=\(supported)", category: .engine)
+        EngineLog.emitLazy("[VTProbe] codec=av01 hwSupported=\(supported)", category: .engine)
         #if os(tvOS)
         if supported {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VTProbe] AE#1144: tvOS keeps AV1 on dav1d despite the hardware decoder "
                 + "(native AV1 plays sound over a black picture on the Apple TV 4K 4th generation)",
                 category: .engine)
@@ -58,7 +58,7 @@ enum VTCapabilityProbe {
                 Array(UnsafeBufferPointer(start: $0, count: Int(max(0, codecpar.pointee.extradata_size))))
             }
             let fits = VideoRoutingPolicy.av1FitsHardwareDecoder(av1C: av1C, codecparProfile: codecpar.pointee.profile)
-            EngineLog.emit("[VTProbe] canHardwareDecode codec=av01 profile=\(codecpar.pointee.profile) -> \(fits)",
+            EngineLog.emitLazy("[VTProbe] canHardwareDecode codec=av01 profile=\(codecpar.pointee.profile) -> \(fits)",
                            category: .engine)
             return fits
         }
@@ -202,7 +202,7 @@ enum VTCapabilityProbe {
         }
         let key = FormatKey(codecpar: cp, configBytes: configBytes)
         if provenFormats.withLock({ $0.contains(key) }) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VTProbe] routingVerdict codec=\(codecID.rawValue) \(cp.width)x\(cp.height) -> supported (proven format, from memory)",
                 category: .engine)
             return .supported
@@ -228,7 +228,7 @@ enum VTCapabilityProbe {
         }
 
         func unclassifiable(_ reason: String) -> HardwareDecodeVerdict {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VTProbe] hardwareDecodeVerdict codec=\(codecID.rawValue) \(cp.width)x\(cp.height) -> unclassifiable (\(reason))",
                 category: .engine)
             return .unclassifiable(reason: reason)
@@ -259,7 +259,7 @@ enum VTCapabilityProbe {
             imageBufferAttributes: nil, outputCallback: nil, decompressionSessionOut: &session)
         if let session { VTDecompressionSessionInvalidate(session) }
         let ok = status == noErr && session != nil
-        EngineLog.emit("[VTProbe] canHardwareDecode codec=\(codecID.rawValue) \(cp.width)x\(cp.height) -> \(ok) (status=\(status))",
+        EngineLog.emitLazy("[VTProbe] canHardwareDecode codec=\(codecID.rawValue) \(cp.width)x\(cp.height) -> \(ok) (status=\(status))",
                        category: .engine)
         return ok ? .supported : .unsupported
     }

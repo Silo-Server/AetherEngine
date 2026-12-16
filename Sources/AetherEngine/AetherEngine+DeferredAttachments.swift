@@ -47,7 +47,7 @@ extension AetherEngine {
             isLive: options.isLive, sequentialOrigin: options.sequentialOrigin, heldSourceConnection: options.heldSourceConnection,
             originSerial: !isCustomSource && OriginRequestBudget.shared.requiresSerialRequests(url),
             customReaderCanFork: options.skipsContainerAttachments || options.readsContainerAttachmentsAtOpen || !isCustomSource ? nil : Self.canForkCustomReader(customReader))
-        if case .atOpen(let reason) = plan, !options.readsContainerAttachmentsAtOpen { EngineLog.emit("[Attachments] read at open: \(reason)", category: .demux) }
+        if case .atOpen(let reason) = plan, !options.readsContainerAttachmentsAtOpen { EngineLog.emitLazy("[Attachments] read at open: \(reason)", category: .demux) }
         return plan
     }
 
@@ -67,7 +67,7 @@ extension AetherEngine {
         guard Self.isMatroska(containerFormat: sourceContainerFormat), let url = loadedURL else { attachmentReadState = .notApplicable; return }
         let reader: IOReader? = isCustomSource ? customReader?.makeIndependentReader() : nil
         if isCustomSource, reader == nil {
-            EngineLog.emit("[Attachments] skipped: the custom reader gave no independent cursor", category: .demux)
+            EngineLog.emitLazy("[Attachments] skipped: the custom reader gave no independent cursor", category: .demux)
             attachmentReadState = .failed; return
         }
         let token = UUID(); deferredAttachmentToken = token
@@ -99,7 +99,7 @@ extension AetherEngine {
     private func prepareDeferredAttachmentDemuxer(token: UUID, budgetURL: URL?) -> Demuxer? {
         guard !Task.isCancelled, deferredAttachmentToken == token else { return nil }
         if let budgetURL, OriginRequestBudget.shared.requiresSerialRequests(budgetURL) {
-            EngineLog.emit("[Attachments] skipped: the origin dropped to one request at a time; fontAttachments stays empty", category: .demux)
+            EngineLog.emitLazy("[Attachments] skipped: the origin dropped to one request at a time; fontAttachments stays empty", category: .demux)
             attachmentReadState = .failed; return nil
         }
         let demuxer = Demuxer(); deferredAttachmentDemuxer = demuxer; return demuxer
@@ -109,10 +109,10 @@ extension AetherEngine {
         if deferredAttachmentDemuxer === demuxer { deferredAttachmentDemuxer = nil }
         guard !Task.isCancelled, deferredAttachmentToken == token else { return }
         let ms = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-        guard let result else { EngineLog.emit("[Attachments] side read failed after \(ms) ms; fontAttachments stays empty", category: .demux); attachmentReadState = .failed; return }
+        guard let result else { EngineLog.emitLazy("[Attachments] side read failed after \(ms) ms; fontAttachments stays empty", category: .demux); attachmentReadState = .failed; return }
         publishDeferredAttachments(fonts: result.fonts, artwork: result.artwork)
         let finished = Self.finishedAttachmentRead(result.fonts); attachmentReadState = finished
-        if case .finished(_, let bytes) = finished { EngineLog.emit("[Attachments] side read: \(result.fonts.count) font(s), \(bytes) B, cover=\(result.artwork == nil ? "no" : "yes"), \(ms) ms", category: .demux) }
+        if case .finished(_, let bytes) = finished { EngineLog.emitLazy("[Attachments] side read: \(result.fonts.count) font(s), \(bytes) B, cover=\(result.artwork == nil ? "no" : "yes"), \(ms) ms", category: .demux) }
     }
 
     func cancelDeferredAttachmentRead() {

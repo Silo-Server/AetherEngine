@@ -283,7 +283,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
                 (signature: $0.signature, corrupt: ($0.packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0,
                  duplicate: $0.duplicate, keyframe: ($0.packet.pointee.flags & AV_PKT_FLAG_KEY) != 0)
             })
-            EngineLog.emit("[ReplayVideoBoundary] route=software damaged=\(b.damaged) replaced=\(b.replaced) unreplaced=\(b.unreplaced) retained=\(b.retained) keyframes=\(b.keyframes) superseded=\(b.superseded) untimed=\(pending.filter(\.untimedBoundaryVideo).count)", category: .swPlayback)
+            EngineLog.emitLazy("[ReplayVideoBoundary] route=software damaged=\(b.damaged) replaced=\(b.replaced) unreplaced=\(b.unreplaced) retained=\(b.retained) keyframes=\(b.keyframes) superseded=\(b.superseded) untimed=\(pending.filter(\.untimedBoundaryVideo).count)", category: .swPlayback)
         }
         for e in pending {
             if verified && (e.duplicate || (e.packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0 || e.untimedBoundaryVideo) { freePacket(e.packet) }
@@ -299,7 +299,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         if !verified {
             if keepHistory {
                 guardState.releaseDamagedBoundary()
-                EngineLog.emit("[SWHost] live damaged boundary unconfirmed: forwarding retained packets without resetting source history", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] live damaged boundary unconfirmed: forwarding retained packets without resetting source history", category: .swPlayback)
             } else { guardState.reset() }
         }
     }
@@ -340,11 +340,11 @@ final class LiveReplayPacketReader: @unchecked Sendable {
                 pending.append(entry); pendingBytes += max(0, Int(packet.pointee.size))
                 switch decision?.event {
                 case .damagedBoundaryHeld:
-                    EngineLog.emit("[SWHost] live damaged boundary held: sourceSeconds=\(String(format: "%.3f", seconds)); waiting for replay evidence before publishing video", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] live damaged boundary held: sourceSeconds=\(String(format: "%.3f", seconds)); waiting for replay evidence before publishing video", category: .swPlayback)
                 case .damagedBoundaryForwarded: try finish(verified: false, preserveHistory: true)
                 case .finished(let video, let audio, let duration):
                     try finish(verified: true)
-                    EngineLog.emit("[SWHost] live source overlap resolved: removed \(video) video + \(audio) audio packets across \(String(format: "%.2f", duration))s; preserving DVR timeline", category: .swPlayback)
+                    EngineLog.emitLazy("[SWHost] live source overlap resolved: removed \(video) video + \(audio) audio packets across \(String(format: "%.2f", duration))s; preserving DVR timeline", category: .swPlayback)
                 case .mismatch, .interrupted: try finish(verified: false)
                 default:
                     if pending.count > LivePacketReplayGuard.maximumPendingPackets
@@ -360,7 +360,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     private func admit(_ entry: Pending) {
         guard let sig = entry.signature else { return }
         if sig.stream == .video, let gap = videoProgress.observe(entry.seconds) {
-            EngineLog.emit("[VideoPacketProgress] event=gap route=software previous=\(String(format: "%.3f", gap.previous)) dts=\(String(format: "%.3f", entry.seconds)) gap=\(String(format: "%.3f", gap.seconds)) cadence=\(String(format: "%.3f", gap.cadence))", category: .swPlayback)
+            EngineLog.emitLazy("[VideoPacketProgress] event=gap route=software previous=\(String(format: "%.3f", gap.previous)) dts=\(String(format: "%.3f", entry.seconds)) gap=\(String(format: "%.3f", gap.seconds)) cadence=\(String(format: "%.3f", gap.cadence))", category: .swPlayback)
         }
         guardState.record(sig, sourceSeconds: entry.seconds)
         if sig.stream == .video { videoFrontier = sig.dts } else { audioFrontier = sig.dts }

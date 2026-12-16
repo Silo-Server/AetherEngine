@@ -251,7 +251,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         if rc == -EINVAL, consecutiveRejections < Self.maxConsecutiveRejections {
             consecutiveRejections += 1; droppedPacketCount += 1
             if droppedPacketCount == 1 {
-                EngineLog.emit("[Recording] muxer rejected a packet (EINVAL), dropped; the recording continues (logged once, url=\(url.lastPathComponent))", category: .session)
+                EngineLog.emitLazy("[Recording] muxer rejected a packet (EINVAL), dropped; the recording continues (logged once, url=\(url.lastPathComponent))", category: .session)
             }
             return
         }
@@ -269,7 +269,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             if pkt.pointee.pts != Int64.min, pkt.pointee.pts < pkt.pointee.dts { pkt.pointee.pts = pkt.pointee.dts }
             repairedDtsCount += 1
             if repairedDtsCount == 1 {
-                EngineLog.emit("[Recording] non-increasing dts on output stream \(outStream) (\(dts) after \(last)), repaired; later ones are not logged (url=\(url.lastPathComponent))", category: .session)
+                EngineLog.emitLazy("[Recording] non-increasing dts on output stream \(outStream) (\(dts) after \(last)), repaired; later ones are not logged (url=\(url.lastPathComponent))", category: .session)
             }
         }
         lastOutDts[outStream] = pkt.pointee.dts
@@ -297,7 +297,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             let report = failure != nil && !s.reportedFailure; if report { s.reportedFailure = true }
             return (s.bytesWritten, report)
         }
-        EngineLog.emit("[Recording] finished reason=\(reason) bytes=\(written) "
+        EngineLog.emitLazy("[Recording] finished reason=\(reason) bytes=\(written) "
             + "dropped=\(queue.droppedBytes) url=\(url.lastPathComponent)", category: .session)
         if shouldReport, let failure { onFailure(failure) }
     }
