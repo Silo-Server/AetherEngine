@@ -223,7 +223,7 @@ final class RetentionClaims: @unchecked Sendable {
         deinit { release() }
     }
 
-    private struct Entry {
+    fileprivate struct Entry {
         let bytes: Int
         var used: (@Sendable () -> Int)?
     }
