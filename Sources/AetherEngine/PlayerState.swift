@@ -876,7 +876,7 @@ func audioChannelLayoutTag(for channels: Int32) -> AudioChannelLayoutTag {
 func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLayout) {
     if channels == 7, av_channel_layout_from_string(&layout, "6.1(back)") >= 0 { return }
     if channels == 7 {
-        EngineLog.emit("[AudioDecoder] no 6.1(back) layout; 7ch falls back to the default order, which no CoreAudio tag matches (#401)", category: .swPlayback)
+        EngineLog.emitLazy("[AudioDecoder] no 6.1(back) layout; 7ch falls back to the default order, which no CoreAudio tag matches (#401)", category: .swPlayback)
     }
     av_channel_layout_default(&layout, channels)
 }

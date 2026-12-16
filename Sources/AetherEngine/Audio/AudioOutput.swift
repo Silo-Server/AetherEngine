@@ -82,7 +82,7 @@ final class AudioOutput: @unchecked Sendable {
             self.automaticFlushQueue.async { [weak self] in
                 guard let self else { return }
                 let count: Int = self.lock.withLock { self._automaticFlushCount += 1; self.renderer.flush(); return self._automaticFlushCount }
-                EngineLog.emit("[AudioOutput] AE#549 renderer flushed itself (#\(count)): dropped from \(from.map { String(format: "%.3f", $0) } ?? "unknown")s, clock at \(String(format: "%.3f", currentTimeSeconds))s rate=\(rate)", category: .swPlayback)
+                EngineLog.emitLazy("[AudioOutput] AE#549 renderer flushed itself (#\(count)): dropped from \(from.map { String(format: "%.3f", $0) } ?? "unknown")s, clock at \(String(format: "%.3f", currentTimeSeconds))s rate=\(rate)", category: .swPlayback)
             }
         }
     }
@@ -128,7 +128,7 @@ final class AudioOutput: @unchecked Sendable {
 
     func setPlaybackEnabled(_ enabled: Bool) {
         let src: Double? = lock.withLock { playbackEnabled = enabled; return enabled ? nil : commandCurrentTimeLocked(0) }
-        if let src { EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", src)) (host transport disabled)", category: .swPlayback) }
+        if let src { EngineLog.emitLazy("[AudioOutput] pause at t=\(String(format: "%.3f", src)) (host transport disabled)", category: .swPlayback) }
     }
 
     func setRate(_ rate: Float, ifRevision revision: UInt64? = nil) {
@@ -140,12 +140,12 @@ final class AudioOutput: @unchecked Sendable {
         let src: Double? = lock.withLock {
             ((rate != 0 && !playbackEnabled) || (revision != nil && revision != _clockCommandRevision)) ? nil : commandCurrentTimeLocked(rate)
         }
-        if let src { EngineLog.emit("[AudioOutput] setRate \(rate) at t=\(String(format: "%.3f", src))", category: .swPlayback) }
+        if let src { EngineLog.emitLazy("[AudioOutput] setRate \(rate) at t=\(String(format: "%.3f", src))", category: .swPlayback) }
     }
 
     func pause() {
         let src = lock.withLock { commandCurrentTimeLocked(0) }
-        EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", src))", category: .swPlayback)
+        EngineLog.emitLazy("[AudioOutput] pause at t=\(String(format: "%.3f", src))", category: .swPlayback)
     }
 
     func pause(notAfter latest: Double) {
@@ -156,7 +156,7 @@ final class AudioOutput: @unchecked Sendable {
                 .map { CMTime(seconds: $0, preferredTimescale: 90_000) } ?? now
             commandRate(0, time: timeline.rendererTime(forSource: clamped)); return clamped
         }
-        EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", at.seconds))", category: .swPlayback)
+        EngineLog.emitLazy("[AudioOutput] pause at t=\(String(format: "%.3f", at.seconds))", category: .swPlayback)
     }
 
     func setPresentationOffset(seconds: Double) {
@@ -182,11 +182,11 @@ final class AudioOutput: @unchecked Sendable {
             return true
         }
         guard accepted else { return false }
-        if let offsetLine { EngineLog.emit(offsetLine, category: .swPlayback) }
+        if let offsetLine { EngineLog.emitLazy(offsetLine, category: .swPlayback) }
         if !_loggedRendererError, let err = renderer.error {
             _loggedRendererError = true
             let fmt = CMSampleBufferGetFormatDescription(sampleBuffer).flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
-            EngineLog.emit("[AudioOutput] ERROR: renderer error on format \(fmt.map { String(format: "0x%08x", $0.mFormatID) } ?? "?"): \(err)", category: .swPlayback)
+            EngineLog.emitLazy("[AudioOutput] ERROR: renderer error on format \(fmt.map { String(format: "0x%08x", $0.mFormatID) } ?? "?"): \(err)", category: .swPlayback)
         }
         return true
     }
@@ -235,7 +235,7 @@ final class AudioOutput: @unchecked Sendable {
         if let revision, revision != _clockCommandRevision { return }
         let rate = playbackEnabled ? rate : 0
         _clockCommandRevision &+= 1
-        EngineLog.emit("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
+        EngineLog.emitLazy("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
         endPreroll()
         switch rate > 0 ? preroll : nil {
         case nil: commandRate(rate, time: timeline.rendererTime(forSource: time))
@@ -291,7 +291,7 @@ final class AudioOutput: @unchecked Sendable {
         }
         prerollRate = nil; prerollWait = nil; prerollWorkItem?.cancel(); prerollWorkItem = nil; prerollNotifyPending = false
         guard playbackEnabled else { return }
-        EngineLog.emit("[AudioOutput] preroll \(ready ? "ready" : "timed out") after \(String(format: "%.0f", waited * 1000)) ms; starting at t=\(String(format: "%.3f", wait.time.seconds)) rate=\(rate)", category: .swPlayback)
+        EngineLog.emitLazy("[AudioOutput] preroll \(ready ? "ready" : "timed out") after \(String(format: "%.0f", waited * 1000)) ms; starting at t=\(String(format: "%.3f", wait.time.seconds)) rate=\(rate)", category: .swPlayback)
         startAfterPreroll(rate: rate, time: wait.time)
         _onPrerollTransition?(PrerollTransition(generation: gen, event: .released(ready ? .ready(waitedSeconds: waited) : .timedOut(waitedSeconds: waited))))
     }

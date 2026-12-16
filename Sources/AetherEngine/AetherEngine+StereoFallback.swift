@@ -14,24 +14,24 @@ extension AetherEngine {
     @MainActor
     func fallBackToTwoDimensional(_ message: String, expectedGeneration: UInt64) async {
         guard loadGeneration == expectedGeneration else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] stereo fallback dropped: the session it was raised for has ended",
                 category: .engine)
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] stereo: AVPlayer refused the 3D session at startup; rebuilding it in 2D: \(message)",
             category: .engine)
         let rebuild = startTakeoverRebuild { $0.stereoPresentation = .mono }
         do {
             try await rebuild.value
-            EngineLog.emit("[AetherEngine] stereo: rebuilt in 2D", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] stereo: rebuilt in 2D", category: .engine)
         } catch is CancellationError {
-            EngineLog.emit("[AetherEngine] stereo: 2D rebuild superseded; nothing to surface", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] stereo: 2D rebuild superseded; nothing to surface", category: .engine)
         } catch {
             // A rebuild that failed after its teardown surfaced its own failure already.
             guard loadGeneration == expectedGeneration else { return }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] stereo: the 2D rebuild failed (\(error)); surfacing the original failure",
                 category: .engine)
             publishError(NativeAVPlayerHost.itemFailureInfo(desc: message, itemError: nil))

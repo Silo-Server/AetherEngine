@@ -85,7 +85,7 @@ extension AetherEngine {
         let stretch = damagedStretches[index]
         let target = PresentationAxis.display(sourcePTS: stretch.resume,
                                               origin: displayOrigin(forShift: shift))
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] damaged stretch from " + String(format: "%.3f", stretch.from)
             + "s reached at " + String(format: "%.3f", source) + "s; skipping to "
             + String(format: "%.3f", stretch.resume) + "s",
@@ -266,7 +266,7 @@ extension AetherEngine {
             hasVideoDisplaySignal: sessionPublishesVideoDisplaySignal,
             isSessionReady: isSessionReady,
             externalPlaybackHoldsThePicture: externalPlaybackHoldsThePicture) else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] #315: an external screen holds the picture, so no local first frame is coming; "
             + "latching hasFirstFrameReadyForDisplay at readiness",
             category: .engine
@@ -371,7 +371,7 @@ extension AetherEngine {
                 // replaying now would just re-stash. The state didSet resolves that case.
                 if ready, self.state != .loading, let pending = self.pendingPreReadySeek {
                     self.pendingPreReadySeek = nil
-                    EngineLog.emit("[AetherEngine] replaying deferred pre-ready seek to \(String(format: "%.2f", pending.seconds))s (#127)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] replaying deferred pre-ready seek to \(String(format: "%.2f", pending.seconds))s (#127)", category: .engine)
                     // AE#454: a placement the playlist already carried out does not need a seek to
                     // carry it out again, and the seek is not free: a zero-tolerance seek bounces
                     // transport and costs a rebuffer at the exact moment the picture is coming back
@@ -391,7 +391,7 @@ extension AetherEngine {
                         let distance = abs(host.currentTime - resolved.target)
                         let provenance = resolved.stated ? "the playlist served" : "the rejoin asked for"
                         if distance <= Self.liveRejoinPlacementSatisfiedSeconds {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[AetherEngine] #454 the playlist already placed this item at its own "
                                 + "\(String(format: "%.2f", host.currentTime))s, "
                                 + "\(String(format: "%.3f", distance))s from the "
@@ -400,7 +400,7 @@ extension AetherEngine {
                             self.acceptCurrentItemForPublishing()
                             return
                         }
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #454 the fresh item came up at its own "
                             + "\(String(format: "%.2f", host.currentTime))s of "
                             + "\(String(format: "%.2f", host.seekableStart))..\(String(format: "%.2f", host.seekableEnd))s, "
@@ -859,7 +859,7 @@ extension AetherEngine {
         timelineGapObserver = TimelineGapObserver(item: item, origin: origin,
                                                   settleSeconds: timelineGapSettleSeconds) { [weak self] target in
             guard let self, self.loadGeneration == expectedGeneration else { return }
-            EngineLog.emit("[AetherEngine] AVPlayer jumped to \(String(format: "%.2f", target)) s, before the timeline origin; reported", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] AVPlayer jumped to \(String(format: "%.2f", target)) s, before the timeline origin; reported", category: .engine)
             self.timelineGapSeek.send(target)
         }
     }
@@ -1017,12 +1017,12 @@ extension AetherEngine {
                                                 rememberVerdict: Bool = true,
                                                 evidence: String? = nil) async {
         guard loadGeneration == expectedGeneration else {
-            EngineLog.emit("[AetherEngine] #168: ingest reroute dropped (session superseded)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #168: ingest reroute dropped (session superseded)", category: .engine)
             return
         }
         let reason = evidence.map { "AE#363: \($0)" }
             ?? "#168: nativeRemoteHLS built no video track for a master that advertises video"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] \(reason); rerouting onto the live-ingest loopback path (TS -> fMP4 remux)",
             category: .engine
         )
@@ -1040,14 +1040,14 @@ extension AetherEngine {
         } catch is CancellationError {
         } catch {
             // load() has already surfaced .error state on its failure paths; the host retries from there.
-            EngineLog.emit("[AetherEngine] #168: ingest reroute load failed: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #168: ingest reroute load failed: \(error)", category: .engine)
             // AE#1221: the watchdog's verdict is a guess, and the session it replaced may have been
             // playing. When the stream itself cannot play on the ingest, the host's next load of this
             // master keeps the native mount with the watchdog off. An origin refusal (AE#363) never
             // records this: the native mount was refused, so there is nothing to keep.
             if rememberVerdict, RemoteHLSIngestFallback.ingestFailureIsStreamShaped(error) {
                 ingestRerouteFailures.record(url, now: Date())
-                EngineLog.emit("[AetherEngine] AE#1221: the next load of this master stays native, watchdog off",
+                EngineLog.emitLazy("[AetherEngine] AE#1221: the next load of this master stays native, watchdog off",
                                category: .engine)
             }
         }
@@ -1399,20 +1399,20 @@ extension AetherEngine {
             Task { @MainActor in
                 // Stale session (superseded by a zap) must not retune the current channel.
                 guard let self, let session else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] onLiveSourceReset dropped: self/session deallocated",
                         category: .session
                     )
                     return
                 }
                 guard self.nativeVideoSession === session else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] onLiveSourceReset dropped: session superseded (not current)",
                         category: .session
                     )
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] onLiveSourceReset → publishing liveSourceReset to host",
                     category: .session
                 )
@@ -1441,7 +1441,7 @@ extension AetherEngine {
                 let offered = SoftwarePathEscalation.shouldEscalate(
                     errorDomain: request.domain, availability: self.currentEscalationAvailability)
                 guard offered else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] AE#627 software path not on offer for this session; "
                         + "handing the join failure to the host",
                         category: .session
@@ -1473,7 +1473,7 @@ extension AetherEngine {
         session.onVODSourceFailed = { [weak self, weak session] code, reason, kind in
             Task { @MainActor in
                 guard let self, let session, self.nativeVideoSession === session else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] onVODSourceFailed dropped: session superseded or deallocated",
                         category: .session
                     )
@@ -1547,7 +1547,7 @@ extension AetherEngine {
         // packet-store drainer, not by tap-event forwarding.
         session.preserveASSMarkupForSubtitleTap = loadedOptions.preserveASSMarkup
         session.teletextPageForSubtitleTap = loadedOptions.teletextPage
-        EngineLog.emit("[AetherEngine] native subtitles: prepare=\(loadedOptions.prepareNativeSubtitles) eager=\(loadedOptions.eagerNativeSubtitleReaders) textTracks=\(nativeSubtitleTrackTable.count) bitmapOCR=\(bitmapEntries.count) enable=\(session.enableNativeSubtitleTrackForSession)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] native subtitles: prepare=\(loadedOptions.prepareNativeSubtitles) eager=\(loadedOptions.eagerNativeSubtitleReaders) textTracks=\(nativeSubtitleTrackTable.count) bitmapOCR=\(bitmapEntries.count) enable=\(session.enableNativeSubtitleTrackForSession)", category: .engine)
 
         // #77: arm the in-band CC tap before start() so the first producer keeps the CC stream.
         setupClosedCaptionTapIfNeeded(session: session)
@@ -1615,7 +1615,7 @@ extension AetherEngine {
             // is served empty (the earlier windowed sparse-fetch was tested with an incomplete parking reader).
             session.nativeSubtitleWholeProgram = false
             session.subtitleStreamStartSeconds = startPosition ?? 0
-            EngineLog.emit("[AetherEngine] native subtitle default ordinal=\(defaultOrdinal) wholeProgram=\(session.nativeSubtitleWholeProgram) prefLangs=\(loadedOptions.nativeSubtitlePreferredLanguages) trackLangs=\(nativeSubtitleTrackTable.map { $0.language ?? "?" })", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] native subtitle default ordinal=\(defaultOrdinal) wholeProgram=\(session.nativeSubtitleWholeProgram) prefLangs=\(loadedOptions.nativeSubtitlePreferredLanguages) trackLangs=\(nativeSubtitleTrackTable.map { $0.language ?? "?" })", category: .engine)
         }
 
         // #93 residual: hand the resume position to the session so the FIRST producer anchors at
@@ -1623,7 +1623,7 @@ extension AetherEngine {
         session.initialStartSeconds = startPosition
         if keepsMediaPlaylistRoute {
             session.keepsMediaPlaylistRoute = true
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #849 audio switch keeps the media playlist: the display refused this "
                 + "session's HDR master, and the switch does not change what it was asked",
                 category: .session)
@@ -1743,9 +1743,9 @@ extension AetherEngine {
                     let readEOF = !loadedOptions.isLive
                     startNativeSubtitleReaders(url: url, stores: stores,
                                                readToEOF: readEOF, startAtSeconds: startPosition ?? 0)
-                    EngineLog.emit("[AetherEngine] native subtitle eager readers started: stores=\(stores.count) readToEOF=\(readEOF) startAt=\(String(format: "%.1f", startPosition ?? 0))", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] native subtitle eager readers started: stores=\(stores.count) readToEOF=\(readEOF) startAt=\(String(format: "%.1f", startPosition ?? 0))", category: .engine)
                 } else if tapArmed {
-                    EngineLog.emit("[AetherEngine] pump tap active; eager readers skipped (lazy reader covers the select burst)", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] pump tap active; eager readers skipped (lazy reader covers the select burst)", category: .engine)
                 }
             }
         }
@@ -1823,7 +1823,7 @@ extension AetherEngine {
                         if value > prev, value - prev < 1.0 {
                             self.pendingSeekProgressAccum += (value - prev)
                             if Self.isPendingSeekStale(progressWhilePending: self.pendingSeekProgressAccum) {
-                                EngineLog.emit(
+                                EngineLog.emitLazy(
                                     "[AetherEngine] pending recovery seek target "
                                     + String(format: "%.2f", pending)
                                     + "s dropped (playback resumed elsewhere)",
@@ -1900,7 +1900,7 @@ extension AetherEngine {
                     reasserts: self.stallRecoveryReasserts
                 ) {
                     self.stallRecoveryReasserts += 1
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #65 spurious pause during stall recovery; re-asserting play "
                         + "(\(self.stallRecoveryReasserts)/\(Self.maxStallRecoveryReasserts))",
                         category: .engine
@@ -2093,7 +2093,7 @@ extension AetherEngine {
                         // sends the reader to the wrong logs (it sent the reporter of #443 to his
                         // server three times).
                         let parked = self.nativeVideoSession?.liveProducerParkedSnapshot == true
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #65 stage-2 skipped: no segment finalized since the "
                             + "stall (producer still at seg\(seg)); the producer is "
                             + (parked ? "PARKED by this engine (live headroom cap), not starved by "
@@ -2105,7 +2105,7 @@ extension AetherEngine {
                         return
                     }
                     if self.isLive, !self.stallReloadReviveGate.admit(position: reloadPosition) {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #65 stage-2 reload budget exhausted at frozen "
                             + "\(String(format: "%.2f", reloadPosition))s; "
                             + "publishing liveSourceReset to host",
@@ -2129,7 +2129,7 @@ extension AetherEngine {
                               isWaitingToPlay: self.currentAVPlayer?.timeControlStatus
                                   == .waitingToPlayAtSpecifiedRate
                           ) else { return }
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #65 stage-2 reload did not move a frozen live clock; "
                         + "publishing liveSourceReset to host",
                         category: .engine)
@@ -2164,7 +2164,7 @@ extension AetherEngine {
                         clockNow: host.renderedTime) else { return }
                     let position = host.renderedTime
                     guard self.itemDeathReviveGate.admit(position: position) else {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[AetherEngine] #93 item death (failedToPlayToEndTime) at "
                             + "\(String(format: "%.2f", position))s; revive budget exhausted",
                             category: .engine)
@@ -2185,7 +2185,7 @@ extension AetherEngine {
                         // AE#629: a host that declined the rung asked for exactly this failure. Left
                         // unsaid, the session sits dead, which is what 7.8.1 did here too.
                         guard self.loadedOptions.escalatesToSoftwarePath else {
-                            EngineLog.emit(
+                            EngineLog.emitLazy(
                                 "[AetherEngine] #629 the host declined the software-path rung; "
                                 + "surfacing the item death", category: .engine)
                             self.publishError(Self.absorbedFailure(request))
@@ -2196,7 +2196,7 @@ extension AetherEngine {
                         }
                         return
                     }
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] #93 item death (failedToPlayToEndTime) at "
                         + "\(String(format: "%.2f", position))s; reloading item through stage-2 "
                         + "recovery (attempt \(self.itemDeathReviveGate.attempts), pause guard bypassed)",
@@ -2356,7 +2356,7 @@ extension AetherEngine {
         let session = AVAudioSession.sharedInstance()
         do { try session.setActive(true) }
         catch {
-            EngineLog.emit("[AetherEngine] activateRendererAudioSession error: \(error)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] activateRendererAudioSession error: \(error)", category: .engine)
         }
         let maxCh = session.maximumOutputNumberOfChannels
         // A reload onto the same route finds its value already held (or its step-down, Sodalite#256),
@@ -2368,7 +2368,7 @@ extension AetherEngine {
         ) {
             writeRendererChannelPreference(wanted: prefCh, maxOutput: maxCh, reason: "renderer activation")
         }
-        EngineLog.emit("[AetherEngine] renderer audio session active: sourceCh=\(sourceChannels?.formatted() ?? "unknown") maxChannels=\(maxCh) preferred=\(session.preferredOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] renderer audio session active: sourceCh=\(sourceChannels?.formatted() ?? "unknown") maxChannels=\(maxCh) preferred=\(session.preferredOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
     }
     #endif
 
@@ -2385,7 +2385,7 @@ extension AetherEngine {
     /// inside `loadSoftware`.
     func startSoftwareAudioOutputAfterPlayGate(audioSourceStreamIndex: Int32?, gateHeldMs: Int) async {
         if rendererAudioSessionActivationEnabled {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] AE#1099: software load activates the renderer audio session after the "
                 + "play gate (gate held \(gateHeldMs)ms)",
                 category: .engine)
@@ -2403,13 +2403,13 @@ extension AetherEngine {
         #if DEBUG
         nativeAudioActivationForTesting?()
         #endif
-        EngineLog.emit("[AetherEngine] AE#1110: native path activates the audio session (\(occasion))",
+        EngineLog.emitLazy("[AetherEngine] AE#1110: native path activates the audio session (\(occasion))",
                        category: .engine)
         #if os(iOS) || os(tvOS)
         await enqueueAudioSessionTransition {
             do { try AVAudioSession.sharedInstance().setActive(true) }
             catch {
-                EngineLog.emit("[AetherEngine] AE#1110: native audio session activation error: \(error)",
+                EngineLog.emitLazy("[AetherEngine] AE#1110: native audio session activation error: \(error)",
                                category: .engine)
             }
         }.value
@@ -2458,7 +2458,7 @@ extension AetherEngine {
                 DispatchTime.now().uptimeNanoseconds - waitStarted.uptimeNanoseconds
             ) / 1_000_000_000
             if elapsed >= 0.05 {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] software load waited "
                     + "\(String(format: "%.3f", elapsed))s for hardware "
                     + "deinterlace warm-up (\(outcome.rawValue))",
@@ -2513,7 +2513,7 @@ extension AetherEngine {
             // its reopen cannot continue, instead of a terminal `.ended`.
             host.liveSourceEndedAtSeam = { [weak ingest] in ingest?.endedAtCarriageSeam ?? false }
             host.onLiveSourceSeam = { [weak self] in
-                EngineLog.emit("[AetherEngine] software live source ended at a changed fMP4 init section; "
+                EngineLog.emitLazy("[AetherEngine] software live source ended at a changed fMP4 init section; "
                                + "publishing liveSourceReset to host", category: .engine)
                 self?.liveSourceReset.send()
             }
@@ -2943,7 +2943,7 @@ extension AetherEngine {
         let active = session.activeAudioSourceStreamIndex
         let resolved: Int? = active >= 0 ? Int(active) : nil
         if activeAudioTrackIndex != resolved {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] published active audio reconciled to the session's real pick: "
                 + "\(resolved.map(String.init) ?? "nil") "
                 + "(was \(activeAudioTrackIndex.map(String.init) ?? "nil"))",
@@ -2981,7 +2981,7 @@ extension AetherEngine {
     ) async -> Error? {
         // Liveness guard: a stop()/load() between scheduling and here would resurrect a dismissed session or kill the successor. Generation captured at schedule time; both stop() and load() invalidate it.
         guard loadGeneration == expectedGeneration, loadedURL != nil else {
-            EngineLog.emit("[AetherEngine] reload superseded before start; ignored", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] reload superseded before start; ignored", category: .engine)
             return nil
         }
         // AE#1100: a live URL that replays its session when opened twice gets a fresh one from the host.
@@ -3053,7 +3053,7 @@ extension AetherEngine {
         var preSwitchSourceTime = PresentationAxis.source(displayTime: resumeAt, origin: sourcePresentationOrigin)
         var preservedActiveImageCues = Self.activeImageCues(in: subtitleCues, at: preSwitchSourceTime)
         let secondaryToResume = secondarySelectionForRebuild
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] reload begin: audioStream=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s embeddedSub=\(embeddedStreamToResume) sidecar=\(sidecarToResume?.lastPathComponent ?? "nil")",
             category: .engine
         )
@@ -3104,11 +3104,11 @@ extension AetherEngine {
         let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
         let targetSoftwarePath = preferenceRoutesSoftware || (sessionTranscode != nil && preservedVideoTranscode == nil)
         if sessionTranscode != nil, preservedVideoTranscode == nil {
-            EngineLog.emit("[AirPlay] reload: the transcode route no longer applies to this session; "
+            EngineLog.emitLazy("[AirPlay] reload: the transcode route no longer applies to this session; "
                            + "rebuilding on the software host", category: .engine)
         }
         if targetSoftwarePath != wasOnSoftwarePath {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #461: reload re-routing this session native -> software on the host's "
                 + "preference (custom source: \(isCustomSource))",
                 category: .engine
@@ -3123,7 +3123,7 @@ extension AetherEngine {
         // see `reopenedInverseTelecine` below.
         let preservedInverseTelecine = restoredInverseTelecine ?? lastInverseTelecine
         let reloadStart = DispatchTime.now()
-        EngineLog.emit("[AetherEngine] reload: stopInternal start", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] reload: stopInternal start", category: .engine)
         // resetDisplayCriteria: false: video format is unchanged; resetting triggers a full waitForSwitch Stage 2 timeout (5 s at the 2026-05-26 device test, ~2 s cap since #117; Bose SLIII A2DP + 4K HDR10 PQ: each switch added ~12 s black-screen). On the same route a panel SDR drop during the reset window failed the PQ variant with AVFoundationErrorDomain -11868 / CoreMediaErrorDomain -17223.
         // keepNativeHost: !targetSoftwarePath preserves the AVPlayer across the switch (issue #15).
         // It follows the TARGET route, not the previous one: a rebuild that flips to software renders
@@ -3160,7 +3160,7 @@ extension AetherEngine {
         if keepsStashedSeek, let carried = pendingPreReadySeek {
             let target = Self.rebuildResumePosition(
                 planned: resumeAt, stashed: carried, isLive: loadedOptions.isLive, duration: duration)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.seconds))s arrived before "
                 + "the teardown; resumeAt \(String(format: "%.2f", resumeAt))s -> \(String(format: "%.2f", target))s",
                 category: .engine
@@ -3190,7 +3190,7 @@ extension AetherEngine {
         masterRefusedByDisplay = keepsMediaRoute
         masterRefusalCode = keepsMediaRoute ? carriedRefusalCode : 0
         if mediaServicesWereReset { dropAudioPlayerHostAfterMediaServicesReset() }
-        EngineLog.emit("[AetherEngine] reload: stopInternal done (\(elapsedMs(since: reloadStart))ms)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] reload: stopInternal done (\(elapsedMs(since: reloadStart))ms)", category: .engine)
         let gen = loadGeneration
         // Audit LIF-101: the same settle point as `load`, for the same readiness waypoint.
         beginLoadInFlight(gen)
@@ -3226,10 +3226,10 @@ extension AetherEngine {
                 // A superseded reopen is not this rebuild's failure. A caller that cancelled its task
                 // still owns the session this rebuild tore down, so its failure is published (audit LOAD-209).
                 if loadGeneration != gen {
-                    EngineLog.emit("[AetherEngine] reload superseded during custom reader reopen; unwinding", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] reload superseded during custom reader reopen; unwinding", category: .engine)
                     return nil
                 }
-                EngineLog.emit("[AetherEngine] reload: custom reader reopen failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: custom reader reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
@@ -3239,7 +3239,7 @@ extension AetherEngine {
                 if let d = customPreopened {
                     BlockingWork.detached { d.close() }
                 }
-                EngineLog.emit("[AetherEngine] reload superseded after reader reopen; unwinding", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload superseded after reader reopen; unwinding", category: .engine)
                 return nil
             }
         } else if titleToReopen != nil {
@@ -3257,10 +3257,10 @@ extension AetherEngine {
                 // A superseded reopen is not this rebuild's failure. A caller that cancelled its task
                 // still owns the session this rebuild tore down, so its failure is published (audit LOAD-209).
                 if loadGeneration != gen {
-                    EngineLog.emit("[AetherEngine] reload superseded during disc URL reopen; unwinding", category: .engine)
+                    EngineLog.emitLazy("[AetherEngine] reload superseded during disc URL reopen; unwinding", category: .engine)
                     return nil
                 }
-                EngineLog.emit("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
@@ -3270,7 +3270,7 @@ extension AetherEngine {
                 if let d = customPreopened {
                     BlockingWork.detached { d.close() }
                 }
-                EngineLog.emit("[AetherEngine] reload superseded after disc URL reopen; unwinding", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload superseded after disc URL reopen; unwinding", category: .engine)
                 return nil
             }
         }
@@ -3373,7 +3373,7 @@ extension AetherEngine {
             }
             let loadStart = DispatchTime.now()
             if targetSoftwarePath {
-                EngineLog.emit("[AetherEngine] reload: loadSoftware enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: loadSoftware enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)
                 try await loadSoftware(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,
@@ -3389,7 +3389,7 @@ extension AetherEngine {
                     generation: gen,
                     elType: sourceElType
                 )
-                EngineLog.emit("[AetherEngine] reload: loadSoftware done (\(elapsedMs(since: loadStart))ms)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: loadSoftware done (\(elapsedMs(since: loadStart))ms)", category: .engine)
                 playbackBackend = .software
                 lastRequiresDeinterlaceWarmup = reopenedRequiresDeinterlaceWarmup
                 lastInverseTelecine = reopenedInverseTelecine
@@ -3409,7 +3409,7 @@ extension AetherEngine {
                 if transportIntentUnderReconstruction ?? resumesPlaying { softwareHost?.play() }
                 else { softwareHost?.pause() }
             } else {
-                EngineLog.emit("[AetherEngine] reload: loadNative enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: loadNative enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)
                 // #339: the only write this reload can still produce is a sole-writer host's re-write on the
                 // swapped item, which happens inside loadNative. Arm before it, or the gate below is again
                 // reading a flag for a switch whose notifications it was not registered for.
@@ -3423,13 +3423,13 @@ extension AetherEngine {
                 // AE#1061: a rebuild that superseded its load before the handshake settled has no load-time
                 // answer, and without this line the media route it then takes reads like any other.
                 if sessionObservedDisplayCaps == nil, sourceVideoFormat != .sdr {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[DisplayCriteria] reload found no load-time panel answer (the load it replaced never "
                         + "settled its route): an HDR source routes as on an SDR panel (#1061)",
                         category: .session)
                 }
                 if reloadRoutingPanelHDR != loadedOptions.panelIsInHDRMode {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[DisplayCriteria] AE#541 reload routes on the load's panel answer: panelIsHDR="
                         + "\(reloadRoutingPanelHDR) (hostAsserts=\(loadedOptions.panelIsInHDRMode) readoutAtLoad="
                         + (sessionPanelHDRReadout.map { "\($0)" } ?? "suppressed")
@@ -3446,7 +3446,7 @@ extension AetherEngine {
                 let displayCapsNow = Self.displayCapabilities
                     .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision)
                 if displayCapsNow != reloadDisplayCaps {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[DisplayCapabilities] AE#535 rebuild routes on the load's table: hdr="
                         + "\(reloadDisplayCaps.supportsHDR) hdr10=\(reloadDisplayCaps.supportsHDR10) "
                         + "hlg=\(reloadDisplayCaps.supportsHLG) dv=\(reloadDisplayCaps.supportsDolbyVision) "
@@ -3505,7 +3505,7 @@ extension AetherEngine {
                         engineWritesHDRCriteria: loadedOptions.engineWritesDisplayCriteria && videoFormat != .sdr,
                         panelRefusedHDRMaster: Self.panelRefusedHDRMaster || masterFallbackUsed)
                 )
-                EngineLog.emit("[AetherEngine] reload: loadNative done (\(elapsedMs(since: loadStart))ms)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] reload: loadNative done (\(elapsedMs(since: loadStart))ms)", category: .engine)
                 playbackBackend = .native
                 lastRequiresDeinterlaceWarmup = reopenedRequiresDeinterlaceWarmup
                 lastInverseTelecine = false
@@ -3556,7 +3556,7 @@ extension AetherEngine {
             // The rebuilt session meets the receiver again; its first play is judged like a load's.
             if !targetSoftwarePath { armAirPlayTranscodeWatchdog(gen: gen) }
             recomputeAirPlayRouteAwaitsLoad()
-            EngineLog.emit("[AetherEngine] reload: state=\(state == .playing ? ".playing" : ".paused") total=\(elapsedMs(since: reloadStart))ms", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] reload: state=\(state == .playing ? ".playing" : ".paused") total=\(elapsedMs(since: reloadStart))ms", category: .engine)
         } catch is CancellationError where loadGeneration != gen {
             // Superseded by a newer load/stop: it owns the engine state.
             return nil
@@ -3564,7 +3564,7 @@ extension AetherEngine {
             // Audit LOAD-209: supersession by generation alone, as above.
             guard loadGeneration == gen else { return nil }
             releaseHeldPicture(reason: "rebuild failed")
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] selectAudioTrack reload failed: \(error), playback stopped",
                 category: .engine
             )
@@ -3640,7 +3640,7 @@ extension AetherEngine {
             currentOrdinal: nativeSubtitleReapplyOrdinal,
             table: nativeSubtitleTrackTable
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #170 re-applying native subtitle ordinal=\(ordinal) after audio-switch reload",
                 category: .engine
             )
@@ -3679,7 +3679,7 @@ extension AetherEngine {
                 }
                 if let serving = servingSince,
                    Date().timeIntervalSince(serving) >= readinessBudget {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] live reload watchdog: AVPlayer item never reached "
                         + "readyToPlay \(Int(readinessBudget))s after the producer started "
                         + "serving (segments=\(self.nativeVideoSession?.liveSegmentCount ?? -1), "
@@ -3708,7 +3708,7 @@ extension AetherEngine {
         // a tvOS panel's answer reads `.unconfirmedSent(.hdr10Plus)`.
         routeVideoFormat = Self.hdr10PlusUpgradedFormat(routeVideoFormat)
         guard videoFormat == .hdr10 else { return }
-        EngineLog.emit("[AetherEngine] HDR10+ T.35 detected, upgrading videoFormat .hdr10 → .hdr10Plus", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] HDR10+ T.35 detected, upgrading videoFormat .hdr10 → .hdr10Plus", category: .engine)
         videoFormat = .hdr10Plus
     }
 
@@ -3736,7 +3736,7 @@ extension AetherEngine {
         ) else { return }
         let evidence = itemFormat == .dolbyVision
             ? "item carries a Dolby Vision sample entry" : "served init.mp4 carries the Dolby Vision record"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] \(evidence), upgrading videoFormat "
             + "\(videoFormat) → \(upgraded); this display reports no per-mode capabilities and the "
             + "clamp had nothing to read (#515, Sodalite#268)",
@@ -3877,13 +3877,13 @@ extension AetherEngine {
                 // Review R-P3-1: a zap inside that read owns the placement check and the loaded ranges
                 // below; this one would cancel its check and measure the old session against them.
                 guard self.loadGeneration == generation else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[AetherEngine] VOD shift relay superseded during its buffer read "
                         + "(shift \(String(format: "%.3f", seconds))s); nothing applied after it",
                         category: .session)
                     return
                 }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] VOD shift published: \(String(format: "%.3f", seconds))s "
                     + "(prev \(String(format: "%.3f", prevShift))s, delta \(String(format: "%.3f", delta))s, "
                     + "changed=\(abs(delta) > 0.001 ? "YES" : "no")) "

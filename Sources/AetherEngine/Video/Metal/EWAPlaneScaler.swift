@@ -45,7 +45,7 @@ final class EWAPlaneScaler {
         taps = EWATaps(settings)
         if let s = EWATaps.snappedSize(inputWidth: sourceWidth, inputHeight: sourceHeight, outputWidth: targetWidth, outputHeight: targetHeight) {
             picture = (((targetWidth - s.width) / 2) & ~1, ((targetHeight - s.height) / 2) & ~1, s.width, s.height)
-            EngineLog.emit("[Upscale] EWA Lanczos: \(sourceWidth)x\(sourceHeight) to \(s.width)x\(s.height), centered in \(targetWidth)x\(targetHeight) (repeating ratio)", category: .swPlayback)
+            EngineLog.emitLazy("[Upscale] EWA Lanczos: \(sourceWidth)x\(sourceHeight) to \(s.width)x\(s.height), centered in \(targetWidth)x\(targetHeight) (repeating ratio)", category: .swPlayback)
         } else { picture = (0, 0, targetWidth, targetHeight) }
         border = picture.width == targetWidth && picture.height == targetHeight ? nil : try EWAPipelines.shared.border(device: device)
         luma = try EWAPlanePass(device: device, taps: taps, chroma: false, sigmoid: taps.sigmoid, width: sourceWidth, height: sourceHeight,

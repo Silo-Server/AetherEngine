@@ -192,19 +192,19 @@ enum RemoteHLSTimestampAnchor {
             }
             guard let anchor = anchorSeconds(segmentHead: segment, initSegment: initSegment,
                                              segmentStart: target.segmentStart) else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #316: no media timestamp in the head of \(target.segmentURL.lastPathComponent), "
                     + "subtitle renditions keep cue time 0 at timestamp 0", category: .engine)
                 return nil
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #316: origin media sits \(String(format: "%.3f", anchor)) s from its playlist "
                 + "timeline (\(target.segmentURL.lastPathComponent) at \(String(format: "%.3f", target.segmentStart)) s)",
                 category: .engine)
             return renditionAnchor(measured: anchor, timelineOrigin: target.timelineOrigin)
         } catch {
             if !Task.isCancelled {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] #316: timestamp probe of \(target.segmentURL.lastPathComponent) failed (\(error)), "
                     + "subtitle renditions keep cue time 0 at timestamp 0", category: .engine)
             }

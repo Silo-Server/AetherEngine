@@ -170,7 +170,7 @@ extension HLSVideoEngine {
             onLiveAudioDecodesNothing?(streamIndex, summary)
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] AE#641 the VOD audio bridge decoded nothing from stream \(streamIndex) "
             + "(\(summary)); surfacing it instead of playing silently",
             category: .session
@@ -212,7 +212,7 @@ extension HLSVideoEngine {
         // classification would be worse than no harness at all.
         let forcedForTesting = AetherEngine.forceAudioPipelineFailureForTesting
         if forcedForTesting {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] TEST-ONLY: audio pipeline forced to fail, skipping stream-copy and bridge",
                 category: .session
             )
@@ -222,7 +222,7 @@ extension HLSVideoEngine {
         let knownUndecodable = Self.isKnownUndecodable(
             undecodableAudioStreamIndices, sourceAudioStreamIndex: sourceAudioStreamIndex)
         if knownUndecodable {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#641 audio stream \(sourceAudioStreamIndex) decoded nothing earlier "
                 + "in this session; skipping stream-copy and bridge",
                 category: .session
@@ -236,20 +236,20 @@ extension HLSVideoEngine {
         audioShapingApplied = false
         audioIsWidePCM = false
         if shapes, sourceAudioStream != nil, audioShaping.isBinauralOnly {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#923 audio shaping (binaural): TrueHD Atmos and DTS:X try the object render first, "
                 + "everything else, and a failed object render, decodes through the PCM bridge",
                 category: .session
             )
         } else if shapes, sourceAudioStream != nil, audioShaping.shapesBedInPlace {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): TrueHD Atmos and DTS:X are shaped on "
                 + "their rendered bed, \(sourceIsAtmos ? "E-AC-3 JOC on the system-decoded bed, " : "")everything else "
                 + "decodes through the PCM bridge instead of stream copy",
                 category: .session
             )
         } else if shapes, sourceAudioStream != nil {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): decoding \(sourceIsAtmos ? "the EAC3+JOC Atmos track (objects not carried) " : "")"
                 + "through the PCM bridge instead of stream copy",
                 category: .session
@@ -288,7 +288,7 @@ extension HLSVideoEngine {
             )
             if probeRet < 0 {
                 if sourceIsAtmos {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] WARNING: Atmos downgrade, EAC3+JOC stream-copy probe rejected by mp4 muxer (ret=\(probeRet)). "
                         + "Falling back to FLAC bridge: bed channels stay lossless, but object metadata is lost. "
                         + "Source: \(sourceAudioStream?.pointee.codecpar.pointee.profile.description ?? "?") profile, "
@@ -299,7 +299,7 @@ extension HLSVideoEngine {
                         category: .session
                     )
                 } else {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] audio stream-copy probe failed (ret=\(probeRet)), retrying with FLAC bridge",
                         category: .session
                     )
@@ -314,7 +314,7 @@ extension HLSVideoEngine {
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSVideoEngine] EAC3+JOC Atmos: stream-copy engaged; DD+/JOC bitstream "
                             + "preserved for the downstream renderer (HDMI passthrough / AirPods spatial; "
                             + "plain Bluetooth A2DP / LE downmixes natively)",
@@ -328,7 +328,7 @@ extension HLSVideoEngine {
                     return prod
                 } catch {
                     self.jocObjectsProbe = nil
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge",
                         category: .session
                     )
@@ -336,7 +336,7 @@ extension HLSVideoEngine {
             }
         } else if preferBridge && sourceIsAtmos && !shapes {
             // EAC3+JOC always stream-copies; a pre-bridge decision is a codec-table bug.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.",
                 category: .session
             )
@@ -401,7 +401,7 @@ extension HLSVideoEngine {
                         shaping: audioShaping
                     )
                 } catch AudioBridge.AudioBridgeError.encoderNotFound(let missing) where !isLastAttempt {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         Self.encoderAbsentMessage(
                             missing: missing,
                             cascadingTo: AudioBridge.alternateEncoder(to: missing)),
@@ -410,13 +410,13 @@ extension HLSVideoEngine {
                     continue attempts
                 } catch where encoderAttempt == AudioBridge.pcmOutputCodecID && !isLastAttempt {
                     // AE#1120: PCM is there for the labels; FLAC still plays every channel.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] PCM bridge init failed (\(error)), falling back to FLAC in the default layout",
                         category: .session
                     )
                     continue attempts
                 } catch {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, "
                         + "falling back to SILENT video-only",
                         category: .session
@@ -460,7 +460,7 @@ extension HLSVideoEngine {
                     self.audioShapingApplied = shapes
                     self.audioIsWidePCM = isPCMOut && cp.pointee.ch_layout.nb_channels > 8
                     if attemptIndex > 0 {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → "
                             + "\(Self.encoderLabel(bridge.outputCodecID)) (configured encoder absent); "
                             + pipelineLabel,
@@ -469,7 +469,7 @@ extension HLSVideoEngine {
                     }
                     return prod
                 } catch {
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed "
                         + "(\(error)), falling back to "
                         + (bridge.outputCodecID == AudioBridge.pcmOutputCodecID && !isLastAttempt
@@ -504,7 +504,7 @@ extension HLSVideoEngine {
         self.audioDelivery = Self.videoOnlyAudioDelivery(
             hadSourceAudioStream: sourceCarriesAudio
                 || (sourceAudioStream != nil && sourceAudioStreamIndex >= 0))
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[HLSVideoEngine] audio delivery = \(audioDelivery.rawValue)"
             + (audioDelivery == .droppedNoPipeline
                ? ": the source has audio and none of it could be delivered, the session plays "

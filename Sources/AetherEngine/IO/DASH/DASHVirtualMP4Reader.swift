@@ -100,7 +100,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             if size == 1, head.count >= 16 { size = Int64(bitPattern: MP4BoxReader.u64(head, at: 8)) }
             if size == 0 { size = piece.size - state.next }
             guard size >= 8, size <= piece.size - state.next else {
-                EngineLog.emit("[DASH] piece \(index): box at +\(state.next) runs past subsegment; serving unpatched", category: .demux)
+                EngineLog.emitLazy("[DASH] piece \(index): box at +\(state.next) runs past subsegment; serving unpatched", category: .demux)
                 state.next = piece.size; break
             }
             let type = MP4BoxReader.fourCC(head, at: 4) ?? ""
@@ -239,7 +239,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             let ordinal: Int = lock.withLock { fetchCount += 1; return fetchCount }
             if ordinal <= Self.tracedFetches {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
-                EngineLog.emit("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) (\(length / 1024) KiB\(prefetch ? ", ahead" : "")): \(data.map { "\($0.count) B" } ?? (stop?.isStopped == true ? "stopped" : "failed")) in \(String(format: "%.0f", ms)) ms", category: .demux)
+                EngineLog.emitLazy("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) (\(length / 1024) KiB\(prefetch ? ", ahead" : "")): \(data.map { "\($0.count) B" } ?? (stop?.isStopped == true ? "stopped" : "failed")) in \(String(format: "%.0f", ms)) ms", category: .demux)
             }
             return data
         }

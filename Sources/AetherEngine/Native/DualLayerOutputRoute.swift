@@ -281,7 +281,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         // otherwise lose it. The timers are cancelled, so only a tick already running can still move a counter.
         // The display layer's own report (frames it was given, dropped, corrupted: the presented pipeline, not
         // AVPlayer's suppressed one) follows when it answers.
-        EngineLog.emit("[DualLayerOutputRoute] \(summary)", category: .engine)
+        EngineLog.emitLazy("[DualLayerOutputRoute] \(summary)", category: .engine)
         Self.teardownQueue.async { [self] in
             // The decoder first, so a tick still inside it finds it closed and hands nothing on. A composition
             // runs on the thread that hands the decoder the frame: the pull thread, or VideoToolbox's callback
@@ -297,7 +297,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
                     if let renderer {
                         Task { @MainActor in
                             let metrics = await renderer.loadRenderMetrics()
-                            EngineLog.emit("[DualLayerOutputRoute] presented: "
+                            EngineLog.emitLazy("[DualLayerOutputRoute] presented: "
                                            + (metrics.map { "total=\($0.total) dropped=\($0.dropped) corrupted=\($0.corrupted) "
                                               + "delaySeconds=\(String(format: "%.3f", $0.accumulatedDelay))" } ?? "unavailable"),
                                            category: .engine)
@@ -324,7 +324,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         let ended = DispatchGroup()
         for queue in [feedQueue, pullQueue] { queue.async(group: ended) {} }
         if ended.wait(timeout: .now() + stopWaitSeconds) == .timedOut {
-            EngineLog.emit("[DualLayerOutputRoute] a tick was still running \(String(format: "%.1f", stopWaitSeconds)) s after the "
+            EngineLog.emitLazy("[DualLayerOutputRoute] a tick was still running \(String(format: "%.1f", stopWaitSeconds)) s after the "
                            + "decoder closed (waiting for a GPU slot?); stopping without it", category: .engine)
         }
     }
@@ -460,7 +460,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
                     self?.sink.enqueue(pixelBuffer: buffer, pts: pts, hdr10PlusData: extra)
                 })
         } catch {
-            EngineLog.emit("[DualLayerOutputRoute] could not open the composer: \(error)", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerOutputRoute] could not open the composer: \(error)", category: .swPlayback)
         }
     }
 
@@ -482,7 +482,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
         failedWritesLogged = failed
         lock.unlock()
         if first {
-            EngineLog.emit("[DualLayerOutputRoute] the packet history could not store a packet (disk full?); "
+            EngineLog.emitLazy("[DualLayerOutputRoute] the packet history could not store a packet (disk full?); "
                            + "frames without their enhancement layer play as the base layer",
                            category: .swPlayback)
         }
@@ -569,7 +569,7 @@ final class DualLayerOutputRoute: VideoPacketTapReceiver, @unchecked Sendable {
             setCoverage(.uncovered)
             if !uncoveredLogged {
                 uncoveredLogged = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[DualLayerOutputRoute] no held keyframe for \(String(format: "%.2f", clock))s "
                     + "(history \(history.coveredSeconds.map { "\(Int($0.lowerBound))-\(Int($0.upperBound))s" } ?? "empty")); "
                     + "base layer only until the playhead reaches packets the history holds",

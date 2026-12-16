@@ -98,7 +98,7 @@ final class DeinterlaceFilter {
         guard let missing else { return true }
         if !loggedInverseTelecineUnavailable {
             loggedInverseTelecineUnavailable = true
-            EngineLog.emit("[Deinterlace] inverse telecine unavailable (\(missing)); deinterlacing instead (#853)", category: .swPlayback)
+            EngineLog.emitLazy("[Deinterlace] inverse telecine unavailable (\(missing)); deinterlacing instead (#853)", category: .swPlayback)
         }
         return false
     }
@@ -138,13 +138,13 @@ final class DeinterlaceFilter {
                 loggedDecombUnavailable = true
                 let why = Self.decombFilterLinked ? "this GPU has no SIMD reductions (Apple7 / Mac2 family)"
                     : "no \(Self.decombFilterName) in the linked FFmpeg build"
-                EngineLog.emit("[Deinterlace] decomb asked for, but \(why); the usual GPU deinterlacer runs instead (AE#1230)", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] decomb asked for, but \(why); the usual GPU deinterlacer runs instead (AE#1230)", category: .swPlayback)
             }
             let candidates = Self.hardwareCandidates(decomb: config.decomb, inverseTelecine: inverseTelecine,
                                                      decombLinked: Self.decombAvailable, linked: Self.linkedHardwareFilters, failed: failedHardwareFilters)
             if candidates.isEmpty, !loggedUnavailable, failedHardwareFilters.isEmpty {
                 loggedUnavailable = true
-                EngineLog.emit("[Deinterlace] no GPU deinterlacer (\(Self.hardwareFilterNames.joined(separator: " / "))) in the linked FFmpeg build", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] no GPU deinterlacer (\(Self.hardwareFilterNames.joined(separator: " / "))) in the linked FFmpeg build", category: .swPlayback)
             }
             for name in candidates {
                 let triedGPUCadence = wantsHardwareInverseTelecine(frame: frame)
@@ -152,14 +152,14 @@ final class DeinterlaceFilter {
                 if buildGraph(frame: frame, timeBase: timeBase, engine: .hardware, hardwareFilter: name) {
                     if triedGPUCadence {
                         hwInverseTelecineDisabled = true
-                        EngineLog.emit("[Deinterlace] GPU inverse telecine filters failed to build; fieldmatch / decimate stay on the CPU (AE#1108)", category: .swPlayback)
+                        EngineLog.emitLazy("[Deinterlace] GPU inverse telecine filters failed to build; fieldmatch / decimate stay on the CPU (AE#1108)", category: .swPlayback)
                     }
                     return true
                 }
                 failedHardwareFilters.insert(name)
             }
             hwDisabled = true
-            EngineLog.emit("[Deinterlace] hardware graph unavailable; falling back to software", category: .swPlayback)
+            EngineLog.emitLazy("[Deinterlace] hardware graph unavailable; falling back to software", category: .swPlayback)
         }
         return buildGraph(frame: frame, timeBase: timeBase, engine: .software)
     }
@@ -184,7 +184,7 @@ final class DeinterlaceFilter {
             else {
                 if !loggedUnavailable {
                     loggedUnavailable = true
-                    EngineLog.emit("[Deinterlace] no bwdif/yadif in the linked FFmpeg build; rendering interlaced frames as-is", category: .swPlayback)
+                    EngineLog.emitLazy("[Deinterlace] no bwdif/yadif in the linked FFmpeg build; rendering interlaced frames as-is", category: .swPlayback)
                 }
                 return false
             }
@@ -205,7 +205,7 @@ final class DeinterlaceFilter {
         let srcRet = avfilter_graph_create_filter(&src, bufferFilter, "in", args, nil, g)
         let sinkRet = avfilter_graph_create_filter(&sink, sinkFilter, "out", nil, nil, g)
         guard srcRet >= 0, sinkRet >= 0, let srcC = src, let sinkC = sink else {
-            EngineLog.emit("[Deinterlace] create_filter failed src=\(srcRet) sink=\(sinkRet) args=\(args)", category: .swPlayback); return false
+            EngineLog.emitLazy("[Deinterlace] create_filter failed src=\(srcRet) sink=\(sinkRet) args=\(args)", category: .swPlayback); return false
         }
 
         let chain: String
@@ -224,31 +224,31 @@ final class DeinterlaceFilter {
             let fmtRet = avfilter_graph_create_filter(&fmtCtx, formatFilter, "fmt", "pix_fmts=\(swFmt)", nil, g)
             guard fmtRet >= 0, let fmtC = fmtCtx, let upC = avfilter_graph_alloc_filter(g, uploadFilter, "up"),
                   let deintC = avfilter_graph_alloc_filter(g, deintFilter, "deint") else {
-                EngineLog.emit("[Deinterlace] hw filter alloc failed fmt=\(fmtRet)", category: .swPlayback); return false
+                EngineLog.emitLazy("[Deinterlace] hw filter alloc failed fmt=\(fmtRet)", category: .swPlayback); return false
             }
             upC.pointee.hw_device_ctx = av_buffer_ref(dev); deintC.pointee.hw_device_ctx = av_buffer_ref(dev)
             let upInit = avfilter_init_str(upC, nil), deintInit = avfilter_init_str(deintC, deintOpts)
             guard upInit >= 0, deintInit >= 0 else {
-                EngineLog.emit("[Deinterlace] hw filter init failed hwupload=\(upInit) \(hwFilter)=\(deintInit)", category: .swPlayback); return false
+                EngineLog.emitLazy("[Deinterlace] hw filter init failed hwupload=\(upInit) \(hwFilter)=\(deintInit)", category: .swPlayback); return false
             }
             var head = srcC, gpuTail = upC
             if gpuCadence { guard let d = linkCadenceFilters(after: upC, in: g, onGPU: true) else { return false }; gpuTail = d }
             else if inverseTelecine { guard let d = linkCadenceFilters(after: srcC, in: g, onGPU: false) else { return false }; head = d }
             guard avfilter_link(head, 0, fmtC, 0) >= 0, avfilter_link(fmtC, 0, upC, 0) >= 0,
                   avfilter_link(gpuTail, 0, deintC, 0) >= 0, avfilter_link(deintC, 0, sinkC, 0) >= 0 else {
-                EngineLog.emit("[Deinterlace] hw graph link failed", category: .swPlayback); return false
+                EngineLog.emitLazy("[Deinterlace] hw graph link failed", category: .swPlayback); return false
             }
         case .software:
             let deint = "\(swFilterName ?? "yadif")=mode=send_frame:parity=auto:deint=interlaced"
             chain = inverseTelecine ? "\(Self.inverseTelecineFieldMatch),\(deint),decimate" : deint
             let parseRet = FFmpegDecoderContext.parseFilterChain(chain, in: g, src: srcC, sink: sinkC)
             guard parseRet >= 0 else {
-                EngineLog.emit("[Deinterlace] parse_ptr failed ret=\(parseRet) chain=\(chain)", category: .swPlayback); return false
+                EngineLog.emitLazy("[Deinterlace] parse_ptr failed ret=\(parseRet) chain=\(chain)", category: .swPlayback); return false
             }
         }
         let configRet = avfilter_graph_config(g, nil)
         guard configRet >= 0 else {
-            EngineLog.emit("[Deinterlace] graph_config failed ret=\(configRet) chain=\(chain)", category: .swPlayback); return false
+            EngineLog.emitLazy("[Deinterlace] graph_config failed ret=\(configRet) chain=\(chain)", category: .swPlayback); return false
         }
 
         built = true; graphBuilds &+= 1; graph = g; srcCtx = src; sinkCtx = sink; engine = wanted
@@ -258,7 +258,7 @@ final class DeinterlaceFilter {
         lastInverseTelecinePTS = nil; outputTimeBase = av_buffersink_get_time_base(sink)
         width = frame.pointee.width; height = frame.pointee.height; pixFmt = frame.pointee.format
         let buildMs = Double(DispatchTime.now().uptimeNanoseconds - buildStart.uptimeNanoseconds) / 1e6
-        EngineLog.emit("[Deinterlace] engaged [\(wanted.rawValue)]: \(width)x\(height) pixFmt=\(pixFmt) (\(chain)) outTB=\(outputTimeBase.num)/\(outputTimeBase.den) built in \(String(format: "%.1f", buildMs))ms", category: .swPlayback)
+        EngineLog.emitLazy("[Deinterlace] engaged [\(wanted.rawValue)]: \(width)x\(height) pixFmt=\(pixFmt) (\(chain)) outTB=\(outputTimeBase.num)/\(outputTimeBase.den) built in \(String(format: "%.1f", buildMs))ms", category: .swPlayback)
         return true
     }
 
@@ -271,7 +271,7 @@ final class DeinterlaceFilter {
         let dRet = avfilter_graph_create_filter(&dCtx, dF, "decimate", nil, nil, g)
         guard mRet >= 0, dRet >= 0, let mC = mCtx, let dC = dCtx,
               avfilter_link(upstream, 0, mC, 0) >= 0, avfilter_link(mC, 0, dC, 0) >= 0 else {
-            EngineLog.emit("[Deinterlace] inverse telecine filters failed fieldmatch\(suffix)=\(mRet) decimate\(suffix)=\(dRet)", category: .swPlayback)
+            EngineLog.emitLazy("[Deinterlace] inverse telecine filters failed fieldmatch\(suffix)=\(mRet) decimate\(suffix)=\(dRet)", category: .swPlayback)
             return nil
         }
         return dC
@@ -281,7 +281,7 @@ final class DeinterlaceFilter {
         if hwDeviceRef != nil { return true }
         let ret = av_hwdevice_ctx_create(&hwDeviceRef, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
         guard ret >= 0, hwDeviceRef != nil else {
-            EngineLog.emit("[Deinterlace] videotoolbox hwdevice create failed ret=\(ret)", category: .swPlayback); return false
+            EngineLog.emitLazy("[Deinterlace] videotoolbox hwdevice create failed ret=\(ret)", category: .swPlayback); return false
         }
         return true
     }
@@ -308,7 +308,7 @@ final class DeinterlaceFilter {
         guard code < 0, code != FFmpegErr.eagain, code != FFmpegErr.eof else { return false }
         if engine == .hardware, isAppInBackground() {
             teardown()
-            EngineLog.emit("[Deinterlace] GPU graph stopped by the background (\(FFmpegErr.text(for: code))); software until the app is in the foreground", category: .swPlayback)
+            EngineLog.emitLazy("[Deinterlace] GPU graph stopped by the background (\(FFmpegErr.text(for: code))); software until the app is in the foreground", category: .swPlayback)
             return true
         }
         let wasHardware = engine == .hardware, wasGPUCadence = builtInverseTelecineHardware
@@ -319,7 +319,7 @@ final class DeinterlaceFilter {
         else if wasDecomb { failedHardwareFilters.insert(Self.decombFilterName) }
         else if wasHardware { hwDisabled = true }
         if graphErrorCount >= Self.maxGraphErrors { passthroughLatched = true }
-        EngineLog.emit("[Deinterlace] graph error \(FFmpegErr.text(for: code)), graph dropped (\(graphErrorCount)/\(Self.maxGraphErrors))"
+        EngineLog.emitLazy("[Deinterlace] graph error \(FFmpegErr.text(for: code)), graph dropped (\(graphErrorCount)/\(Self.maxGraphErrors))"
                        + (passthroughLatched ? "; rendering interlaced frames as-is from here" : ""), category: .swPlayback)
         return true
     }
@@ -423,10 +423,10 @@ final class DeinterlaceHardwareWarmup: @unchecked Sendable {
             let op = operation
             let created = BlockingWork.detached(priority: .userInitiated) {
                 let started = DispatchTime.now()
-                EngineLog.emit("[Deinterlace] hardware warm-up started", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] hardware warm-up started", category: .swPlayback)
                 let outcome = await op()
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000_000
-                EngineLog.emit("[Deinterlace] hardware warm-up \(outcome.rawValue) after \(String(format: "%.3f", elapsed))s", category: .swPlayback)
+                EngineLog.emitLazy("[Deinterlace] hardware warm-up \(outcome.rawValue) after \(String(format: "%.3f", elapsed))s", category: .swPlayback)
                 return outcome
             }
             existing = created; return created

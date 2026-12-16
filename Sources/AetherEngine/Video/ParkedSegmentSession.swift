@@ -88,7 +88,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
         do {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         } catch {
-            EngineLog.emit("[SegmentCache] parked directory create failed at \(url.path): \(error)",
+            EngineLog.emitLazy("[SegmentCache] parked directory create failed at \(url.path): \(error)",
                            category: .session)
             return nil
         }
@@ -104,7 +104,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
     /// The adopting session moved what it wanted; the rest goes with the directory.
     func finishAdoption(segments: Int, bytes: Int, frontier: Int) {
         release(removingDirectory: true, reason: nil)
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SegmentCache] adopted \(segments) parked segment(s), \(bytes / (1 << 20)) MiB; "
             + "the producer starts at idx=\(frontier) (AE#1095)",
             category: .session)
@@ -120,7 +120,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
         if fd >= 0 { Darwin.close(fd) }
         if removingDirectory { try? FileManager.default.removeItem(at: segments.directory) }
         if let reason {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[SegmentCache] discarded the parked session (\(segments.files.count) segment(s), "
                 + "\(segments.totalBytes / (1 << 20)) MiB): \(reason) (AE#1095)",
                 category: .session)
@@ -166,7 +166,7 @@ final class ParkedSegmentSessionStore: @unchecked Sendable {
             atexit { ParkedSegmentSessionStore.shared.discard(reason: "the process is exiting") }
         }
         previous?.discard(reason: "replaced by a newer stop")
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SegmentCache] parked \(session.segments.files.count) segment(s), "
             + "\(session.totalBytes / (1 << 20)) MiB, for the next load of the same source (AE#1095)",
             category: .session)

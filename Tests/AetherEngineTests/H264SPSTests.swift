@@ -2,6 +2,12 @@ import XCTest
 @testable import AetherEngine
 
 final class H264SPSTests: XCTestCase {
+    func testSignedOffsetsAllow31LeadingZeros() {
+        var bits = H264SPS.BitReader([0, 0, 0, 1, 0, 0, 0, 0])
+        XCTAssertEqual(bits.se(), 1 << 30)
+        XCTAssertEqual(bits.position, 63)
+    }
+
 
     private func hex(_ s: String) -> [UInt8] {
         var out = [UInt8](); var i = s.startIndex

@@ -138,7 +138,7 @@ extension AetherEngine {
         func scheduleClamp(log: String, clamp: LiveResumeClamp, perform: @escaping @MainActor () async -> Void) {
             Task {
                 guard loadGeneration == loadGen, currentSeekGeneration == seekGen else { return }
-                EngineLog.emit(log, category: .session)
+                EngineLog.emitLazy(log, category: .session)
                 liveResumeClamped.send(clamp)
                 await perform()
             }
@@ -146,7 +146,7 @@ extension AetherEngine {
         switch action {
         case .none:
             if !loadedOptions.clampsLiveResumeToWindow, w.behindLiveSeconds > Self.liveOnlyResumeSnapSeconds {
-                EngineLog.emit("[AetherEngine] live resume clamp deferred to host: behind=\(behind)s window=\(window)", category: .session)
+                EngineLog.emitLazy("[AetherEngine] live resume clamp deferred to host: behind=\(behind)s window=\(window)", category: .session)
             }
         case .edgeSnap:
             scheduleClamp(log: "[AetherEngine] live resume clamp: behind=\(behind)s window=live-only -> edge snap",
@@ -172,7 +172,7 @@ extension AetherEngine {
             liveItemAxisStatedGeneration = host.itemGeneration
             liveItemAxisOffsetGeneration = host.itemGeneration
             liveItemAxisOffsetSeconds = Swift.max(0, stated)
-            EngineLog.emit("[AetherEngine] #454 the playlist this item loaded begins \(String(format: "%.2f", liveItemAxisOffsetSeconds))s into the session, so that is the axis it came up on; stated by the manifest that placed it rather than measured off the cache afterwards", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #454 the playlist this item loaded begins \(String(format: "%.2f", liveItemAxisOffsetSeconds))s into the session, so that is the axis it came up on; stated by the manifest that placed it rather than measured off the cache afterwards", category: .engine)
             return
         }
         guard host.itemGeneration != liveItemAxisOffsetGeneration,
@@ -182,7 +182,7 @@ extension AetherEngine {
         liveItemAxisOffsetGeneration = host.itemGeneration
         liveItemAxisOffsetSeconds = offset
         guard liveItemAxisOffsetSeconds > 0.01 else { return }
-        EngineLog.emit("[AetherEngine] #446 this item's playlist began \(String(format: "%.2f", liveItemAxisOffsetSeconds))s into the session, so its own clock reads that much below the session's; folding it into every conversion for as long as this item is the one playing", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] #446 this item's playlist began \(String(format: "%.2f", liveItemAxisOffsetSeconds))s into the session, so its own clock reads that much below the session's; folding it into every conversion for as long as this item is the one playing", category: .engine)
     }
 
     var liveItemPlacementPending: Bool {
@@ -203,11 +203,11 @@ extension AetherEngine {
         let floor = residentLiveFloorSessionSeconds()
         guard host.seekableEnd > host.seekableStart, let producerFloor = floor else {
             let gap = Self.liveAxisReconstructionGap(itemReportsRange: host.seekableEnd > host.seekableStart, hasProducerFloor: floor != nil) ?? ""
-            EngineLog.emit("[AetherEngine] #446 the reconstruction this replaces had nothing to say yet (\(gap)), so it would have been latched from a later sample", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] #446 the reconstruction this replaces had nothing to say yet (\(gap)), so it would have been latched from a later sample", category: .engine)
             return
         }
         let reconstructed = Self.liveItemAxisOffset(producerFloorSession: producerFloor, itemSeekableStart: host.seekableStart, shift: liveSessionShiftSeconds)
-        EngineLog.emit("[AetherEngine] #446 the reconstruction this replaces would have said \(String(format: "%.2f", reconstructed))s, \(String(format: "%.2f", reconstructed - stated))s off the axis the manifest states", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] #446 the reconstruction this replaces would have said \(String(format: "%.2f", reconstructed))s, \(String(format: "%.2f", reconstructed - stated))s off the axis the manifest states", category: .engine)
     }
 
     nonisolated static func liveAxisReconstructionGap(itemReportsRange: Bool, hasProducerFloor: Bool) -> String? {
@@ -231,7 +231,7 @@ extension AetherEngine {
     func noteLiveItemStart() {
         guard isLive, let host = nativeHost, let session = nativeVideoSession else { return }
         let itemSeconds = host.currentTime
-        EngineLog.emit(Self.liveItemStartAccount(item: host.itemGeneration, itemSeconds: itemSeconds,
+        EngineLog.emitLazy(Self.liveItemStartAccount(item: host.itemGeneration, itemSeconds: itemSeconds,
                                                  heads: session.liveSegmentHeads(atOutputSeconds: itemSeconds + liveItemAxisOffsetSeconds)), category: .engine)
     }
 
@@ -255,7 +255,7 @@ extension AetherEngine {
         if let last = liveRejoinAuditLastEmit, now.timeIntervalSince(last) < 1.0 { return }
         liveRejoinAuditLastEmit = now
         let producer = residentLiveRangeSessionSeconds().map { "\(String(format: "%.2f", $0.lowerBound))..\(String(format: "%.2f", $0.upperBound))s" } ?? "nothing it can state"
-        EngineLog.emit("[AetherEngine] #446 placement audit: item clock \(String(format: "%.2f", nativeClockSeconds))s in item range \(String(format: "%.2f", host.seekableStart))..\(String(format: "%.2f", host.seekableEnd))s, session shift \(String(format: "%.2f", liveSessionShiftSeconds))s + item offset \(String(format: "%.2f", liveItemAxisOffsetSeconds))s -> session \(String(format: "%.2f", currentTime))s; the producer holds \(producer)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] #446 placement audit: item clock \(String(format: "%.2f", nativeClockSeconds))s in item range \(String(format: "%.2f", host.seekableStart))..\(String(format: "%.2f", host.seekableEnd))s, session shift \(String(format: "%.2f", liveSessionShiftSeconds))s + item offset \(String(format: "%.2f", liveItemAxisOffsetSeconds))s -> session \(String(format: "%.2f", currentTime))s; the producer holds \(producer)", category: .engine)
     }
 
     func residentLiveRangeSessionSeconds() -> ClosedRange<Double>? {
@@ -356,7 +356,7 @@ extension AetherEngine {
         }
         lastPublishedLivePlayhead = currentTime
         if clock.isAtLiveEdge != w.isAtEdge {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #104 live edge verdict \(w.isAtEdge ? "AT EDGE" : "BEHIND"): "
                 + "behind=\(String(format: "%.2f", w.behindLiveSeconds))s "
                 + "playhead=\(String(format: "%.2f", currentTime))s "
@@ -395,7 +395,7 @@ extension AetherEngine {
                                              healthyGeneration: self.liveRunwayHealthyGeneration,
                                              alreadyNoted: self.liveThinRunwayNoted) else { return }
             self.liveThinRunwayNoted = true
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #524 the client is running thin: it holds "
                 + "\(String(format: "%.2f", ahead))s of fetched runway, playhead "
                 + "\(String(format: "%.2f", playhead))s against a seekable edge of "
@@ -480,20 +480,20 @@ extension AetherEngine {
     public func seekToLiveEdge(offsetSeconds: Double = 0) async {
         let offset = offsetSeconds.isFinite ? Swift.max(0, offsetSeconds) : 0
         guard isLive, let w = liveWindow else {
-            EngineLog.emit("[AetherEngine] seekToLiveEdge() ignored: no live session (state=\(state), live=\(isLive))",
+            EngineLog.emitLazy("[AetherEngine] seekToLiveEdge() ignored: no live session (state=\(state), live=\(isLive))",
                            category: .engine)
             return
         }
         guard w.windowSeconds != nil else {
             guard let host = nativeHost else {
-                EngineLog.emit("[AetherEngine] seekToLiveEdge() ignored: live-only session with no native item to snap",
+                EngineLog.emitLazy("[AetherEngine] seekToLiveEdge() ignored: live-only session with no native item to snap",
                                category: .engine)
                 return
             }
             let edge = Swift.max(0, host.seekableEnd)
             let floor = Swift.min(edge, Swift.max(0, host.seekableStart))
             let clockTarget = Swift.max(floor, edge - offset)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] live-only edge seek: target=\(String(format: "%.1f", clockTarget)) "
                 + "edge=\(String(format: "%.1f", host.seekableEnd)) offset=\(String(format: "%.1f", offset))",
                 category: .engine)
@@ -501,7 +501,7 @@ extension AetherEngine {
             let seekGen = advanceSeekGeneration()
             await host.seek(to: clockTarget)
             guard loadGeneration == loadGen, currentSeekGeneration == seekGen else {
-                EngineLog.emit("[AetherEngine] live-only edge snap superseded; clock left to the successor", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] live-only edge snap superseded; clock left to the successor", category: .engine)
                 return
             }
             nativeClockSeconds = clockTarget
@@ -520,7 +520,7 @@ extension AetherEngine {
             provider.waitForFirstLiveSegment(timeout: timeout)
         }.value
         let waited = Double(DispatchTime.now().uptimeNanoseconds &- started.uptimeNanoseconds) / 1_000_000_000
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] AE#851 first live window \(ready ? "ready" : "not ready") after "
             + "\(LiveEdgePolicy.seconds(waited))s, before the item was attached", category: .session)
     }

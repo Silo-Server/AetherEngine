@@ -45,7 +45,7 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
         isSeekable = landed >= 0
         if declaresForwardOnly, !isSeekable { ctx.pointee.seekable = 0 }
         if preservesSourcePosition, here > 0, landed >= 0, landed != here {
-            EngineLog.emit("[Demuxer] custom source reported byte \(here) and answered SEEK_SET with \(landed) (axis mismatch)", category: .demux)
+            EngineLog.emitLazy("[Demuxer] custom source reported byte \(here) and answered SEEK_SET with \(landed) (axis mismatch)", category: .demux)
         }
     }
 

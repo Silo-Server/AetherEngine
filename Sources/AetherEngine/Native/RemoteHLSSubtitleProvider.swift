@@ -356,7 +356,7 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         store.noteServed()
         if anchor.pending {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[AetherEngine] #316: subs_\(ordinal) served before the timestamp probe answered, "
                 + "cue time 0 stays at timestamp 0", category: .engine)
         }

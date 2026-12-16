@@ -25,7 +25,7 @@ public extension AetherEngine {
         host.setRecordingSink(writer)
         recordingState = .recording(RecordingProgress(url: url, startedAt: Date(), bytesWritten: 0, durationSeconds: 0))
         startRecordingProgressTimer()
-        EngineLog.emit("[Recording] started route=\(route.rawValue) streams=\(descriptors.count) url=\(url.lastPathComponent)", category: .session)
+        EngineLog.emitLazy("[Recording] started route=\(route.rawValue) streams=\(descriptors.count) url=\(url.lastPathComponent)", category: .session)
     }
 
     /// End the active recording and finalize the output file. Idempotent.
@@ -62,7 +62,7 @@ extension AetherEngine {
             guard let self, self.recordingGeneration == generation else { return }
             if let failure {
                 self.recordingState = .failed(failure)
-                EngineLog.emit("[Recording] failed: \(failure)", category: .session)
+                EngineLog.emitLazy("[Recording] failed: \(failure)", category: .session)
             } else {
                 self.recordingState = .ended(reason)
             }
@@ -79,7 +79,7 @@ extension AetherEngine {
 
     func recordingDidFail(_ failure: RecordingFailure, generation: UInt64) {
         guard activeRecording != nil, generation == recordingGeneration else {
-            EngineLog.emit("[Recording] failure of an earlier recording ignored: \(failure)", category: .session)
+            EngineLog.emitLazy("[Recording] failure of an earlier recording ignored: \(failure)", category: .session)
             return
         }
         (activeRecordingHost as? LiveRecordingHost)?.setRecordingSink(nil)
@@ -87,7 +87,7 @@ extension AetherEngine {
         activeRecording = nil
         stopRecordingProgressTimer()
         recordingState = .failed(failure)
-        EngineLog.emit("[Recording] failed: \(failure)", category: .session)
+        EngineLog.emitLazy("[Recording] failed: \(failure)", category: .session)
     }
 
     func startRecordingProgressTimer() {

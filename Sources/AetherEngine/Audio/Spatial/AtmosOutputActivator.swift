@@ -73,7 +73,7 @@ final class AtmosOutputActivator {
         let ports = outputPortTypes(), takes = Self.routeTakesActivator(outputPortTypes: ports)
         if loggedRouteVerdict != takes {
             loggedRouteVerdict = takes
-            EngineLog.emit("[AtmosOutputActivator] \(takes ? "active" : "off") on route ports=[\(ports.joined(separator: ", "))]", category: .session)
+            EngineLog.emitLazy("[AtmosOutputActivator] \(takes ? "active" : "off") on route ports=[\(ports.joined(separator: ", "))]", category: .session)
         }
         guard takes else { release(); return }
         guard playing else { holdThroughPause(); return }

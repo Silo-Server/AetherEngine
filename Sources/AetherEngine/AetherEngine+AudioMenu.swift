@@ -62,7 +62,7 @@ extension AetherEngine {
         let servedID = Int(session.activeAudioSourceStreamIndex)
         let declared = [AudioRenditionChoice(trackID: servedID, language: primary.language,
                                              name: primary.name, channels: 0)] + alternates
-        EngineLog.emit("[AetherEngine] AE#1049 audio menu: served=\(servedID) alternates=\(alternates.map { "\($0.trackID):\($0.name)" })",
+        EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: served=\(servedID) alternates=\(alternates.map { "\($0.trackID):\($0.name)" })",
                        category: .session)
         audioMenuPickTask = Task { @MainActor [weak self] in
             for await ready in host.$isReady.values where ready { break }
@@ -81,7 +81,7 @@ extension AetherEngine {
             guard !Task.isCancelled, self.currentAVPlayer?.currentItem === item else { return }
             if let served = servedOption,
                item.currentMediaSelection.selectedMediaOption(in: group) != served {
-                EngineLog.emit("[AetherEngine] AE#1049 audio menu: item came up on "
+                EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: item came up on "
                                + "\"\(item.currentMediaSelection.selectedMediaOption(in: group)?.displayName ?? "nil")\", "
                                + "selecting the served \"\(primary.name)\"", category: .session)
                 item.select(served, in: group)
@@ -112,12 +112,12 @@ extension AetherEngine {
             .filter { Self.languageMatches($0.extendedLanguageTag, language ?? "") }.count
         guard let trackID = Self.audioMenuTrackID(selectedName: selectedName, selectedLanguage: language,
                                                   rankInLanguage: rank, declared: declared) else {
-            EngineLog.emit("[AetherEngine] AE#1049 audio menu: pick \"\(selected.displayName)\" lang=\(language ?? "nil") "
+            EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: pick \"\(selected.displayName)\" lang=\(language ?? "nil") "
                            + "matches no declared track, ignored", category: .session)
             return
         }
         guard trackID != servedID else { return }
-        EngineLog.emit("[AetherEngine] AE#1049 audio menu: viewer picked \"\(selected.displayName)\", switching to stream \(trackID)",
+        EngineLog.emitLazy("[AetherEngine] AE#1049 audio menu: viewer picked \"\(selected.displayName)\", switching to stream \(trackID)",
                        category: .session)
         selectAudioTrack(index: trackID)
     }

@@ -146,7 +146,7 @@ extension AetherEngine {
             hdrSentToPanel: nativeVideoSession?.servingMasterPlaylist == true,
             displayShowsHDR: displayShowsHDR, panelAssertedHDR: loadedOptions.panelIsInHDRMode
         ), next != dynamicRangeState else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] dynamicRangeState \(dynamicRangeState) -> \(next) (route=\(videoRoute.rawValue) "
             + "routeFormat=\(routeVideoFormat) videoFormat=\(videoFormat) master=\(nativeVideoSession?.servingMasterPlaylist == true))",
             category: .engine)

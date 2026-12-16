@@ -98,7 +98,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         output = initial; outputOffsetScratch = initial.planes; outputConstScratch = initial.planes.map { UnsafePointer($0) }
         guard let cp = codecpar else { throw BridgeError.codecparAllocFailed }
         encoderCodecpar = cp
-        EngineLog.emit("[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
+        EngineLog.emitLazy("[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
                        + (binaural ? " binaural stereo" : "") + (shapesBed ? " AE#923 shaped (\(shaping?.summary ?? ""))" : "")
                        + " bitRate=\(rate / 1000) kbps codecs=\(hlsCodecs) priming=\(encoderLeadingFrames) frames", category: .session)
     }
@@ -152,14 +152,14 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private func noteFeedFailure(_ error: Error) {
         consecutiveFeedFailures += 1
         if consecutiveFeedFailures == 1 || consecutiveFeedFailures % Self.silentFeedPacketThreshold == 0 {
-            EngineLog.emit("[SpatialAudioBridge] feed failed (\(consecutiveFeedFailures) in a row): \(error)", category: .session)
+            EngineLog.emitLazy("[SpatialAudioBridge] feed failed (\(consecutiveFeedFailures) in a row): \(error)", category: .session)
         }
         if consecutiveFeedFailures >= Self.silentFeedPacketThreshold { reportDecodedNothing("every feed has failed for \(consecutiveFeedFailures) packets") }
     }
     private func reportDecodedNothing(_ reason: String) {
         guard !decodedNothingReported else { return }
         decodedNothingReported = true
-        EngineLog.emit("[SpatialAudioBridge] ERROR: AE#641 \(reason): \(stats.summary)", category: .session)
+        EngineLog.emitLazy("[SpatialAudioBridge] ERROR: AE#641 \(reason): \(stats.summary)", category: .session)
         onDecoderProducedNothing?(stats)
     }
 
@@ -177,7 +177,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         renderHeldBlocks(into: &results); drainSplitter(); encodePending(); flushLFEMeter()
         logLevels(levelMeter.restart())
         let finished = sink.finish(); wrap(finished.packets, into: &results); noteEncodeErrors(finished.errors)
-        if !results.isEmpty { EngineLog.emit("[SpatialAudioBridge] EOF flush emitted \(results.count) tail packet(s)", category: .session) }
+        if !results.isEmpty { EngineLog.emitLazy("[SpatialAudioBridge] EOF flush emitted \(results.count) tail packet(s)", category: .session) }
         return results
     }
 
@@ -216,7 +216,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private func renderHeldBlocks(into results: inout [UnsafeMutablePointer<AVPacket>]) {
         decoder.releaseHeldBlocks()
         do { while let block = try decoder.nextBlock() { stats.framesDecoded += 1; try renderAndEncode(block, into: &results) } }
-        catch { EngineLog.emit("[SpatialAudioBridge] drain of held blocks failed: \(error)", category: .session) }
+        catch { EngineLog.emitLazy("[SpatialAudioBridge] drain of held blocks failed: \(error)", category: .session) }
     }
 
     private func renderAndEncode(_ block: ObjectAudioDecodedBlock, into results: inout [UnsafeMutablePointer<AVPacket>]) throws {
@@ -226,7 +226,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         let rebuilt = placement == nil || block.configurationGeneration != placementGeneration
         if rebuilt {
             flushLFEMeter()
-            EngineLog.emit("[SpatialAudioBridge] object configuration\(placement == nil ? "" : " changed, placement rebuilt"): "
+            EngineLog.emitLazy("[SpatialAudioBridge] object configuration\(placement == nil ? "" : " changed, placement rebuilt"): "
                            + BedLevelMeter.configurationSummary(block.roles), category: .session)
             placement = ObjectAudioPlacement(layout: layout, roles: block.roles); placementGeneration = block.configurationGeneration; gainsDirty = true
         }
@@ -267,7 +267,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             if splitter?.bedRoles != bed.roles || splitter?.folds != bed.folds {
                 drainSplitter(); output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
                 splitter = BedRegression(layout: layout, bedRoles: bed.roles, folds: bed.folds); gainsDirty = true
-                EngineLog.emit("[SpatialAudioBridge] every output from the stream's \(bed.roles.count)-channel presentation, "
+                EngineLog.emitLazy("[SpatialAudioBridge] every output from the stream's \(bed.roles.count)-channel presentation, "
                                + "regressed onto the layout (latency \(BedRegression.latency) frames)", category: .session)
             }
             if gainsDirty { placement!.snapshot(into: &gainSnapshot); splitter!.setGains(gainSnapshot); gainsDirty = false }
@@ -279,7 +279,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         } else {
             if !reportedMissingBed {
                 reportedMissingBed = true
-                EngineLog.emit("[SpatialAudioBridge] WARNING: object presentation without a channel presentation, playing silence until one arrives", category: .session)
+                EngineLog.emitLazy("[SpatialAudioBridge] WARNING: object presentation without a channel presentation, playing silence until one arrives", category: .session)
             }
             for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: block.frameCount) }
             pendingFrames += block.frameCount
@@ -295,7 +295,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         if gap > 0, gap <= Int64(Self.maxSilenceFillFrames) { encodeSilence(frames: Int(gap)); return }
         drainSplitter(); encodePending(); sink.restart(); limiter.reset()
         encoderStartFrame = target; encoderFramesIn = 0
-        EngineLog.emit("[SpatialAudioBridge] encoder re-anchored \(String(format: "%+.3f", Double(gap) / Double(Self.sampleRate))) s off its running position", category: .session)
+        EngineLog.emitLazy("[SpatialAudioBridge] encoder re-anchored \(String(format: "%+.3f", Double(gap) / Double(Self.sampleRate))) s off its running position", category: .session)
     }
 
     private func encodeSilence(frames: Int) {
@@ -337,7 +337,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         guard let line else { return }
         let limited = limiter.takeLimitedFrames()
         let note = limited.frames > 0 ? String(format: "; limiter reduced %d frames, deepest %.1f dB", limited.frames, limited.deepestDB) : ""
-        EngineLog.emit("[SpatialAudioBridge] \(line)\(note)", category: .session)
+        EngineLog.emitLazy("[SpatialAudioBridge] \(line)\(note)", category: .session)
     }
     private func wrap(_ packets: [SpatialBedPacket], into results: inout [UnsafeMutablePointer<AVPacket>]) {
         for p in packets {
@@ -370,7 +370,7 @@ final class SoftwareAPACProducer: SoftwareAudioProducing, @unchecked Sendable {
     private func feed(_ packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
         do { return buffers(from: try bridge.feed(packet: packet)) } catch {
             if loggedFeedError.withLock({ v -> Bool in defer { v = true }; return !v }) {
-                EngineLog.emit("[SWHost] ERROR: object-audio bridge refused a packet (\(error)); later ones are not logged", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] ERROR: object-audio bridge refused a packet (\(error)); later ones are not logged", category: .swPlayback)
             }
             return []
         }

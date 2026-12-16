@@ -156,9 +156,9 @@ final class AudioBridge: @unchecked Sendable {
         else {
             resolvedCh = 2
             if case .refused(let reason) = wideVerdict {
-                EngineLog.emit("[AudioBridge] \(max(containerCh, decoderCh))-channel source cannot keep its width: \(reason). It plays as stereo.", category: .session)
+                EngineLog.emitLazy("[AudioBridge] \(max(containerCh, decoderCh))-channel source cannot keep its width: \(reason). It plays as stereo.", category: .session)
             }
-            EngineLog.emit("[AudioBridge] WARNING: unresolved channel layout (container=\(containerCh), decoder=\(decoderCh)); defaulting to stereo.", category: .session)
+            EngineLog.emitLazy("[AudioBridge] WARNING: unresolved channel layout (container=\(containerCh), decoder=\(decoderCh)); defaulting to stereo.", category: .session)
         }
 
         let shapedCh = self.shaping.isActive ? self.shaping.outputChannels(forSource: resolvedCh) : resolvedCh
@@ -189,7 +189,7 @@ final class AudioBridge: @unchecked Sendable {
             source: sourceSampleRate)
         let nChannels = min(shapedCh, Self.maxEncodedChannels(for: encoderCodecID))
         let encName = avcodec_get_name(encoderCodecID).map { String(cString: $0) } ?? "?"
-        EngineLog.emit("[AudioBridge] init: mode=\(mode.rawValue) encoder=\(encName) srcCodec=\(srcCodecID.rawValue) rate=\(sampleRate) ch=\(resolvedCh)->\(nChannels)"
+        EngineLog.emitLazy("[AudioBridge] init: mode=\(mode.rawValue) encoder=\(encName) srcCodec=\(srcCodecID.rawValue) rate=\(sampleRate) ch=\(resolvedCh)->\(nChannels)"
                        + (self.shaping.isActive ? " shaping=\(self.shaping.summary)" : ""), category: .session)
 
         enc.pointee.sample_rate = sampleRate; enc.pointee.sample_fmt = pcmSampleFmt
@@ -228,7 +228,7 @@ final class AudioBridge: @unchecked Sendable {
         if self.shaping.isActive {
             let stage = AudioShapingStage(shaping: self.shaping, outputFormat: pcmSampleFmt); shapingStage = stage
             if !stage.configure(sampleRate: sampleRate, outputLayout: &enc.pointee.ch_layout, sourceLayout: &inLayout, emit: nil) {
-                EngineLog.emit("[AudioBridge] AE#923 filter graph unavailable; dynamics off", category: .session)
+                EngineLog.emitLazy("[AudioBridge] AE#923 filter graph unavailable; dynamics off", category: .session)
             }
         }
         swrOutFmt = shapingStage?.hasGraph == true ? AV_SAMPLE_FMT_FLT : pcmSampleFmt
@@ -362,7 +362,7 @@ final class AudioBridge: @unchecked Sendable {
                                                             decoderPacketThreshold: decoderPacketThreshold) else { return }
         silentFeedReported = true
         let encoder = avcodec_get_name(outputCodecID).map { String(cString: $0) } ?? "the encoder"
-        EngineLog.emit("[AudioBridge] ERROR: AE#396 produced no encoded audio (mode=\(mode.rawValue), encoder=\(encoder)): \(stats.summary)", category: .session)
+        EngineLog.emitLazy("[AudioBridge] ERROR: AE#396 produced no encoded audio (mode=\(mode.rawValue), encoder=\(encoder)): \(stats.summary)", category: .session)
         if stats.decodedNothing { onDecoderProducedNothing?(stats) }
     }
 
@@ -431,7 +431,7 @@ final class AudioBridge: @unchecked Sendable {
         guard ok else {
             swrReconfigureFailures += 1
             if swrReconfigureFailures == 1 || swrReconfigureFailures % 500 == 0 {
-                EngineLog.emit("[AudioBridge] ERROR: resampler rejected \(frameRate)Hz/\(sf.pointee.ch_layout.nb_channels)ch fmt=\(frameFmtRaw); \(swrReconfigureFailures) dropped", category: .session)
+                EngineLog.emitLazy("[AudioBridge] ERROR: resampler rejected \(frameRate)Hz/\(sf.pointee.ch_layout.nb_channels)ch fmt=\(frameFmtRaw); \(swrReconfigureFailures) dropped", category: .session)
             }
             return false
         }
@@ -439,7 +439,7 @@ final class AudioBridge: @unchecked Sendable {
         if mode == .lossless, !shaping.isActive,
            frameRate != enc.pointee.sample_rate || (av_channel_layout_compare(&sf.pointee.ch_layout, &enc.pointee.ch_layout) != 0
                                                     && !WidePCMLayout.sameSpeakers(&sf.pointee.ch_layout, &enc.pointee.ch_layout)) {
-            EngineLog.emit("[AudioBridge] WARNING: lossless not bit-perfect (\(frameRate)Hz/\(sf.pointee.ch_layout.nb_channels)ch vs \(enc.pointee.sample_rate)Hz/\(enc.pointee.ch_layout.nb_channels)ch)", category: .session)
+            EngineLog.emitLazy("[AudioBridge] WARNING: lossless not bit-perfect (\(frameRate)Hz/\(sf.pointee.ch_layout.nb_channels)ch vs \(enc.pointee.sample_rate)Hz/\(enc.pointee.ch_layout.nb_channels)ch)", category: .session)
         }
         return true
     }

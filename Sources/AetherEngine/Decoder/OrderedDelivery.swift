@@ -65,7 +65,7 @@ final class OrderedDelivery: @unchecked Sendable {
             }
             guard pending.count > stallThreshold else { break }
             if !stallLogPending {
-                EngineLog.emit("[OrderedDelivery] stall guard: ticket \(nextToEmit) never arrived with \(pending.count) frames pending; skipping", category: .swPlayback)
+                EngineLog.emitLazy("[OrderedDelivery] stall guard: ticket \(nextToEmit) never arrived with \(pending.count) frames pending; skipping", category: .swPlayback)
                 stallLogPending = true
             }
             guard let oldest = pending.keys.min(), oldest > nextToEmit else {

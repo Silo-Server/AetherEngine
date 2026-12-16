@@ -206,7 +206,7 @@ final class PersistentHTTP1Transport: @unchecked Sendable {
             case .deliver: return chunk
             case .end:
                 let refusal = head.flatMap { PersistentHTTP1Connection.reuseRefusal($0, advanced) }
-                EngineLog.emit("[HLSVODIngest] AE#732 connection \(connection.label) request \(connection.requestCount) status=\(response.statusCode) \(progress()) \(reused ? "reused" : "fresh")\(refusal.map { ", not reusable: \($0)" } ?? "")", category: .engine, level: .verbose)
+                EngineLog.emitLazy("[HLSVODIngest] AE#732 connection \(connection.label) request \(connection.requestCount) status=\(response.statusCode) \(progress()) \(reused ? "reused" : "fresh")\(refusal.map { ", not reusable: \($0)" } ?? "")", category: .engine, level: .verbose)
                 finish(refusal: refusal); return nil
             case .overLimit:
                 finish(refusal: "body over the \(limit) byte limit", phase: .bodyLimitExceeded)
@@ -230,7 +230,7 @@ final class PersistentHTTP1Transport: @unchecked Sendable {
             }
             guard let decision else { return }
             guard decision.drainable else { finish(refusal: "abandoned mid-body, \(progress())"); return }
-            EngineLog.emit("[HLSVODIngest] AE#732 connection \(connection.label) draining abandoned body, \(progress())", category: .engine)
+            EngineLog.emitLazy("[HLSVODIngest] AE#732 connection \(connection.label) draining abandoned body, \(progress())", category: .engine)
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(PersistentHTTP1Transport.drainDeadline * 1_000_000_000))
                 self.finish(refusal: "drain not done within \(Int(PersistentHTTP1Transport.drainDeadline)) s, \(self.progress())")
@@ -264,7 +264,7 @@ final class PersistentHTTP1Transport: @unchecked Sendable {
             let outcome: (bytes: Int64, abandoned: Bool)? = lock.withLock { guard !released else { return nil }; released = true; return (received, abandoned) }
             guard let outcome else { return }
             if drained, refusal == nil {
-                EngineLog.emit("[HLSVODIngest] AE#732 connection \(connection.label) drained, kept for the next request", category: .engine)
+                EngineLog.emitLazy("[HLSVODIngest] AE#732 connection \(connection.label) drained, kept for the next request", category: .engine)
             }
             if let transport { transport.release(connection, refusal: refusal) } else { connection.retire(reason: refusal ?? "transport gone") }
             if let trace, let originalURL {
@@ -366,7 +366,7 @@ final class PersistentHTTP1Connection: @unchecked Sendable {
         }
         HeldSourceConnection.closeStream(task, session)
         guard task != nil else { return }
-        EngineLog.emit("[HLSVODIngest] AE#732 connection \(label) \(origin) closed after \(count) request\(count == 1 ? "" : "s") reason=\(reason)", category: .engine)
+        EngineLog.emitLazy("[HLSVODIngest] AE#732 connection \(label) \(origin) closed after \(count) request\(count == 1 ? "" : "s") reason=\(reason)", category: .engine)
     }
     static func reuseRefusal(_ head: HeldSourceConnection.ResponseHead, _ framing: Framing) -> String? {
         if case .untilClose = framing { return "body framed by close" }
@@ -389,7 +389,7 @@ final class PersistentHTTP1Connection: @unchecked Sendable {
         }
         if opened {
             task.resume(); if origin.secure { task.startSecureConnection() }
-            EngineLog.emit("[HLSVODIngest] AE#732 connection \(label) open \(origin) protocol=http/1.1", category: .engine)
+            EngineLog.emitLazy("[HLSVODIngest] AE#732 connection \(label) open \(origin) protocol=http/1.1", category: .engine)
         }
         return task
     }

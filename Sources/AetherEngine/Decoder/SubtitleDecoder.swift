@@ -75,10 +75,13 @@ enum SidecarTextFetch {
 /// One-shot decoder for sidecar subtitle files (.srt/.ass/.vtt/.ssa/.sup/.mks).
 enum SubtitleDecoder {
     #if DEBUG
-    private static let validationObserver = OSAllocatedUnfairLock<(@Sendable (URL) -> Void)?>(initialState: nil)
+    private struct ValidationObserver: Sendable {
+        var handler: (@Sendable (URL) -> Void)?
+    }
+    private static let validationObserver = OSAllocatedUnfairLock(initialState: ValidationObserver())
     static var preparedFileValidationObserverForTesting: (@Sendable (URL) -> Void)? {
-        get { validationObserver.withLock { $0 } }
-        set { validationObserver.withLock { $0 = newValue } }
+        get { validationObserver.withLock { $0.handler } }
+        set { validationObserver.withLock { $0.handler = newValue } }
     }
     #endif
 

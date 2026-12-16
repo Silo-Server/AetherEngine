@@ -107,7 +107,7 @@ final class VideoTranscoder: @unchecked Sendable {
         do { outputParameters = try Self.makeOutputParameters(configuration: configuration, record: record) }
         catch { VTCompressionSessionInvalidate(session); throw error }
         self.record = record; self.session = session
-        EngineLog.emit("[Transcode] hardware \(configuration.codec.rawValue) encoder ready: \(configuration.width)x\(configuration.height) \(configuration.isTenBit ? "10" : "8")-bit @\(String(format: "%.2f", configuration.frameRate)) fps, \(configuration.bitRate / 1000) kb/s, record \(outputParameters.pointee.extradata_size) B", category: .session)
+        EngineLog.emitLazy("[Transcode] hardware \(configuration.codec.rawValue) encoder ready: \(configuration.width)x\(configuration.height) \(configuration.isTenBit ? "10" : "8")-bit @\(String(format: "%.2f", configuration.frameRate)) fps, \(configuration.bitRate / 1000) kb/s, record \(outputParameters.pointee.extradata_size) B", category: .session)
     }
 
     deinit {
@@ -182,7 +182,7 @@ final class VideoTranscoder: @unchecked Sendable {
         guard let freshRecord = try? Self.primedConfigurationRecord(session: fresh, configuration: configuration),
               freshRecord == record else {
             VTCompressionSessionInvalidate(fresh)
-            EngineLog.emit("[Transcode] the encoder was invalidated and its replacement writes another configuration record; the session cannot go on", category: .session)
+            EngineLog.emitLazy("[Transcode] the encoder was invalidated and its replacement writes another configuration record; the session cannot go on", category: .session)
             return nil
         }
         let (installed, result, rebuilds) = sync { () -> (Bool, VTCompressionSession?, Int) in
@@ -191,7 +191,7 @@ final class VideoTranscoder: @unchecked Sendable {
         }
         if installed {
             VTCompressionSessionInvalidate(dead)
-            EngineLog.emit("[Transcode] the system invalidated the encoder; rebuilt it with the same record (rebuild \(rebuilds)), the stream goes on from a keyframe", category: .session)
+            EngineLog.emitLazy("[Transcode] the system invalidated the encoder; rebuilt it with the same record (rebuild \(rebuilds)), the stream goes on from a keyframe", category: .session)
         } else {
             VTCompressionSessionInvalidate(fresh)
         }
@@ -219,7 +219,7 @@ final class VideoTranscoder: @unchecked Sendable {
 
     private func noteDroppedFrame(ptsTicks: Int64) {
         sync { forceNextKeyframe = true }
-        EngineLog.emit("[Transcode] the encoder dropped the frame at tick \(ptsTicks); the next one is a keyframe", category: .session)
+        EngineLog.emitLazy("[Transcode] the encoder dropped the frame at tick \(ptsTicks); the next one is a keyframe", category: .session)
     }
 
     private func receive(status: OSStatus, sampleBuffer: CMSampleBuffer?, ptsTicks: Int64, durationTicks: Int64, run frameRun: UInt64) {
@@ -283,7 +283,7 @@ final class VideoTranscoder: @unchecked Sendable {
         guard status == noErr, let session = created else { throw VideoTranscoderError.sessionCreationFailed(status: status) }
         func set(_ key: CFString, _ value: CFTypeRef) {
             let r = VTSessionSetProperty(session, key: key, value: value)
-            if r != noErr { EngineLog.emit("[Transcode] encoder property \(key) not set (\(r))", category: .session, level: .verbose) }
+            if r != noErr { EngineLog.emitLazy("[Transcode] encoder property \(key) not set (\(r))", category: .session, level: .verbose) }
         }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanFalse)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
@@ -410,7 +410,10 @@ final class VideoTranscoder: @unchecked Sendable {
     }
 
     private struct PrimingBox: @unchecked Sendable { var status: OSStatus = -1, description: CMFormatDescription? }
-    private struct PrimedSession: @unchecked Sendable { let configuration: Configuration, session: VTCompressionSession, record: [UInt8], createdAt: TimeInterval }
+    private struct PrimedSession: @unchecked Sendable {
+        let id = UUID()
+        let configuration: Configuration, session: VTCompressionSession, record: [UInt8], createdAt: TimeInterval
+    }
     private struct CapabilityState: @unchecked Sendable { var cache: [String: Bool] = [:], primed: PrimedSession? }
     private static let capabilityState = OSAllocatedUnfairLock(initialState: CapabilityState())
     private static let primedSessionLifetime: TimeInterval = 30
@@ -443,6 +446,17 @@ final class VideoTranscoder: @unchecked Sendable {
             let old = s.primed?.session; s.primed = primed; return old
         }
         if let displaced { VTCompressionSessionInvalidate(displaced) }
+        if let id = primed?.id {
+            // Capture only the ID. A claimed or replaced encoder belongs to its new owner.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + primedSessionLifetime) {
+                let unused = capabilityState.withLockUnchecked { state -> VTCompressionSession? in
+                    guard state.primed?.id == id else { return nil }
+                    defer { state.primed = nil }
+                    return state.primed?.session
+                }
+                if let unused { VTCompressionSessionInvalidate(unused) }
+            }
+        }
         return accepted
     }
 

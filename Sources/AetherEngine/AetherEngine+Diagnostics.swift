@@ -3,7 +3,6 @@ import Darwin.Mach
 import AVFoundation
 
 extension AetherEngine {
-    nonisolated private static let memoryProbeQueue = DispatchQueue(label: "engine.memprobe.avfread", qos: .utility)
 
     /// Presentation evidence from the active local video pipeline without waiting for a frame.
     public func hasRenderedVideoFrame() async -> Bool { await hasRenderedVideoFrame(readSoftwareMetrics: { await $0.loadRenderMetrics() }) }
@@ -116,6 +115,7 @@ extension AetherEngine {
     /// and ThreadCPUSampler when no host log handler, verbose OSLog, or census is observing.
     func startMemoryProbe() {
         memoryProbeTask?.cancel()
+        let memoryProbeQueue = DispatchQueue(label: "engine.memprobe.avfread", qos: .utility)
         let sessionStart = Date()
         HTTPDiscIOReader.resetLifetimeFetchedBytes()
         memoryProbeTask = Task { @MainActor [weak self] in
@@ -132,7 +132,7 @@ extension AetherEngine {
 
                 var ahead = 0.0, behind = 0.0
                 if let item = self.currentAVPlayer?.currentItem {
-                    (ahead, behind) = await AVFoundationOffMain.read(item, on: Self.memoryProbeQueue) { Self.sumBuffer($0) }
+                    (ahead, behind) = await AVFoundationOffMain.read(item, on: memoryProbeQueue) { Self.sumBuffer($0) }
                     if Task.isCancelled { return }
                 }
                 let elapsed = Int(Date().timeIntervalSince(sessionStart)), st = self.nativeVideoSession?.diagnosticStats()
@@ -145,7 +145,7 @@ extension AetherEngine {
                     prefetchFetchedBytes: self.subtitleForwardPrefetchDemuxer?.avioBytesFetched)
                 let swStr = Self.softwareReadAheadFragment(cushionSeconds: self.softwareHost?.displayCushionSeconds, metrics: await self.softwareHost?.loadRenderMetrics())
 
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[AetherEngine] memprobe t=\(elapsed)s rss=\(Self.residentMemoryMB())MB " + vmStr + mallocStr
                     + MallocBlockCensus.probeFragment() + (MallocBlockCensus.isEnabled ? "peakMB=\(MallocBlockCensus.peakSizeInUseMB) " : "")
                     + VMRegionCensus.probeFragment() + "avioFetchedMB=\((st?.avioBytesFetched ?? 0) >> 20) "
@@ -163,7 +163,7 @@ extension AetherEngine {
                     + "frameAhead=\(String(format: "%.2f", self.frameAhead))s prodShift=\(String(format: "%.2f", self.activeProducerShiftSeconds))s "
                     + "hostShift=\(String(format: "%.2f", self.playlistShiftSeconds))s seams=\(self.presentationAxis.seams.count)",
                     category: .engine)
-                if !cpuJustPrimed, let cpu = cpuSampler?.sample() { EngineLog.emit("[AetherEngine] cpuprobe t=\(elapsed)s " + cpu.logFragment(), category: .engine) }
+                if !cpuJustPrimed, let cpu = cpuSampler?.sample() { EngineLog.emitLazy("[AetherEngine] cpuprobe t=\(elapsed)s " + cpu.logFragment(), category: .engine) }
                 self.emitSubtitleResolutionStatements(reason: .tick)
             }
         }

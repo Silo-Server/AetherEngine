@@ -296,7 +296,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let (closed, hasComposer) = sync { (isClosed, composer != nil) }
         guard !closed else { throw VideoDecoderError.decoderClosed }
         guard hasComposer else {
-            EngineLog.emit("[DualLayerVideoDecoder] No composer available; FEL composition disabled", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] No composer available; FEL composition disabled", category: .swPlayback)
             throw VideoDecoderError.composerUnavailable
         }
     }
@@ -345,7 +345,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard let post else { var stale = layers.elPacket; trackedPacketFree(&stale); return }
         if let elPTS = post.elPTS { layers.elPacket?.pointee.pts = elPTS }
         if post.firstReorder {
-            EngineLog.emit("[DualLayerVideoDecoder] enhancement layer is reordered against the base layer; pairing by picture order", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] enhancement layer is reordered against the base layer; pairing by picture order", category: .swPlayback)
         }
         if let elPacket = layers.elPacket {
             if post.engageEL {
@@ -367,10 +367,10 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             case .undetermined: return
             case .fel:
                 isFEL = true; isMEL = false; streamClassified = true
-                EngineLog.emit("[DualLayerVideoDecoder] FEL stream detected; engaging enhancement decoder", category: .swPlayback)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] FEL stream detected; engaging enhancement decoder", category: .swPlayback)
             case .mel:
                 isFEL = false; isMEL = true; streamClassified = true
-                EngineLog.emit("[DualLayerVideoDecoder] MEL stream detected; secondary decoder bypassed, routing Base Layer directly", category: .swPlayback)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] MEL stream detected; secondary decoder bypassed, routing Base Layer directly", category: .swPlayback)
             }
         }
     }
@@ -397,7 +397,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         do {
             try primaryDecoder.open(parameterSets: sets, timeBase: tb) { [weak self] b, pts, hdr10 in self?.handleBaseLayerFrame(baseBuffer: b, pts: pts, hdr10Data: hdr10) }
             let installed = sync { blPS = ps; guard !isClosed, !primaryDecoderInitialized else { return false }; primaryDecoderInitialized = true; return true }
-            if installed { EngineLog.emit("[DualLayerVideoDecoder] primary decoder initialized from in-band parameter sets", category: .swPlayback) }
+            if installed { EngineLog.emitLazy("[DualLayerVideoDecoder] primary decoder initialized from in-band parameter sets", category: .swPlayback) }
             else { primaryDecoder.close() }
         } catch {
             let (first, handler) = sync { () -> (Bool, (@Sendable (Error) -> Void)?) in
@@ -405,7 +405,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 primaryOpenFailure = error; return (true, _onFatalDecodeError)
             }
             guard first else { return }
-            EngineLog.emit("[DualLayerVideoDecoder] failed to open the primary decoder from in-band parameter sets, no video will be produced: \(error)", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] failed to open the primary decoder from in-band parameter sets, no video will be produced: \(error)", category: .swPlayback)
             handler?(error)
         }
     }
@@ -423,11 +423,11 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         do {
             try decoder.open(parameterSets: sets, timeBase: tb) { [weak self] b, pts, _ in self?.handleEnhancementLayerFrame(elBuffer: b, pts: pts) }
             let installed = sync { elPS = ps; guard enhancementDecoder == nil, !isClosed else { return false }; decoder.adoptFeedEpoch(_feedEpoch); enhancementDecoder = decoder; return true }
-            if installed { EngineLog.emit("[DualLayerVideoDecoder] secondary decoder initialized for the enhancement layer", category: .swPlayback) }
+            if installed { EngineLog.emitLazy("[DualLayerVideoDecoder] secondary decoder initialized for the enhancement layer", category: .swPlayback) }
             else { decoder.close() }
         } catch {
             let first = sync { elPS = ps; guard enhancementOpenFailure == nil else { return false }; enhancementOpenFailure = error; return true }
-            if first { EngineLog.emit("[DualLayerVideoDecoder] failed to initialize EL decoder, continuing with the base layer only: \(error)", category: .swPlayback) }
+            if first { EngineLog.emitLazy("[DualLayerVideoDecoder] failed to initialize EL decoder, continuing with the base layer only: \(error)", category: .swPlayback) }
         }
     }
 
@@ -456,7 +456,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 loggedMappingFallback = true; return true
             }
             if shouldLog {
-                EngineLog.emit("[DualLayerVideoDecoder] no mapping-preserving RPU for key=\(key); a bypassed frame carries the composed one",
+                EngineLog.emitLazy("[DualLayerVideoDecoder] no mapping-preserving RPU for key=\(key); a bypassed frame carries the composed one",
                                category: .swPlayback, level: .info)
             }
             return fallback
@@ -531,7 +531,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             reportComposerStalled(reason: "\(episodes - 1) stalls without \(Self.composeHealthyFramesToResetStalls) healthy compositions between")
         } else {
             let ms = Int((composeStallTimeout * 1000).rounded())
-            EngineLog.emit("[DualLayerVideoDecoder] compose stalled: no GPU slot for \(Self.composeStallSlices) waits of \(ms / Self.composeStallSlices) ms; sending frames as the base layer until the GPU frees one",
+            EngineLog.emitLazy("[DualLayerVideoDecoder] compose stalled: no GPU slot for \(Self.composeStallSlices) waits of \(ms / Self.composeStallSlices) ms; sending frames as the base layer until the GPU frees one",
                            category: .swPlayback)
         }
         return true
@@ -542,7 +542,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let r = (composeStalled, composeStallBypassRun)
             composeStalled = false; composeStallBypassRun = 0; return r
         }
-        if was { EngineLog.emit("[DualLayerVideoDecoder] compose resumed after \(run) base-layer frames", category: .swPlayback) }
+        if was { EngineLog.emitLazy("[DualLayerVideoDecoder] compose resumed after \(run) base-layer frames", category: .swPlayback) }
     }
 
     private func noteStalledBypass() {
@@ -568,7 +568,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             if primaryOpenFailure == nil { primaryOpenFailure = error }
             return _onFatalDecodeError
         }
-        EngineLog.emit("[DualLayerVideoDecoder] compose stalled for good (\(reason)); reporting a fatal decode error", category: .swPlayback)
+        EngineLog.emitLazy("[DualLayerVideoDecoder] compose stalled for good (\(reason)); reporting a fatal decode error", category: .swPlayback)
         handler?(error)
     }
 
@@ -624,11 +624,11 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 case .composed:
                     delivery.fulfil(ticket: ticket, epoch: epoch, DeliveredFrame(buffer: fallback, pts: pts, hdr10Data: hdr10Data, dmNAL: metadata.composed))
                 case .baseIntact:
-                    EngineLog.emit("[DualLayerVideoDecoder] compose failed (\(arrived)): pts=\(String(format: "%.3f", pts.seconds))", category: .swPlayback, level: .verbose)
+                    EngineLog.emitLazy("[DualLayerVideoDecoder] compose failed (\(arrived)): pts=\(String(format: "%.3f", pts.seconds))", category: .swPlayback, level: .verbose)
                     let dm = self?.resolveBaseLayerNAL(key: key, metadata: metadata) ?? metadata.baseLayer ?? metadata.composed
                     delivery.fulfil(ticket: ticket, epoch: epoch, DeliveredFrame(buffer: fallback, pts: pts, hdr10Data: hdr10Data, dmNAL: dm))
                 case .baseCorrupted:
-                    EngineLog.emit("[DualLayerVideoDecoder] compose failed after writing began (\(arrived)): pts=\(String(format: "%.3f", pts.seconds)); frame dropped", category: .swPlayback)
+                    EngineLog.emitLazy("[DualLayerVideoDecoder] compose failed after writing began (\(arrived)): pts=\(String(format: "%.3f", pts.seconds)); frame dropped", category: .swPlayback)
                     self?.handleInPlaceCorruption()
                     delivery.skip(ticket: ticket, epoch: epoch)
                 }
@@ -643,7 +643,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let dm: [UInt8]?
             if composed != nil { dm = metadata.composed }
             else {
-                EngineLog.emit("[DualLayerVideoDecoder] compose failed (\(arrived)): pts=\(String(format: "%.3f", pts.seconds))", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] compose failed (\(arrived)): pts=\(String(format: "%.3f", pts.seconds))", category: .swPlayback, level: .verbose)
                 dm = self?.resolveBaseLayerNAL(key: key, metadata: metadata) ?? metadata.baseLayer ?? metadata.composed
             }
             delivery.fulfil(ticket: ticket, epoch: epoch, DeliveredFrame(buffer: SendableBuffer(value: composed ?? fallback.value), pts: pts, hdr10Data: hdr10Data, dmNAL: dm))
@@ -657,7 +657,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let f = !inPlaceOffAfterFault; inPlaceOffAfterFault = true; return f
         }
         if first {
-            EngineLog.emit("[DualLayerVideoDecoder] in-place compose failed on the GPU; composing into the output pool from here on, so a failed frame shows its base layer instead of being dropped", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] in-place compose failed on the GPU; composing into the output pool from here on, so a failed frame shows its base layer instead of being dropped", category: .swPlayback)
         }
     }
 
@@ -671,7 +671,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                                   pts: CMTime, hdr10: Data?, metadata: FrameSideDataRing.DisplayMetadataPayload, arrived: String) -> PairingOutcome {
         noteSettledBaseLayer(key: key)
         guard let params = sideDataRing.removeParams(key: key) else {
-            EngineLog.emit("[DualLayerVideoDecoder] bypass, missing RPU: key=\(key)", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] bypass, missing RPU: key=\(key)", category: .swPlayback, level: .verbose)
             summary.bypassNoRPU += 1
             return .bypass(BypassRequest(ticket: ticket, epoch: epoch, key: key, buffer: base, pts: pts, hdr10Data: hdr10, metadata: metadata, reason: "missing-rpu"))
         }
@@ -687,7 +687,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let clock = _feedEpoch == sampleEpoch ? sampled : nil
             guard !isClosed, !draining else { return (.queued, []) }
             guard isFEL, !isMEL, enhancementDecoder != nil, composer != nil else {
-                EngineLog.emit("[DualLayerVideoDecoder] bypass, single layer: isFEL=\(isFEL), isMEL=\(isMEL), enhDecoder=\(enhancementDecoder != nil)", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] bypass, single layer: isFEL=\(isFEL), isMEL=\(isMEL), enhDecoder=\(enhancementDecoder != nil)", category: .swPlayback, level: .verbose)
                 if isFEL && !isMEL && enhancementDecoder == nil { summary.bypassNoELDecoder += 1 }
                 let k = Self.canonicalKey(pts: pts)
                 return (.bypass(BypassRequest(ticket: nextDeliveryTicket(), epoch: _feedEpoch, key: k, buffer: baseBuffer, pts: pts, hdr10Data: hdr10Data, metadata: sideDataRing.removeDisplayMetadataPayload(key: k), reason: "single-layer")), [])
@@ -699,7 +699,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 for wk in Array(blFrameQueue.keys) { if let w = blFrameQueue[wk] { blFrameQueue[wk]?.deadline = min(w.deadline, pts.seconds) } }
             }
             guard key != Int64.min else {
-                EngineLog.emit("[DualLayerVideoDecoder] bypass, no timestamp: base-layer frame has nothing to pair on", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] bypass, no timestamp: base-layer frame has nothing to pair on", category: .swPlayback, level: .verbose)
                 return (.bypass(BypassRequest(ticket: ticket, epoch: epoch, key: key, buffer: baseBuffer, pts: pts, hdr10Data: hdr10Data, metadata: metadata, reason: "no-pts")), collectDueBypassesAndRearm(clock: clock))
             }
             let absentInAU = takeEnhancementAbsent(key: key)
@@ -707,11 +707,11 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             if let mKey, let elBuffer = elFrameQueue.removeValue(forKey: mKey) {
                 return (pairOrMissingRPU(ticket: ticket, epoch: epoch, key: key, base: baseBuffer, el: elBuffer, pts: pts, hdr10: hdr10Data, metadata: metadata, arrived: "base layer arrived last"), collectDueBypassesAndRearm(clock: clock))
             } else if absentInAU {
-                EngineLog.emit("[DualLayerVideoDecoder] bypass, no enhancement layer in the access unit: key=\(key)", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] bypass, no enhancement layer in the access unit: key=\(key)", category: .swPlayback, level: .verbose)
                 summary.bypassNoELInAU += 1; noteSettledBaseLayer(key: key)
                 return (.bypass(BypassRequest(ticket: ticket, epoch: epoch, key: key, buffer: baseBuffer, pts: pts, hdr10Data: hdr10Data, metadata: metadata, reason: "no-el-in-au")), collectDueBypassesAndRearm(clock: clock))
             }
-            EngineLog.emit("[DualLayerVideoDecoder] queued base layer: pts=\(String(format: "%.3f", pts.seconds)) key=\(key), elCount=\(elFrameQueue.count)", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] queued base layer: pts=\(String(format: "%.3f", pts.seconds)) key=\(key), elCount=\(elFrameQueue.count)", category: .swPlayback, level: .verbose)
             var displaced: BypassRequest?
             if let old = blFrameQueue[key] {
                 displaced = BypassRequest(ticket: old.ticket, epoch: epoch, key: key, buffer: old.buffer, pts: old.pts, hdr10Data: old.side.hdr10Data, metadata: old.side.metadata, reason: "duplicate-key")
@@ -735,19 +735,19 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let key = Self.canonicalKey(pts: pts)
             guard key != Int64.min else { return .queued }
             if settledBlKeys.contains(where: { FrameSideDataRing.isWithinJitter($0, key) }) {
-                EngineLog.emit("[DualLayerVideoDecoder] dropped stale enhancement layer: key=\(key), already settled", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] dropped stale enhancement layer: key=\(key), already settled", category: .swPlayback, level: .verbose)
                 summary.dropStaleEL += 1; return .queued
             }
             let matchingBlKey = blFrameQueue[key] != nil ? key : blFrameQueue.keys.first(where: { FrameSideDataRing.isWithinJitter($0, key) })
             if let mKey = matchingBlKey, let w = blFrameQueue.removeValue(forKey: mKey) {
                 return pairOrMissingRPU(ticket: w.ticket, epoch: _feedEpoch, key: mKey, base: w.buffer, el: elBuffer, pts: w.pts, hdr10: w.side.hdr10Data, metadata: w.side.metadata, arrived: "enhancement layer arrived last")
             }
-            EngineLog.emit("[DualLayerVideoDecoder] queued enhancement layer: pts=\(String(format: "%.3f", pts.seconds)) key=\(key), blCount=\(blFrameQueue.count)", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] queued enhancement layer: pts=\(String(format: "%.3f", pts.seconds)) key=\(key), blCount=\(blFrameQueue.count)", category: .swPlayback, level: .verbose)
             elFrameQueue[key] = elBuffer
             summary.maxObservedSkew = max(summary.maxObservedSkew, max(blFrameQueue.count, elFrameQueue.count))
             if elFrameQueue.count > Self.maxEnhancementLayerQueueFrames {
                 for k in elFrameQueue.keys.sorted().prefix(elFrameQueue.count - Self.maxEnhancementLayerQueueFrames) {
-                    EngineLog.emit("[DualLayerVideoDecoder] pruned enhancement layer: key=\(k)", category: .swPlayback, level: .verbose)
+                    EngineLog.emitLazy("[DualLayerVideoDecoder] pruned enhancement layer: key=\(k)", category: .swPlayback, level: .verbose)
                     elFrameQueue.removeValue(forKey: k); summary.prunedEL += 1
                 }
             }
@@ -780,7 +780,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 lastGood.borrowedRun += 1; summary.borrowedParams += 1
                 rParams = last; rNAL = dmNAL ?? lastGood.dmNAL; rBL = baseLayerNAL ?? lastGood.baseLayerNAL
                 if rRaw == nil { rRaw = lastGood.rawRPU; rIsFEL = lastGood.rawRPUIsFEL }
-                EngineLog.emit("[DualLayerVideoDecoder] RPU missing for key=\(key); reusing the previous frame's parameters (\(lastGood.borrowedRun)/\(Self.maxBorrowedParamsRun))", category: .swPlayback, level: .verbose)
+                EngineLog.emitLazy("[DualLayerVideoDecoder] RPU missing for key=\(key); reusing the previous frame's parameters (\(lastGood.borrowedRun)/\(Self.maxBorrowedParamsRun))", category: .swPlayback, level: .verbose)
             }
         }
         guard rParams != nil || rNAL != nil || rBL != nil || rRaw != nil else { return }
@@ -791,7 +791,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         settledBlKeys.append(key)
         if settledBlKeys.count > Self.settledKeyMemory { settledBlKeys.removeFirst(settledBlKeys.count - Self.settledKeyMemory) }
         for k in elFrameQueue.keys where FrameSideDataRing.isWithinJitter(k, key) {
-            EngineLog.emit("[DualLayerVideoDecoder] dropped stale enhancement layer: key=\(k), base \(key) settled", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] dropped stale enhancement layer: key=\(k), base \(key) settled", category: .swPlayback, level: .verbose)
             elFrameQueue.removeValue(forKey: k); summary.dropStaleEL += 1
         }
     }
@@ -830,7 +830,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             case .heldWall: summary.bypassHeldWall += 1
             case .backstop: summary.bypassBackstop += 1
             }
-            EngineLog.emit("[DualLayerVideoDecoder] bypass, no enhancement layer arrived (\(cause.rawValue)): pts=\(String(format: "%.3f", e.pts.seconds)) key=\(k)", category: .swPlayback, level: .verbose)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] bypass, no enhancement layer arrived (\(cause.rawValue)): pts=\(String(format: "%.3f", e.pts.seconds)) key=\(k)", category: .swPlayback, level: .verbose)
             noteSettledBaseLayer(key: k)
             due.append(BypassRequest(ticket: e.ticket, epoch: _feedEpoch, key: k, buffer: e.buffer, pts: e.pts,
                                      hdr10Data: e.side.hdr10Data, metadata: e.side.metadata, reason: cause.rawValue))
@@ -921,19 +921,19 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let gpuMs = activeComposer?.meanGPUTimeMs
         let line = "[DualLayerVideoDecoder] summary: composed=\(c.composed), composeFailures=\(c.failures), bypassNoELInAU=\(s.bypassNoELInAU), bypassDeadline=\(s.bypassDeadline), bypassHeldWall=\(s.bypassHeldWall), bypassBackstop=\(s.bypassBackstop), bypassNoELDecoder=\(s.bypassNoELDecoder), bypassEndOfStream=\(s.bypassEndOfStream), bypassNoRPU=\(s.bypassNoRPU), mappingFallback=\(c.mappingFallback), staleELDropped=\(s.dropStaleEL), prunedEL=\(s.prunedEL), borrowedParams=\(s.borrowedParams), maxSkew=\(s.maxObservedSkew), peakGpuSlots=\(activeComposer?.takePeakSlotsInUse() ?? 0), poolBuffers=\(activeComposer?.allocatedPoolBuffers ?? 0), inPlaceTotal=\(activeComposer?.inPlaceComposedFrames ?? 0), inPlaceDropped=\(c.inPlaceDropped), bypassComposeStalled=\(c.bypassStalled), bypassQueueWaitMaxMs=\(String(format: "%.1f", c.bypassQueueWaitMaxMs)), deliveryPendingPeak=\(orderedDelivery.takePeakPendingCount()), meanGpuMs=\(gpuMs.map { String(format: "%.1f", $0) } ?? "n/a")"
         let level: EngineLog.Level = c.failures > 0 || c.inPlaceDropped > 0 || c.bypassStalled > 0 ? .info : .verbose
-        EngineLog.emit(line, category: .swPlayback, level: level)
+        EngineLog.emitLazy(line, category: .swPlayback, level: level)
         #if DEBUG
         summarySinkForTesting?(line, level)
         #endif
         if let totalsLine {
-            EngineLog.emit(totalsLine, category: .swPlayback, level: .info)
+            EngineLog.emitLazy(totalsLine, category: .swPlayback, level: .info)
             #if DEBUG
             totalsSinkForTesting?(totalsLine)
             #endif
         }
         if let gpuMs, Self.composeCannotKeepUp(meanGpuMs: gpuMs, frameRate: frameRate),
            sync({ let f = !composeCannotKeepUpWarned; composeCannotKeepUpWarned = true; return f }) {
-            EngineLog.emit("[DualLayerVideoDecoder] compositions cannot keep up with the stream's frame rate: mean GPU time \(String(format: "%.1f", gpuMs)) ms exceeds the frame interval \(String(format: "%.1f", 1000 / (frameRate ?? 1))) ms", category: .swPlayback)
+            EngineLog.emitLazy("[DualLayerVideoDecoder] compositions cannot keep up with the stream's frame rate: mean GPU time \(String(format: "%.1f", gpuMs)) ms exceeds the frame interval \(String(format: "%.1f", 1000 / (frameRate ?? 1))) ms", category: .swPlayback)
         }
         activeComposer?.flushTextureCache()
     }
@@ -964,7 +964,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             orderedDelivery.resetAsync(epoch: _feedEpoch, nextTicket: deliveryNextTicket)
             return (cleared, primaryDecoder, enhancementDecoder)
         }) else { return }
-        if clearedStall { EngineLog.emit("[DualLayerVideoDecoder] compose stall cleared by flush", category: .swPlayback) }
+        if clearedStall { EngineLog.emitLazy("[DualLayerVideoDecoder] compose stall cleared by flush", category: .swPlayback) }
         #if DEBUG
         flushRaceHookForTesting?()
         #endif
@@ -1038,7 +1038,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             orderedDelivery.resetAsync(epoch: _feedEpoch, nextTicket: deliveryNextTicket)
             return (cleared, prevEL)
         }
-        if clearedStall { EngineLog.emit("[DualLayerVideoDecoder] compose stall cleared by close", category: .swPlayback) }
+        if clearedStall { EngineLog.emitLazy("[DualLayerVideoDecoder] compose stall cleared by close", category: .swPlayback) }
         orderedDelivery.barrier(); orderedDelivery.setOnFrame(nil)
         primaryDecoder.close(); el?.close()
         composer?.flush(); composer?.releaseOutputPool()

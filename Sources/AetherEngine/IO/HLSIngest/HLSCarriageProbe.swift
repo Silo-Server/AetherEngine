@@ -25,7 +25,7 @@ enum HLSCarriageProbe {
                 playlistURL: playlistURL, httpHeaders: httpHeaders,
                 advertisesFragmentedMP4OnlyVideo: advertisesFragmentedMP4OnlyVideo, session: session)
         } catch {
-            EngineLog.emit("[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
+            EngineLog.emitLazy("[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
             return .settled(.inconclusive)
         }
     }
@@ -44,7 +44,7 @@ enum HLSCarriageProbe {
                 url: url, httpHeaders: RedirectHeaderPolicy.scoped(httpHeaders, grantedFor: credentialOrigin, sentTo: url),
                 session: session, decryption: decryption)
         } catch {
-            EngineLog.emit("[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
+            EngineLog.emitLazy("[HLSCarriageProbe] carriage probe inconclusive: \(EngineLog.summary(of: error))", category: .engine)
             return .inconclusive
         }
     }

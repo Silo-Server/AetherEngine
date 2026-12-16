@@ -91,7 +91,7 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
             let log = (r != nil && s.attached == 1) || (r == nil && s.missing == 1) || (s.attached + s.missing) % 2400 == 0
             return (r, log ? "\(logPrefix) AV1 Dolby Vision RPU: \(s.attached) frame(s) attached, \(s.missing) without an RPU" + (r.map { " (latest \($0.count) bytes)" } ?? "") : nil)
         }
-        if let msg { EngineLog.emit(msg, category: .swPlayback) }
+        if let msg { EngineLog.emitLazy(msg, category: .swPlayback) }
         return rpu
     }
 

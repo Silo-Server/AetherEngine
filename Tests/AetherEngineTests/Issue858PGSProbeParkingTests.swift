@@ -16,16 +16,22 @@ import AetherLibavformat
 @Suite("PGS tracks parked out of the playback probe")
 struct Issue858PGSProbeParkingTests {
 
-    @Test("only a known PGS subtitle is parked")
+    @Test("Only sparse subtitle streams can skip the playback probe")
     func predicate() {
-        #expect(Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_HDMV_PGS_SUBTITLE,
-                                             codecType: AVMEDIA_TYPE_SUBTITLE))
-        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_DVB_SUBTITLE,
-                                              codecType: AVMEDIA_TYPE_SUBTITLE))
-        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_NONE,
-                                              codecType: AVMEDIA_TYPE_SUBTITLE))
-        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_HDMV_PGS_SUBTITLE,
-                                              codecType: AVMEDIA_TYPE_ATTACHMENT))
+        func parks(_ codec: AVCodecID, width: Int32 = 0, extra: Int32 = 0,
+                   type: AVMediaType = AVMEDIA_TYPE_SUBTITLE) -> Bool {
+            Demuxer.sparseSubtitleNeedsNoProbe(codecID: codec, codecType: type, width: width, extradataSize: extra)
+        }
+        #expect(parks(AV_CODEC_ID_HDMV_PGS_SUBTITLE, width: 1920))
+        #expect(!parks(AV_CODEC_ID_HDMV_PGS_SUBTITLE, type: AVMEDIA_TYPE_ATTACHMENT))
+        for codec in [AV_CODEC_ID_DVB_SUBTITLE, AV_CODEC_ID_DVD_SUBTITLE] {
+            #expect(parks(codec))
+            #expect(!parks(codec, width: 720))
+            #expect(!parks(codec, extra: 1))
+        }
+        #expect(parks(AV_CODEC_ID_WEBVTT))
+        #expect(!parks(AV_CODEC_ID_WEBVTT, extra: 1))
+        #expect(!parks(AV_CODEC_ID_NONE))
     }
 
     @Test("a cue-less PGS track costs the probe nothing")

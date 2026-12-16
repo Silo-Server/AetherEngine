@@ -127,7 +127,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
     private let channels: Int, converterBytesPerFrame: Int, bedFormat: CMAudioFormatDescription, timeBase: AVRational
     private let tap: LazyTapDecoder, lock = NSLock(), input = AudioConverterPacketInput(), shaper: BedShaper?
     private var converter: AudioConverterRef?, _feedEpoch: UInt64 = 0, anchorSeconds: Double?, anchorFrame: Int64 = 0
-    private var producedFrames: Int64 = 0, nextSeconds: Double?, outputStorage: [UInt32], loggedError = false
+    private var producedFrames: Int64 = 0, nextSeconds: Double?, outputStorage: [Float], loggedError = false
     private var shapedOut: [UInt8] = [], packScratchFloat: [Float] = [], packScratchInt32: [Int32] = []
 
     var shapesBed: Bool { shaper != nil }
@@ -165,7 +165,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
         self.layout = layout; self.channels = layout.channelCount; self.converterBytesPerFrame = Int(outDesc.mBytesPerFrame)
         self.bedFormat = bed; self.timeBase = stream.pointee.time_base; self.tap = LazyTapDecoder(stream: stream)
         self.converter = made; self.shaper = builtShaper
-        self.outputStorage = [UInt32](repeating: 0, count: (Self.framesPerPacket * 2 * Int(outDesc.mBytesPerFrame) + 3) / 4)
+        self.outputStorage = [Float](repeating: 0, count: (Self.framesPerPacket * 2 * Int(outDesc.mBytesPerFrame) + 3) / 4)
     }
 
     deinit { if let converter { AudioConverterDispose(converter) } }
@@ -241,17 +241,20 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
             }
             if frames > 0, anchorSeconds != nil {
                 let n = Int(frames), pos = producedFrames; producedFrames += Int64(n)
-                outputStorage.withUnsafeBytes { raw in
+                outputStorage.withUnsafeBufferPointer { samples in
                     if let shaper {
-                        shaper.process(raw.baseAddress!.assumingMemoryBound(to: Float.self), frames: n, position: pos) {
+                        shaper.process(samples.baseAddress!, frames: n, position: pos) {
                             self.emitShaped($0, frames: $1, position: $2 ?? pos, emit: emit)
                         }
-                    } else { emit(UnsafeRawBufferPointer(rebasing: raw.prefix(n * converterBytesPerFrame)), n, ptsFrames(atPosition: pos)) }
+                    } else {
+                        let bytes = UnsafeRawBufferPointer(samples).prefix(n * converterBytesPerFrame)
+                        emit(UnsafeRawBufferPointer(rebasing: bytes), n, ptsFrames(atPosition: pos))
+                    }
                 }
             }
             if status == AudioConverterPacketInput.needMoreInput || (status == noErr && frames == 0) { break }
             if status != noErr {
-                if !loggedError { loggedError = true; EngineLog.emit("[SWHost] ERROR: E-AC-3 JOC decode failed (\(status))", category: .swPlayback) }
+                if !loggedError { loggedError = true; EngineLog.emitLazy("[SWHost] ERROR: E-AC-3 JOC decode failed (\(status))", category: .swPlayback) }
                 break
             }
             if frames < UInt32(capacity) && input.consumed { break }
@@ -320,7 +323,7 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
             decoder.decodeRaw(packet: packet) { appendPacket(bytes: $0, frames: $1, pts: $2, into: &out) }
             if !decodedNothingReported, stats.packetsFedSinceLastEnqueue >= Self.silentFeedPacketThreshold {
                 decodedNothingReported = true
-                EngineLog.emit("[EAC3JOCBedBridge] ERROR: AE#641 decoder produced nothing: \(stats.summary)", category: .session)
+                EngineLog.emitLazy("[EAC3JOCBedBridge] ERROR: AE#641 decoder produced nothing: \(stats.summary)", category: .session)
                 onDecoderProducedNothing?(stats)
             }
             return out
@@ -347,8 +350,8 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     private func appendPacket(bytes: UnsafeRawBufferPointer, frames: Int, pts: Int64, into out: inout [UnsafeMutablePointer<AVPacket>]) {
         guard frames > 0, let base = bytes.baseAddress, bytes.count > 0 else { return }
-        if let next = nextPTS, pts > next { fillGap(from: next, to: pts, into: &out) }
         guard let pkt = makePacket(byteCount: bytes.count, frames: frames, pts: pts, fill: { memcpy($0, base, bytes.count) }) else { return }
+        if let next = nextPTS, pts > next { fillGap(from: next, to: pts, into: &out) }
         nextPTS = pts + Int64(frames); stats.framesDecoded += 1; stats.samplesEnqueued += Int64(frames); stats.packetsFedSinceLastEnqueue = 0
         out.append(pkt)
     }

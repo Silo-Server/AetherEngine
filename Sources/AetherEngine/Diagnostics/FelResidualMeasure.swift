@@ -39,7 +39,7 @@ enum FelResidualMeasure {
                     + "share%=\(s.bandFrac.map { String(format: "%.1f", $0) }.joined(separator: "/"))")
             }
         }
-        EngineLog.emit("[FELMeasure] pts=\(String(format: "%.3f", pts.seconds)) " + parts.joined(separator: " | "), category: .swPlayback)
+        EngineLog.emitLazy("[FELMeasure] pts=\(String(format: "%.3f", pts.seconds)) " + parts.joined(separator: " | "), category: .swPlayback)
     }
 
     private struct Stats {

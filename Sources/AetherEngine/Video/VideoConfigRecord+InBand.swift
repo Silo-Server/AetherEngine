@@ -193,7 +193,7 @@ extension VideoConfigRecord {
         demuxer.seek(to: 0)
 
         guard let vps = sets.vps, let sps = sets.sps, let pps = sets.pps else {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[VideoConfigRecord] in-band parameter-set scan found none: packets=\(videoPackets) bytes=\(bytesRead) "
                 + "vps=\(sets.vps != nil) sps=\(sets.sps != nil) pps=\(sets.pps != nil)",
                 category: .engine
@@ -220,7 +220,7 @@ extension VideoConfigRecord {
             return (oldSize, record.count)
         } ?? nil
         guard let (oldSize, newSize) = installed else { return false }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[VideoConfigRecord] completed hvcC from in-band parameter sets: \(oldSize) B → \(newSize) B",
             category: .engine
         )

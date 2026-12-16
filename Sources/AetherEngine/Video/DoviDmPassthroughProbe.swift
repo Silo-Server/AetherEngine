@@ -105,7 +105,7 @@ final class DoviDmPassthroughProbe: @unchecked Sendable {
             return summary.frames % 120 == 0
         }
 
-        if mode != .off { EngineLog.emit(line, category: .swPlayback); if due { emitSummary() } }
+        if mode != .off { EngineLog.emitLazy(line, category: .swPlayback); if due { emitSummary() } }
         if filePath != nil { appendToFile(json) }
         sink?(frame)
         return frame
@@ -119,7 +119,7 @@ final class DoviDmPassthroughProbe: @unchecked Sendable {
             d.sorted { $0.key < $1.key }.map { "\(prefix)\($0.key)=\($0.value)" }.joined(separator: ",")
         }
         let un = fmt(s.unexpectedFields), nf = fmt(s.normalisedFields), ch = fmt(s.changedFields)
-        EngineLog.emit("[dm-digest] summary frames=\(s.frames) attached=\(s.withAttachment) source=\(s.withSource) pass=\(s.passing) normalised=\(s.normalisedFrames) unreadable=\(s.unreadable) levels{\(fmt(s.levelFrames, prefix: "L"))} cm{\(fmt(s.cmVersions))} unexpected{\(un.isEmpty ? "none" : un)} normalised{\(nf.isEmpty ? "none" : nf)} changed{\(ch.isEmpty ? "none" : ch)}", category: .swPlayback)
+        EngineLog.emitLazy("[dm-digest] summary frames=\(s.frames) attached=\(s.withAttachment) source=\(s.withSource) pass=\(s.passing) normalised=\(s.normalisedFrames) unreadable=\(s.unreadable) levels{\(fmt(s.levelFrames, prefix: "L"))} cm{\(fmt(s.cmVersions))} unexpected{\(un.isEmpty ? "none" : un)} normalised{\(nf.isEmpty ? "none" : nf)} changed{\(ch.isEmpty ? "none" : ch)}", category: .swPlayback)
     }
 
     func flush() {

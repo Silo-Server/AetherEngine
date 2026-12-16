@@ -711,7 +711,7 @@ final class NativeAVPlayerHost {
         self.liveRebufferResumeIssued = false
         if let requested = contract.liveRebufferResumeSeconds, let target = liveRebufferResumeTarget,
            target < requested {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) AE#1168 live rebuffer target "
                 + String(format: "%.2f", requested) + "s lowered to " + String(format: "%.2f", target)
                 + "s: AVPlayer buffers at most " + String(format: "%.1f", contract.forwardBufferDuration)
@@ -739,7 +739,7 @@ final class NativeAVPlayerHost {
         let loadStart = DispatchTime.now()
         loadStartTime = loadStart
 
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) load url=\(url.absoluteString) startPos=\(startPosition.map { String(format: "%.2fs", $0) } ?? "nil") headers=\(httpHeaders.isEmpty ? "none" : "\(httpHeaders.count)")\(declaresHLSPlaylist ? " mime=hls(body)" : "")", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) load url=\(url.absoluteString) startPos=\(startPosition.map { String(format: "%.2fs", $0) } ?? "nil") headers=\(httpHeaders.isEmpty ? "none" : "\(httpHeaders.count)")\(declaresHLSPlaylist ? " mime=hls(body)" : "")", category: .engine)
 
         // First frame on screen, published as `isVideoReadyForDisplay` and stamped for the
         // audio-leads-black-video gap (see `layerReadyObservation`).
@@ -749,7 +749,7 @@ final class NativeAVPlayerHost {
         // item this load is replacing. AVFoundation clears it ~40 ms later and raises it again for
         // the new item, so only CHANGES observed from here on describe this session's picture
         // (`unloadCurrentItem` has already published false).
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sid) layer.isReadyForDisplay=\(playerLayer.isReadyForDisplay) t+0.00s (carried in from the previous item when true)",
             category: .engine
         )
@@ -758,7 +758,7 @@ final class NativeAVPlayerHost {
         ) { [weak self] layer, _ in
             let ready = layer.isReadyForDisplay
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1_000_000_000
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sid) layer.isReadyForDisplay=\(ready) t+\(String(format: "%.2f", elapsed))s",
                 category: .engine
             )
@@ -890,14 +890,14 @@ final class NativeAVPlayerHost {
             }
             let nsErr = item.error as NSError?
             let errSuffix = nsErr.map { " err=\($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? ""
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.status=\(statusStr)\(errSuffix)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.status=\(statusStr)\(errSuffix)", category: .engine)
 
             // On .failed: dump track FourCCs (hev1 vs hvc1 rejection, dvhe vs dvh1) and full NSError chain.
             // On .readyToPlay: dump audio CMAudioFormatDescription (channel layout tag diagnoses FLAC-bridge downmix vs route downmix).
             if item.status == .failed {
                 if let nsErr = nsErr,
                    let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
-                    EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.error.underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
+                    EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.error.underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
                 }
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionID == sid else { return }
@@ -921,7 +921,7 @@ final class NativeAVPlayerHost {
                     self.isReady = true
                     // Re-assert play() if the replaceCurrentItem swap swallowed it (playIntent latch).
                     if self.playIntent, self.avPlayer.timeControlStatus == .paused {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[NativeAVPlayerHost] #\(self.sessionID) readyToPlay with play intent "
                             + "but player parked (swallowed play() during item swap); re-issuing play()",
                             category: .engine
@@ -960,7 +960,7 @@ final class NativeAVPlayerHost {
 
         rateObservation = avPlayer.observe(\.rate, options: []) { [weak self] player, _ in
             let rate = player.rate
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) rate=\(rate)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) rate=\(rate)", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 self.rate = rate
@@ -992,7 +992,7 @@ final class NativeAVPlayerHost {
             let waitingReason = player.reasonForWaitingToPlay?.rawValue
             let reason = waitingReason ?? "-"
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - (self?.loadStartTime ?? DispatchTime.now()).uptimeNanoseconds) / 1_000_000_000
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) timeControlStatus=\(statusStr) reason=\(reason) t+\(String(format: "%.2f", elapsed))s", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) timeControlStatus=\(statusStr) reason=\(reason) t+\(String(format: "%.2f", elapsed))s", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 // AE#287: swallow the pause AVPlayer takes while a premature-end recovery re-seeks.
@@ -1064,7 +1064,7 @@ final class NativeAVPlayerHost {
         ) { [weak self] notification in
             let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             let suffix = err.map { " \($0.domain)/\($0.code) '\($0.localizedDescription)'" } ?? ""
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) failedToPlayToEndTime\(suffix)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) failedToPlayToEndTime\(suffix)", category: .engine)
             // Capture only Sendable values (sid: Int, desc: String) across the actor hop; reach the item via
             // self.playerItem on the main actor (the notification/item are non-Sendable). The sid==sessionID
             // guard rejects a stale notification from a since-replaced session.
@@ -1090,7 +1090,7 @@ final class NativeAVPlayerHost {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) playbackStalled", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) playbackStalled", category: .engine)
             // #93 residual: the engine opens its spurious-pause recovery window on every stall.
             // Delivered on .main (queue: .main above), so assert MainActor to reach @MainActor state.
             MainActor.assumeIsolated {
@@ -1118,7 +1118,7 @@ final class NativeAVPlayerHost {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) didPlayToEndTime", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) didPlayToEndTime", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 // AE#287: AVPlayer ends a VOD the moment its video renderer runs dry, even with the
@@ -1155,7 +1155,7 @@ final class NativeAVPlayerHost {
                 let intent = (self.prematureEndRecoveryInFlight || !ready)
                     ? old
                     : Self.playIntentAfterRateChange(reason: reason, rate: rate, current: old)
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(sid) rate change reason=\(reason?.rawValue ?? "nil") "
                     + "rate=\(rate) ready=\(ready) play intent \(old) -> \(intent)",
                     category: .engine
@@ -1210,12 +1210,12 @@ final class NativeAVPlayerHost {
                     case "duration":   detail = "seconds=\(try await asset.load(.duration).seconds)"
                     default: continue
                     }
-                    EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) ok url=\(urlStr) \(detail)", category: .engine)
+                    EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) ok url=\(urlStr) \(detail)", category: .engine)
                 } catch {
                     let nsErr = error as NSError
-                    EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) failed: \(nsErr.domain)/\(nsErr.code) '\(nsErr.localizedDescription)' url=\(urlStr)", category: .engine)
+                    EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) failed: \(nsErr.domain)/\(nsErr.code) '\(nsErr.localizedDescription)' url=\(urlStr)", category: .engine)
                     if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
-                        EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
+                        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.load(\(key)) underlying=\(underlying.domain)/\(underlying.code) '\(underlying.localizedDescription)'", category: .engine)
                     }
                     // Dump partial track info even on failure: DrHurt's -1008 stall still surfaces the FourCC (hev1 vs hvc1, dvhe vs dvh1).
                     await Self.dumpAssetTracks(asset, sid: sid, reason: "asset.load(\(key)).failed")
@@ -1232,7 +1232,7 @@ final class NativeAVPlayerHost {
             // session that placed nothing. `startPosition` is an ITEM-axis anchor, while a live
             // host only ever sees the published clock (item + shift), so a live anchor that is not
             // nil is the one shape where those two axes can be confused.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sid) mount seek: item axis "
                 + String(format: "%.2f", startPosition ?? 0) + "s "
                 + "(startPosition=\(startPosition.map { String(format: "%.2f", $0) } ?? "nil"), "
@@ -1320,7 +1320,7 @@ final class NativeAVPlayerHost {
             availability: softwarePathAvailability?()
         ) else { return false }
         let at = position.isFinite ? String(format: "%.2f", position) + "s" : "an unreadable position"
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) #561 AVPlayer refused the media "
             + "(\(nsError?.domain ?? "?")/\(nsError?.code ?? 0)) at \(at); handing the session to the "
             + "engine's own decoder instead of surfacing: \(desc)",
@@ -1421,7 +1421,7 @@ final class NativeAVPlayerHost {
             return
         }
         if route == .confirmStartupEndFailure, startupEndConfirmItem == ObjectIdentifier(item) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) failedToPlayToEndTime again before the first frame; "
                 + "the running confirmation decides it", category: .engine)
             return
@@ -1450,7 +1450,7 @@ final class NativeAVPlayerHost {
             // Stash the message and stay silent; the gate polls item state and reloads the master /
             // falls back to media / surfaces a terminal error itself. Publishing here would race it.
             lastSuppressedStartupFailure = desc
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) startup failure (code=\(code.map(String.init) ?? "?")) "
                 + "held by the readiness gate"
                 + (displayRejectionCode(of: item).map { ", a display refusal (code=\($0))" } ?? "")
@@ -1458,13 +1458,13 @@ final class NativeAVPlayerHost {
                 category: .engine)
         case .originRefusal:
             let nsError = failureError
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) origin refused the native mount "
                 + "(\(nsError?.domain ?? "?")/\(nsError?.code ?? 0)); handing the session to the live ingest (AE#363)",
                 category: .engine)
             remoteHLSOriginRefused = true
         case .displayRejection(let rejection):
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) startup .failed is a master rejection "
                 + "(code=\(rejection)); signalling engine for media fallback instead of surfacing",
                 category: .engine)
@@ -1473,7 +1473,7 @@ final class NativeAVPlayerHost {
                                                        domain: failureError?.domain)
         case .stereoRefusal:
             stereoRefusalFallbackArmed = false
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) startup .failed on a 3D session "
                 + "(code=\(code.map(String.init) ?? "?")); handing it to the engine to rebuild in 2D: \(desc)",
                 category: .engine)
@@ -1501,7 +1501,7 @@ final class NativeAVPlayerHost {
         let id = ObjectIdentifier(item)
         startupEndConfirmItem = id
         let countAtFailure = endFailureCount
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) failedToPlayToEndTime before the first frame; "
             + "confirming before it is treated as a startup failure: \(desc)",
             category: .engine)
@@ -1516,7 +1516,7 @@ final class NativeAVPlayerHost {
             defer { if self.startupEndConfirmItem == id { self.startupEndConfirmItem = nil } }
             guard self.failureConfirmToken == token, self.playerItem === item else { return }
             if self.hasEverPlayed || self.avPlayer.timeControlStatus == .playing {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(self.sessionID) startup end failure cleared: player recovered",
                     category: .engine)
                 return
@@ -1524,14 +1524,14 @@ final class NativeAVPlayerHost {
             if item.presentationSize != .zero {
                 // A death after the frame was counted already, and one count is enough.
                 guard self.endFailureCount == countAtFailure else { return }
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(self.sessionID) startup end failure reached a frame but no "
                     + "motion; counting it for the item revive", category: .engine)
                 self.endFailureCount += 1
                 return
             }
             let route = self.classifyStartupFailure(of: item, error: error)
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(self.sessionID) startup end failure confirmed without a frame; "
                 + "handled as a startup failure (\(route))", category: .engine)
             self.actOnStartupFailure(desc, item: item, route: route, error: error)
@@ -1545,7 +1545,7 @@ final class NativeAVPlayerHost {
     /// Defer and confirm: clear if .playing or the clock advanced, surface if both stopped.
     private func confirmFailureAfterPlayback(_ desc: String, item: AVPlayerItem, token: Int) {
         let clockAtFailure = renderedTime
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) item.status=.failed after playback established "
             + "(tcs=\(avPlayer.timeControlStatus.rawValue) clock=\(String(format: "%.2f", clockAtFailure))); "
             + "deferring possibly-spurious failure: \(desc)",
@@ -1562,7 +1562,7 @@ final class NativeAVPlayerHost {
                 clockAtFailure: clockAtFailure,
                 clockNow: self.renderedTime
             ) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(self.sessionID) deferred failure confirmed: player stopped "
                     + "(tcs=\(self.avPlayer.timeControlStatus.rawValue) "
                     + "clock=\(String(format: "%.2f", self.renderedTime)))",
@@ -1572,7 +1572,7 @@ final class NativeAVPlayerHost {
                 self.failure = Self.itemFailureInfo(desc: desc, itemError: item.error,
                                                     relayRefusalCode: self.upstreamTrustRefusal?())
             } else {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(self.sessionID) deferred failure cleared: player recovered "
                     + "(tcs=\(self.avPlayer.timeControlStatus.rawValue) "
                     + "clock=\(String(format: "%.2f", self.renderedTime)) advanced=\(advanced))",
@@ -1914,7 +1914,7 @@ final class NativeAVPlayerHost {
         liveRebufferResumeIssued = true
         // #436: the session's speed lives in `defaultRate`, as for the join.
         let rate = avPlayer.defaultRate != 0 ? avPlayer.defaultRate : 1.0
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) AE#1168 live rebuffer: resuming at rate \(rate) "
             + "(buffer ahead " + String(format: "%.2f", ahead) + "s, target "
             + String(format: "%.2f", target) + "s)",
@@ -1968,7 +1968,7 @@ final class NativeAVPlayerHost {
                 // was never armed on that path. One per load, because a hold has one such ending.
                 if !self.liveJoinNoDecisionLogged {
                     self.liveJoinNoDecisionLogged = true
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[NativeAVPlayerHost] #\(self.sessionID) "
                         + Self.liveJoinDecisionAbandoned(
                             afterSeconds: Self.secondsSince(probeStart),
@@ -1993,13 +1993,13 @@ final class NativeAVPlayerHost {
                 if let line = Self.liveJoinNotReadyRefusal(reading: reading) {
                     if !self.liveJoinNotReadyLogged {
                         self.liveJoinNotReadyLogged = true
-                        EngineLog.emit("[NativeAVPlayerHost] #\(self.sessionID) " + line, category: .engine)
+                        EngineLog.emitLazy("[NativeAVPlayerHost] #\(self.sessionID) " + line, category: .engine)
                     }
                 } else if !self.liveJoinThinBufferLogged {
                     // The cushion, not the decision, is what a later report needs: it separates a join
                     // waiting on AVPlayer's rate estimate from one genuinely starved at the edge.
                     self.liveJoinThinBufferLogged = true
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[NativeAVPlayerHost] #\(self.sessionID) AE#440 live join: leaving the "
                         + "stall-avoidance wait alone (buffer ahead "
                         + String(format: "%.2f", reading.aheadSeconds)
@@ -2029,7 +2029,7 @@ final class NativeAVPlayerHost {
             // #436: `defaultRate` is where the session's speed lives; a resume window must not silently
             // return a live join to 1.0 when the host is running at another rate.
             let rate = self.avPlayer.defaultRate != 0 ? self.avPlayer.defaultRate : 1.0
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(self.sessionID) AE#440 live join: cutting the stall-avoidance "
                 + "wait short at rate \(rate) (buffer ahead "
                 + String(format: "%.2f", reading.aheadSeconds) + "s)",
@@ -2105,7 +2105,7 @@ final class NativeAVPlayerHost {
             // refusal's own `empty=false` one line above it. A reading that was never taken has to say so.
             var last: LiveJoinBufferReading?
             func account(_ outcome: LiveJoinHoldOutcome) {
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(sid) "
                     + Self.liveJoinHoldAccount(outcome: outcome,
                                                standingSeconds: Self.secondsSince(startedAt),
@@ -2464,7 +2464,7 @@ final class NativeAVPlayerHost {
     /// finish. Idempotent, and cleared per load in `unloadCurrentItem`.
     func markEndOfMediaReached() {
         guard !didReachEnd else { return }
-        EngineLog.emit("[NativeAVPlayerHost] #\(sessionID) synthesized end-of-media (tail park, #169)", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sessionID) synthesized end-of-media (tail park, #169)", category: .engine)
         didReachEnd = true
     }
 
@@ -2525,7 +2525,7 @@ final class NativeAVPlayerHost {
         // Same axis the next check compares it on.
         lastPrematureEndRecoveryPlayhead = judgedPlayhead
         prematureEndRecoveryInFlight = true
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) AE#287 premature end: playhead="
             + "\(String(format: "%.3f", playhead))s duration=\(String(format: "%.3f", duration))s "
             + "seekableEnd=\(String(format: "%.3f", seekEnd ?? -1))s "
@@ -2547,7 +2547,7 @@ final class NativeAVPlayerHost {
             prematureEndRecoveryInFlight = false
             waitingReason = avPlayer.reasonForWaitingToPlay
             timeControlStatus = avPlayer.timeControlStatus
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) AE#287 re-seek "
                 + (outcome == .yield
                     ? "superseded by a newer seek; leaving the transport to it"
@@ -2561,7 +2561,7 @@ final class NativeAVPlayerHost {
         guard playIntent else {
             prematureEndRecoveryInFlight = false
             timeControlStatus = avPlayer.timeControlStatus
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sessionID) AE#287 re-seeked; staying paused for the viewer",
                 category: .engine)
             return true
@@ -2571,7 +2571,7 @@ final class NativeAVPlayerHost {
         waitingReason = avPlayer.reasonForWaitingToPlay
         timeControlStatus = avPlayer.timeControlStatus
         let resumedAt = await prematureEndReading().playhead
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sessionID) AE#287 resumed: rate=\(avPlayer.rate) "
             + "t=\(String(format: "%.3f", resumedAt))s",
             category: .engine)
@@ -2672,7 +2672,7 @@ final class NativeAVPlayerHost {
                             }
                         }
                     }
-                    EngineLog.emit("[NativeAVPlayerHost] seek completion target=\(String(format: "%.2f", seconds)) actual=\(String(format: "%.2f", actual)) finished=\(finished) landed=\(landed) current=\(gen == self.seekGeneration)", category: .engine)
+                    EngineLog.emitLazy("[NativeAVPlayerHost] seek completion target=\(String(format: "%.2f", seconds)) actual=\(String(format: "%.2f", actual)) finished=\(finished) landed=\(landed) current=\(gen == self.seekGeneration)", category: .engine)
                     if resumeGuard.claim() { cont.resume(returning: landed) }
                 }
             }
@@ -2816,7 +2816,7 @@ final class NativeAVPlayerHost {
             self.retiringDiagnostics.removeValue(forKey: id)
             if !complete, !self.reportedIncompleteRetirement {
                 self.reportedIncompleteRetirement = true
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] retirement diagnostics backlogged; retaining last observed counters (final totals incomplete)",
                     category: .engine)
             }
@@ -2832,7 +2832,7 @@ final class NativeAVPlayerHost {
         // Cancellation fences future completions, but cannot interrupt this delivery already on-stack.
         func emit(_ line: String) -> Bool {
             guard isCurrent() else { return false }
-            EngineLog.emit(line, category: .engine)
+            EngineLog.emitLazy(line, category: .engine)
             return isCurrent()
         }
         for event in reader.newErrors(in: snapshot) {
@@ -2933,7 +2933,7 @@ final class NativeAVPlayerHost {
             videoHealthSummaryAt = now
             let phase = action?.rawValue ?? (recovered ? "resumed" : "sample")
             let reason = !isVideoReadyForDisplay ? "layer_unready" : (frozenOutput || stalled ? "output_stalled" : "none")
-            EngineLog.emit("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoFrameProgress.samples) attempt=\(videoPresentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
+            EngineLog.emitLazy("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoFrameProgress.samples) attempt=\(videoPresentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
         }
         if let action, sessionContract.nativeVideoFrameRecovery {
             if stalled { videoFrameProgress.beginRecovery() }
@@ -2970,7 +2970,7 @@ final class NativeAVPlayerHost {
             output.suppressesPlayerRendering = false
             item.add(output)
             diagnosticVideoOutput = output
-            EngineLog.emit("[NativeVideoFrames] event=attached sid=\(session) kind=decoded_output", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=attached sid=\(session) kind=decoded_output", category: .engine)
         }
         guard let output = diagnosticVideoOutput else { return true }
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
@@ -2981,7 +2981,7 @@ final class NativeAVPlayerHost {
            displayTime.isNumeric { frame = displayTime.seconds }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
         if let previous = videoFrameSampleAt, now - previous > 0.25 {
-            EngineLog.emit("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - previous)) kind=sampling_delay", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - previous)) kind=sampling_delay", category: .engine)
             videoFrameProgress.reset()
         }
         videoFrameSampleAt = now
@@ -2994,15 +2994,15 @@ final class NativeAVPlayerHost {
             case .began(let a, let c): phase = "gap"; age = a; advance = c
             case .ended(let a): phase = "resumed"; age = a; advance = 0
             }
-            EngineLog.emit("[NativeVideoFrames] event=\(phase) sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", videoFrameProgress.frameTime ?? 0)) age=\(String(format: "%.3f", age)) clockAdvance=\(String(format: "%.3f", advance)) samples=\(videoFrameProgress.samples) kind=decoded_output", category: .engine)
+            EngineLog.emitLazy("[NativeVideoFrames] event=\(phase) sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", videoFrameProgress.frameTime ?? 0)) age=\(String(format: "%.3f", age)) clockAdvance=\(String(format: "%.3f", advance)) samples=\(videoFrameProgress.samples) kind=decoded_output", category: .engine)
         }
         if videoFrameSummaryAt == nil { videoFrameSummaryAt = now }
         if now - (videoFrameSummaryAt ?? now) >= 5 {
             videoFrameSummaryAt = now
             if let frame = videoFrameProgress.frameTime, let age = videoFrameProgress.age(at: now) {
-                EngineLog.emit("[NativeVideoFrames] event=sample sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", frame)) age=\(String(format: "%.3f", age)) clockAdvance=0.000 samples=\(videoFrameProgress.samples) kind=decoded_output", category: .engine)
+                EngineLog.emitLazy("[NativeVideoFrames] event=sample sid=\(session) clock=\(String(format: "%.3f", currentTime)) frame=\(String(format: "%.3f", frame)) age=\(String(format: "%.3f", age)) clockAdvance=0.000 samples=\(videoFrameProgress.samples) kind=decoded_output", category: .engine)
             } else {
-                EngineLog.emit("[NativeVideoFrames] event=unavailable sid=\(session) kind=decoded_output", category: .engine)
+                EngineLog.emitLazy("[NativeVideoFrames] event=unavailable sid=\(session) kind=decoded_output", category: .engine)
             }
         }
         return true
@@ -3122,11 +3122,11 @@ final class NativeAVPlayerHost {
     // type) so the AVAsset/AVAssetTrack reads stay on the main actor.
     private static func dumpAssetTracks(_ asset: AVAsset, sid: Int, reason: String) async {
         if let urlAsset = asset as? AVURLAsset {
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.url=\(urlAsset.url.absoluteString) (\(reason))", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.url=\(urlAsset.url.absoluteString) (\(reason))", category: .engine)
         }
         let tracks = (try? await asset.load(.tracks)) ?? []
         if tracks.isEmpty {
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.tracks empty (\(reason))", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.tracks empty (\(reason))", category: .engine)
             return
         }
         for track in tracks {
@@ -3142,7 +3142,7 @@ final class NativeAVPlayerHost {
             }
             let enabled = (try? await track.load(.isEnabled)) ?? false
             let playable = (try? await track.load(.isPlayable)) ?? false
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) asset.track type=\(track.mediaType.rawValue) codec='\(fourcc)' enabled=\(enabled) playable=\(playable)\(extra) (\(reason))", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) asset.track type=\(track.mediaType.rawValue) codec='\(fourcc)' enabled=\(enabled) playable=\(playable)\(extra) (\(reason))", category: .engine)
         }
     }
 
@@ -3150,14 +3150,14 @@ final class NativeAVPlayerHost {
     private static func dumpPlayerItemTracks(_ item: AVPlayerItem, sid: Int) async {
         // Whether AVPlayer may spatialize (virtualize) multichannel audio on this item: one of the
         // candidates when a bed's heights come out of the floor speakers.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sid) item.allowedAudioSpatializationFormats="
             + "\(spatializationFormatsName(item.allowedAudioSpatializationFormats)) (readyToPlay)",
             category: .engine
         )
         let tracks = item.tracks
         if tracks.isEmpty {
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.tracks empty (readyToPlay)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.tracks empty (readyToPlay)", category: .engine)
             return
         }
         for itemTrack in tracks {
@@ -3182,7 +3182,7 @@ final class NativeAVPlayerHost {
             } else {
                 continue
             }
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sid) item.\(trackLabel) codec='\(fourcc)' "
                 + "enabled=\(itemTrack.isEnabled)\(extra) (readyToPlay)",
                 category: .engine
@@ -3225,7 +3225,7 @@ final class NativeAVPlayerHost {
             case .settled(let verdict):
                 self.publishCarriageProbeVerdict(verdict, sid: sid, from: "playlist")
             case .needsSegmentHead(let segmentURL, let segmentKey):
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(sid) carriage probe: the playlists cannot settle this one, "
                     + "so the segment head waits for readyToPlay rather than compete with the mount (#296)",
                     category: .engine
@@ -3237,7 +3237,7 @@ final class NativeAVPlayerHost {
                     // #334: readiness is not coming. Deferring existed so the read would not compete
                     // with the mount, and a mount that has not settled in 20 s is not competing for
                     // anything; giving up here is what left the source unjudged and the session silent.
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[NativeAVPlayerHost] #\(sid) carriage probe: readyToPlay never arrived, "
                         + "reading the segment head anyway rather than leaving the source unjudged (#334)",
                         category: .engine
@@ -3270,7 +3270,7 @@ final class NativeAVPlayerHost {
             armed: ingestFallbackArmed,
             alreadyRejected: remoteHLSVideoCarriageRejected
         ) {
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[NativeAVPlayerHost] #\(sid) carriage probe: \(verdict) from \(source) evidence; "
                 + "rerouting without waiting for readyToPlay (#334)",
                 category: .engine
@@ -3280,7 +3280,7 @@ final class NativeAVPlayerHost {
             remoteHLSVideoCarriageRejected = true
             return
         }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sid) carriage probe: \(verdict) from \(source) evidence (#293)",
             category: .engine
         )
@@ -3342,7 +3342,7 @@ final class NativeAVPlayerHost {
                     return
                 case .fail:
                     let message = RemoteHLSReadinessDeadline.failureMessage(budgetSeconds: budgetSeconds)
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[NativeAVPlayerHost] #\(sid) readiness deadline: no track, no readiness and no "
                         + "failure in \(Int(budgetSeconds.rounded()))s; surfacing a terminal state (#334)",
                         category: .engine
@@ -3389,7 +3389,7 @@ final class NativeAVPlayerHost {
                     break
                 case .disarm:
                     self.carriageProbeTask?.cancel()
-                    EngineLog.emit(
+                    EngineLog.emitLazy(
                         "[NativeAVPlayerHost] #\(sid) carriage watchdog disarmed "
                         + "(videoTracks=\(videoTrackCount) "
                         + "presentationSize=\(Int(presentationSize.width))x\(Int(presentationSize.height)) "
@@ -3400,7 +3400,7 @@ final class NativeAVPlayerHost {
                 case .fire:
                     if evidence == .transportStreamHEVC {
                         let saved = watchdog.remainingGraceSeconds(tickInterval: Self.carriageWatchdogTickSeconds)
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[NativeAVPlayerHost] #\(sid) the source's own PMT declares HEVC in MPEG-TS, "
                             + "so AVPlayer will build no video track; rerouting "
                             + "\(String(format: "%.1f", saved))s before the watchdog grace would have "
@@ -3408,7 +3408,7 @@ final class NativeAVPlayerHost {
                             category: .engine
                         )
                     } else {
-                        EngineLog.emit(
+                        EngineLog.emitLazy(
                             "[NativeAVPlayerHost] #\(sid) master advertises video "
                             + "(\(variants.count) variant(s)) but AVPlayer built no video track and presents "
                             + "no picture after grace; "
@@ -3454,7 +3454,7 @@ final class NativeAVPlayerHost {
             if detectedVideoDescription != description { detectedVideoDescription = description }
             if detectedVideoFormat != fmt {
                 detectedVideoFormat = fmt
-                EngineLog.emit(
+                EngineLog.emitLazy(
                     "[NativeAVPlayerHost] #\(sessionID) item videoFormat=\(fmt) "
                     + "subType='\(fourccString(subType))' transfer=\(transfer ?? "nil") "
                     + "rate=\(rate.map { String(format: "%.3f", $0) } ?? "nil")",
@@ -3497,7 +3497,7 @@ final class NativeAVPlayerHost {
     /// Dump item.tracks on .failed (FourCC per track). Async: AVAssetTrack.formatDescriptions is
     /// load-based; assetTrack access is main-actor.
     private static func dumpFailedItemTracks(_ tracks: [AVPlayerItemTrack], sid: Int) async {
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) item.tracks count=\(tracks.count)", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) item.tracks count=\(tracks.count)", category: .engine)
         for (idx, itrack) in tracks.enumerated() {
             let assetTrack = itrack.assetTrack
             let mediaType = assetTrack?.mediaType.rawValue ?? "?"
@@ -3518,7 +3518,7 @@ final class NativeAVPlayerHost {
             } else {
                 fourCC = "<no fdesc>"
             }
-            EngineLog.emit("[NativeAVPlayerHost] #\(sid)   item.tracks[\(idx)] mediaType=\(mediaType) fourCC=\(fourCC) enabled=\(itrack.isEnabled)", category: .engine)
+            EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid)   item.tracks[\(idx)] mediaType=\(mediaType) fourCC=\(fourCC) enabled=\(itrack.isEnabled)", category: .engine)
         }
     }
 
@@ -3585,7 +3585,7 @@ final class NativeAVPlayerHost {
             session.outputNumberOfChannels
         )
         guard routeChannels > 0, routeChannels < trackChannels else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sid) WARNING: FLAC bridge produced \(trackChannels)-channel "
             + "LPCM but active audio route carries only \(routeChannels) LPCM channels, tvOS "
             + "will downmix. A 6-channel route is a 5.1 sink (an eARC soundbar such as a Sonos "
@@ -3639,7 +3639,7 @@ final class NativeAVPlayerHost {
             trackChannels: trackChannels, routeChannels: routeChannels,
             maximumRouteChannels: session.maximumOutputNumberOfChannels
         ) else { return }
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[NativeAVPlayerHost] #\(sid) WARNING: \(codecID) \(trackChannels)-channel "
             + "track playing into a \(routeChannels)-channel route. tvOS will downmix to "
             + "\(routeChannels) channels. The encoded bitstream is correct (dec3/dac3 reports "
@@ -3669,7 +3669,7 @@ final class NativeAVPlayerHost {
     nonisolated private static func dumpAudioRoute(sid: Int, phase: String) {
         // AE#684: the route's own latency rides on the line, per item, beside the item's start.
         guard let route = AudioRouteDescription.current() else { return }
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) audioRoute \(route) (\(phase))", category: .engine)
+        EngineLog.emitLazy("[NativeAVPlayerHost] #\(sid) audioRoute \(route) (\(phase))", category: .engine)
     }
 
     nonisolated static func spatializationFormatsName(_ formats: AVAudioSpatializationFormats) -> String {

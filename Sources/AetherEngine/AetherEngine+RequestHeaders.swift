@@ -38,7 +38,7 @@ extension AetherEngine {
     @discardableResult
     public func updateRequestHeaders(_ headers: [String: String]) -> RequestHeaderUpdateOutcome {
         guard let url = loadedURL else {
-            EngineLog.emit("[AetherEngine] AE#792: request headers not updated, no active session",
+            EngineLog.emitLazy("[AetherEngine] AE#792: request headers not updated, no active session",
                            category: .engine)
             return .noActiveSession
         }
@@ -52,7 +52,7 @@ extension AetherEngine {
             route: videoRoute,
             audioRequestsOwnedByAVFoundation: audioSessionRequestsOwnedByAVFoundation)
         // Names only: the values are credentials.
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[AetherEngine] AE#792: request headers replaced (\(headers.keys.sorted().joined(separator: ", "))): "
             + (outcome == .appliedToLiveRequests
                 ? "live, the next source request carries them"

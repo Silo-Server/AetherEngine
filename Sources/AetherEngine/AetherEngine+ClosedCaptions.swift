@@ -31,7 +31,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
             let ready = s.reorder.insert(pts: ptsSeconds, pairs: pairs, dts: dtsSeconds)
             if s.reorder.overflowed, !s.reorderOverflowLogged {
                 s.reorderOverflowLogged = true
-                EngineLog.emit("[AetherEngine] A53 reorder buffer overflow (non-monotonic video DTS?)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] A53 reorder buffer overflow (non-monotonic video DTS?)", category: .engine)
             }
             var changed = false
             for g in ready { changed = Self.feed(&s, pairs: g.pairs, pts: g.pts) || changed }
@@ -121,7 +121,7 @@ extension AetherEngine {
     func notifyA53CaptionsDetected(from tap: ClosedCaptionTap) {
         guard closedCaptionTap === tap, !subtitleTracks.contains(where: { $0.id == Self.a53ClosedCaptionTrackID }) else { return }
         subtitleTracks.append(TrackInfo(id: Self.a53ClosedCaptionTrackID, name: "Closed Captions", codec: "eia_608", language: nil, isDefault: false))
-        EngineLog.emit("[AetherEngine] A53 captions detected, surfaced synthetic CC track id=\(Self.a53ClosedCaptionTrackID)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] A53 captions detected, surfaced synthetic CC track id=\(Self.a53ClosedCaptionTrackID)", category: .engine)
     }
 
     func setupClosedCaptionTapIfNeeded(session: HLSVideoEngine) {
@@ -130,7 +130,7 @@ extension AetherEngine {
             let idx = Int32(ccTrack.id), tap = ClosedCaptionTap(engine: self, ccStreamIndex: idx)
             closedCaptionTap = tap; session.closedCaptionStreamIndexForSession = idx
             session.closedCaptionObserverForSession = { [weak tap] packet, tb in tap?.ingest(packet, timeBase: tb) }
-            EngineLog.emit("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
+            EngineLog.emitLazy("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
             return
         }
         let tap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID))
@@ -140,7 +140,7 @@ extension AetherEngine {
             let scale = Double(tb.num) / Double(tb.den)
             tap?.ingestA53(triplets, ptsSeconds: Double(pts) * scale, dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil)
         }
-        EngineLog.emit("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID))", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID))", category: .engine)
     }
 
     @MainActor
@@ -168,7 +168,7 @@ extension AetherEngine {
             subtitleTracks.append(TrackInfo(id: Self.liveSubtitleRenditionTrackIDBase + ordinal, name: r.name.isEmpty ? (r.language ?? "Subtitles") : r.name,
                                             codec: "webvtt", language: r.language, isDefault: r.isDefault, isForced: r.isForced))
         }
-        EngineLog.emit("[AetherEngine] surfaced \(renditions.count) live subtitle rendition(s) from id \(Self.liveSubtitleRenditionTrackIDBase)", category: .engine)
+        EngineLog.emitLazy("[AetherEngine] surfaced \(renditions.count) live subtitle rendition(s) from id \(Self.liveSubtitleRenditionTrackIDBase)", category: .engine)
     }
 
     func selectLiveSubtitleRendition(id: Int) {
@@ -178,13 +178,13 @@ extension AetherEngine {
         cancelSidecarTask(); clearSubtitleDrainTarget(channel: .primary, reason: .liveRenditionSelected)
         liveSubtitleFetchTask?.cancel()
         isSubtitleActive = true; activeEmbeddedSubtitleStreamIndex = -1; activeSubtitleTrackIndex = id; isLoadingSubtitles = false; subtitleCues = []
-        EngineLog.emit("[LiveSubs] selected rendition \(rendition.language ?? "und") -> \(rendition.playlistURL.lastPathComponent)", category: .engine)
+        EngineLog.emitLazy("[LiveSubs] selected rendition \(rendition.language ?? "und") -> \(rendition.playlistURL.lastPathComponent)", category: .engine)
         liveSubtitleFetchTask = Task { [weak self] in await self?.runLiveSubtitleFetchLoop(rendition: rendition, trackID: id) }
     }
 
     private func runLiveSubtitleFetchLoop(rendition: LiveSubtitleRenditionInfo, trackID: Int) async {
         guard let anchorWall = (customReader as? LiveIngestSourceInfo)?.joinWallClock else {
-            EngineLog.emit("[LiveSubs] upstream carries no EXT-X-PROGRAM-DATE-TIME, cues cannot be placed", category: .engine); return
+            EngineLog.emitLazy("[LiveSubs] upstream carries no EXT-X-PROGRAM-DATE-TIME, cues cannot be placed", category: .engine); return
         }
         var anchorEngineTime = playlistShiftSeconds, seen: Set<String> = [], cueIndex = WebVTTSegmentParser.Index()
         var loggedFirstBatch = false, pollsSinceStateLine = 0
@@ -192,7 +192,7 @@ extension AetherEngine {
         while !Task.isCancelled {
             guard activeSubtitleTrackIndex == trackID else { return }
             if abs(playlistShiftSeconds - anchorEngineTime) > 0.5 {
-                EngineLog.emit(String(format: "[LiveSubs] source axis moved %.3f -> %.3f, re-anchoring", anchorEngineTime, playlistShiftSeconds), category: .engine)
+                EngineLog.emitLazy(String(format: "[LiveSubs] source axis moved %.3f -> %.3f, re-anchoring", anchorEngineTime, playlistShiftSeconds), category: .engine)
                 anchorEngineTime = playlistShiftSeconds; cueIndex.reset(); subtitleCues = []; seen = []
             }
             var pollInterval = 2.0
@@ -216,15 +216,15 @@ extension AetherEngine {
                 }
                 if !loggedFirstBatch, let first = subtitleCues.last {
                     loggedFirstBatch = true
-                    EngineLog.emit(String(format: "[LiveSubs] anchored at wall %@ = source %.2f, first cue %.2f", "\(anchorWall)", anchorEngineTime, first.startTime), category: .engine)
+                    EngineLog.emitLazy(String(format: "[LiveSubs] anchored at wall %@ = source %.2f, first cue %.2f", "\(anchorWall)", anchorEngineTime, first.startTime), category: .engine)
                 }
                 pollsSinceStateLine += 1
                 if let newest = subtitleCues.last, pollsSinceStateLine >= max(1, Int((30 / pollInterval).rounded())) {
                     pollsSinceStateLine = 0
-                    EngineLog.emit(String(format: "[LiveSubs] lead=%.1fs cues=%d newest=%.2f source=%.2f shift=%.2f", newest.startTime - sourceTime, subtitleCues.count, newest.startTime, sourceTime, playlistShiftSeconds), category: .engine)
+                    EngineLog.emitLazy(String(format: "[LiveSubs] lead=%.1fs cues=%d newest=%.2f source=%.2f shift=%.2f", newest.startTime - sourceTime, subtitleCues.count, newest.startTime, sourceTime, playlistShiftSeconds), category: .engine)
                 }
                 if seen.count > 512 { seen = Set(media.segments.map(\.uri)) }
-            } catch { EngineLog.emit("[LiveSubs] rendition poll failed: \(error)", category: .engine) }
+            } catch { EngineLog.emitLazy("[LiveSubs] rendition poll failed: \(error)", category: .engine) }
             try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
         }
     }

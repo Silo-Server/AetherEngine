@@ -83,7 +83,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         }
     }
     static func logOpenFailure(_ error: any Error) {
-        EngineLog.emit("[FrameExtractor] open failed: \(error)", category: .swPlayback, level: isPermanentOpenFailure(error) ? .verbose : .info)
+        EngineLog.emitLazy("[FrameExtractor] open failed: \(error)", category: .swPlayback, level: isPermanentOpenFailure(error) ? .verbose : .info)
     }
     static func isPermanentOpenFailure(_ error: any Error) -> Bool {
         switch error as? FrameDecodeError {
@@ -98,7 +98,7 @@ final class FrameDecodeContext: @unchecked Sendable {
             close()
             if Self.isPermanentOpenFailure(error), let failure = error as? FrameDecodeError {
                 permanentOpenFailure = failure
-                EngineLog.emit("[FrameExtractor] open failed permanently, stills off for this source: \(failure)", category: .swPlayback)
+                EngineLog.emitLazy("[FrameExtractor] open failed permanently, stills off for this source: \(failure)", category: .swPlayback)
             }
             throw error
         }
@@ -204,11 +204,11 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     private func disableHardwareDecode(_ reason: String) {
         hardwareDecodeDisabled = true; guard !loggedHardwareFallback else { return }; loggedHardwareFallback = true
-        EngineLog.emit("[FrameDecode] VideoToolbox unavailable; using software (\(reason))", category: .swPlayback)
+        EngineLog.emitLazy("[FrameDecode] VideoToolbox unavailable; using software (\(reason))", category: .swPlayback)
     }
     private func logOpened(codecpar: UnsafeMutablePointer<AVCodecParameters>, codec: UnsafePointer<AVCodec>, hardware: String) {
         hardwareDecoderName = hardware; guard let ctx = codecContext else { return }
-        EngineLog.emit("[FrameDecode] Opened \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(String(cString: codec.pointee.name)) threads=\(ctx.pointee.thread_count) hw=\(hardware)", category: .swPlayback)
+        EngineLog.emitLazy("[FrameDecode] Opened \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(String(cString: codec.pointee.name)) threads=\(ctx.pointee.thread_count) hw=\(hardware)", category: .swPlayback)
     }
     private func noteDecoderNameIfNeeded(_ hardware: String) {
         guard hardwareDecoderName == nil, let stream = demuxer?.stream(at: videoStreamIndex),
@@ -239,7 +239,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         let containerStart = Self.clampOrigin(formatStartTime: demuxer.formatStartTime, videoStartSeconds: presentationStartSeconds)
         let seekSeconds = Self.clampSeekSeconds(requested: seconds, duration: demuxer.duration, start: containerStart)
         if seekSeconds != seconds {
-            EngineLog.emit("[FrameExtractor] still past duration: t=\(String(format: "%.2f", seconds))s > duration=\(String(format: "%.2f", demuxer.duration))s; clamped to \(String(format: "%.2f", seekSeconds))s", category: .swPlayback)
+            EngineLog.emitLazy("[FrameExtractor] still past duration: t=\(String(format: "%.2f", seconds))s > duration=\(String(format: "%.2f", demuxer.duration))s; clamped to \(String(format: "%.2f", seekSeconds))s", category: .swPlayback)
         }
         if let residentTarget, mode == .snapshot {
             guard let start = presentationStartSeconds, abs(residentTarget - start) <= 12 else { return nil }

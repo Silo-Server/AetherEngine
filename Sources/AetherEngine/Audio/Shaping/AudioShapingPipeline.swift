@@ -75,7 +75,7 @@ enum AudioShapingMatrix {
     @discardableResult
     private static func setMatrix(_ matrix: [Double], on swr: OpaquePointer, inChannels: Int32, label: String) -> Bool {
         let ret = matrix.withUnsafeBufferPointer { swr_set_matrix(swr, $0.baseAddress, inChannels) }
-        if ret < 0 { EngineLog.emit("[AudioShaping] swr_set_matrix refused the \(label) (\(ret)); the default downmix stands", category: .session); return false }
+        if ret < 0 { EngineLog.emitLazy("[AudioShaping] swr_set_matrix refused the \(label) (\(ret)); the default downmix stands", category: .session); return false }
         return true
     }
     static func applyPlainFold(to swr: OpaquePointer, input: UnsafePointer<AVChannelLayout>, output: UnsafePointer<AVChannelLayout>, outputFormat: AVSampleFormat) {
@@ -288,7 +288,7 @@ final class AudioShapingGraph {
         o.pointee.name = strdup("in"); o.pointee.filter_ctx = source; o.pointee.pad_idx = 0; o.pointee.next = nil
         i.pointee.name = strdup("out"); i.pointee.filter_ctx = sink; i.pointee.pad_idx = 0; i.pointee.next = nil
         let parsed = avfilter_graph_parse_ptr(g, chain, &inputs, &outputs, nil), rc = parsed >= 0 ? avfilter_graph_config(g, nil) : parsed
-        guard rc >= 0 else { EngineLog.emit("[AudioShaping] filter graph refused (\(rc)): \(chain)", category: .session); return false }
+        guard rc >= 0 else { EngineLog.emitLazy("[AudioShaping] filter graph refused (\(rc)): \(chain)", category: .session); return false }
         inputSamples = 0; builtLatency = latency; trimRemaining = latency; ended = false; pendingHead = 0; pendingCount = 0
         return true
     }
@@ -298,9 +298,9 @@ final class AudioShapingGraph {
         if build(chain, latency: latency) { builtFull = true; return }
         builtFull = false
         if build(passthroughChain, latency: 0) {
-            EngineLog.emit("[AudioShaping] filter graph could not be rebuilt; audio passes unshaped", category: .session)
+            EngineLog.emitLazy("[AudioShaping] filter graph could not be rebuilt; audio passes unshaped", category: .session)
         } else {
-            freeGraph(); EngineLog.emit("[AudioShaping] filter graph could not be rebuilt, not even unshaped; audio drops until the next rebuild", category: .session)
+            freeGraph(); EngineLog.emitLazy("[AudioShaping] filter graph could not be rebuilt, not even unshaped; audio drops until the next rebuild", category: .session)
         }
     }
 
@@ -331,7 +331,7 @@ final class AudioShapingGraph {
         memcpy(dst, samples, frames * Int(channels) * MemoryLayout<Float>.size)
         frame.pointee.pts = inputSamples; inputSamples += Int64(frames)
         let ret = av_buffersrc_add_frame_flags(source, frame, 0)
-        if ret < 0 { EngineLog.emit("[AudioShaping] filter graph rejected \(frames) samples (\(ret))", category: .session) }
+        if ret < 0 { EngineLog.emitLazy("[AudioShaping] filter graph rejected \(frames) samples (\(ret))", category: .session) }
     }
 
     private func pull(emit: ([UnsafeMutableRawPointer?], Int, Int64?) -> Void) {
@@ -409,7 +409,7 @@ final class AudioShapingStage {
         if let cur = renderer, cur.sampleRate == rate, av_channel_layout_compare(&rendererLayout, &bed) == 0 { return }
         let next = BinauralRenderer.labels(for: &bed).flatMap { BinauralRenderer(labels: $0, sampleRate: rate) }
         renderer = next; av_channel_layout_uninit(&rendererLayout); if next != nil { av_channel_layout_copy(&rendererLayout, &bed) }
-        EngineLog.emit("[AudioShaping] binaural: " + (next.map { "\($0.inputChannels)ch bed -> 2ch at \(rate) Hz" } ?? "the spatial mixer refused the bed, folding to stereo instead"), category: .session)
+        EngineLog.emitLazy("[AudioShaping] binaural: " + (next.map { "\($0.inputChannels)ch bed -> 2ch at \(rate) Hz" } ?? "the spatial mixer refused the bed, folding to stereo instead"), category: .session)
     }
     @discardableResult
     func applyMatrix(to swr: OpaquePointer, input: UnsafePointer<AVChannelLayout>, output: UnsafePointer<AVChannelLayout>) -> Bool {
@@ -434,7 +434,7 @@ final class AudioShapingStage {
                                                sourceHasCentre: AudioShapingMatrix.hasCentre(sourceLayout), outputFormat: outputFormat, normalizer: old.normalizer) else {
                 let keeps = !old.ended && newRate == sampleRate && av_channel_layout_compare(&outputLayout, newLayout) == 0
                 if !keeps { graph = nil }
-                EngineLog.emit("[AudioShaping] filter graph could not follow a source layout change; " + (keeps ? "the previous graph keeps serving" : "audio passes unshaped"), category: .session)
+                EngineLog.emitLazy("[AudioShaping] filter graph could not follow a source layout change; " + (keeps ? "the previous graph keeps serving" : "audio passes unshaped"), category: .session)
                 return graph != nil
             }
             if let emit { old.drain(emit: emit) }
@@ -450,7 +450,7 @@ final class AudioShapingStage {
         guard let graph else { return }
         guard let renderer, channels == renderer.inputChannels, channels != Int(outputLayout.nb_channels) else {
             if channels != Int(outputLayout.nb_channels) {
-                if !mismatchLogged { mismatchLogged = true; EngineLog.emit("[AudioShaping] \(channels)ch input with no renderer for it; dropped", category: .session) }
+                if !mismatchLogged { mismatchLogged = true; EngineLog.emitLazy("[AudioShaping] \(channels)ch input with no renderer for it; dropped", category: .session) }
                 return
             }
             graph.process(samples, frames: frames, pts: pts, emit: emit); return

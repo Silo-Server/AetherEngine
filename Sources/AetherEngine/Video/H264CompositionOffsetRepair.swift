@@ -1254,7 +1254,7 @@ final class H264CompositionOffsetRepairSession {
                 applyRepair(to: entry.packet, pictureOrderCount: entry.pictureOrderCount, using: &rewriter)
             }
             self.rewriter = rewriter
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] #409 missing \(codecName) composition offsets confirmed on stream \(streamIndex): "
                 + "\(verdictDescription) samples=\(samples.count)",
                 category: .demux
@@ -1295,7 +1295,7 @@ final class H264CompositionOffsetRepairSession {
             verdictDescription = "inconclusive (\(reason))"
             // Only worth a line when the stream looked like a candidate: a file that simply carries
             // composition offsets is the normal case and says nothing.
-            EngineLog.emit(
+            EngineLog.emitLazy(
                 "[Demuxer] #409 composition-offset probe on stream \(streamIndex) left the stream "
                 + "untouched: \(reason) (samples=\(samples.count))",
                 category: .demux

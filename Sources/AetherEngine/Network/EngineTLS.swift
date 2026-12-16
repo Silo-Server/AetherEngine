@@ -7,11 +7,10 @@ public enum EngineTLS {
     /// `nil` (default) keeps system trust everywhere. Called off MainActor; must be thread-safe.
     public static var serverTrustEvaluator: (@Sendable (URLProtectionSpace) -> Bool)? {
         get { state.withLockUnchecked { $0.evaluator } }
-        set { state.withLockUnchecked { $0.evaluator = newValue; $0.generation &+= 1 } }
+        set { state.withLockUnchecked { $0.evaluator = newValue } }
     }
-    private struct State { var evaluator: (@Sendable (URLProtectionSpace) -> Bool)? = nil; var generation: UInt64 = 0 }
+    private struct State { var evaluator: (@Sendable (URLProtectionSpace) -> Bool)? = nil }
     private static let state = OSAllocatedUnfairLock(uncheckedState: State())
-    static var evaluatorGeneration: UInt64 { state.withLockUnchecked { $0.generation } }
     static let sessionDelegate = SessionTrustDelegate(), redirectDelegate = RedirectScrubbingDelegate()
 
     static func resolve(

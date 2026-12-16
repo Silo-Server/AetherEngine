@@ -378,7 +378,7 @@ final class HLSLocalServer: @unchecked Sendable {
             return (listenGeneration, old)
         }
         prevPipe?.wake()
-        EngineLog.emit("[HLSLocalServer] Listening on port \(assignedPort)", category: .hlsServer)
+        EngineLog.emitLazy("[HLSLocalServer] Listening on port \(assignedPort)", category: .hlsServer)
         let accepter = Thread { [weak self] in
             guard let self else { close(fd); newPipe?.closeAll(); return }
             self.acceptLoop(listenFd: fd, wakePipe: newPipe, generation: generation)
@@ -397,11 +397,11 @@ final class HLSLocalServer: @unchecked Sendable {
         guard check.oldPort != 0 else { return false }; guard check.lost else { return true }
         do {
             try bindAndListen(port: check.oldPort, rebindGeneration: check.rebindGen)
-            EngineLog.emit("[HLSLocalServer] listener was reclaimed; listening on port \(check.oldPort) again", category: .hlsServer)
+            EngineLog.emitLazy("[HLSLocalServer] listener was reclaimed; listening on port \(check.oldPort) again", category: .hlsServer)
             return true
         } catch HLSLocalServerError.stoppedDuringRebind { return false } catch {
             stateLock.withLock { if listenGeneration == check.rebindGen { port = 0 } }
-            EngineLog.emit("[HLSLocalServer] listener was reclaimed and port \(check.oldPort) could not be bound again (\(error)); the session needs a new server", category: .hlsServer)
+            EngineLog.emitLazy("[HLSLocalServer] listener was reclaimed and port \(check.oldPort) could not be bound again (\(error)); the session needs a new server", category: .hlsServer)
             return false
         }
     }
@@ -413,7 +413,7 @@ final class HLSLocalServer: @unchecked Sendable {
     }
     private func noteListenerLost(generation: UInt64, errno err: Int32) {
         let (cur, p): (Bool, UInt16) = stateLock.withLock { let c = !shouldStop && listenGeneration == generation; if c { listenerLost = true }; return (c, port) }
-        if cur { EngineLog.emit("[HLSLocalServer] listener on port \(p) lost (errno=\(err)); rebinding at the next request for the server", category: .hlsServer) }
+        if cur { EngineLog.emitLazy("[HLSLocalServer] listener on port \(p) lost (errno=\(err)); rebinding at the next request for the server", category: .hlsServer) }
     }
     #if DEBUG
     func reclaimListenerForTesting() {
@@ -434,7 +434,7 @@ final class HLSLocalServer: @unchecked Sendable {
         pipe?.wake(); mainVariantCond.lock(); mainVariantCond.broadcast(); mainVariantCond.unlock()
         if let obs { NotificationCenter.default.removeObserver(obs) }
         defer { if unreg { LogRedaction.unregister(pathToken) } }
-        EngineLog.emit("[HLSLocalServer] stop: port \(closingPort) released, \(clientCount) connection(s) shut down", category: .hlsServer)
+        EngineLog.emitLazy("[HLSLocalServer] stop: port \(closingPort) released, \(clientCount) connection(s) shut down", category: .hlsServer)
     }
     private func acceptLoop(listenFd fd: Int32, wakePipe: WakePipe?, generation: UInt64) {
         defer { close(fd); wakePipe?.closeAll() }
@@ -463,7 +463,7 @@ final class HLSLocalServer: @unchecked Sendable {
                 }
                 if err == EINTR || err == EAGAIN || err == ECONNABORTED { continue }
                 if let sup = stateLock.withLock({ acceptFailureLog.admit(now: Self.uptimeSeconds()) }) {
-                    EngineLog.emit("[HLSLocalServer] accept failed errno=\(err)" + (sup > 0 ? " (\(sup) more since the last line)" : "") + ", backing off", category: .hlsServer)
+                    EngineLog.emitLazy("[HLSLocalServer] accept failed errno=\(err)" + (sup > 0 ? " (\(sup) more since the last line)" : "") + ", backing off", category: .hlsServer)
                 }
                 usleep(Self.acceptFailureBackoffMicroseconds); continue
             }
@@ -480,11 +480,11 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             if full {
                 if let sup = refusalLine {
-                    EngineLog.emit("[HLSLocalServer] refusing fd=\(clientFd) (\(isLoopback ? "loopback" : "LAN") peer): connection slots full" + (sup > 0 ? " (\(sup) more refused since the last line)" : ""), category: .hlsServer)
+                    EngineLog.emitLazy("[HLSLocalServer] refusing fd=\(clientFd) (\(isLoopback ? "loopback" : "LAN") peer): connection slots full" + (sup > 0 ? " (\(sup) more refused since the last line)" : ""), category: .hlsServer)
                 }
                 close(clientFd); continue
             }
-            EngineLog.emit("[HLSLocalServer] conn opened fd=\(clientFd)", category: .hlsServer, level: .verbose)
+            EngineLog.emitLazy("[HLSLocalServer] conn opened fd=\(clientFd)", category: .hlsServer, level: .verbose)
             let worker = Thread { [weak self] in
                 defer { self?.stateLock.withLock { self?.liveConnectionThreads -= 1; if !isLoopback { self?.liveNonLoopbackConnections -= 1 } } }
                 self?.handleConnection(clientFd, acceptedAt: acceptedAt)
@@ -496,7 +496,7 @@ final class HLSLocalServer: @unchecked Sendable {
     // MARK: - Per-Connection Handler & Request Router
     private func handleConnection(_ fd: Int32, acceptedAt: TimeInterval) {
         let scratch = ConnectionScratch(), peer = Self.peerAddress(of: fd)
-        defer { stateLock.withLock { _ = clientFds.remove(fd) }; close(fd); EngineLog.emit("[HLSLocalServer] conn closed fd=\(fd)", category: .hlsServer, level: .verbose) }
+        defer { stateLock.withLock { _ = clientFds.remove(fd) }; close(fd); EngineLog.emitLazy("[HLSLocalServer] conn closed fd=\(fd)", category: .hlsServer, level: .verbose) }
         var authenticated = false
         while !stateLock.withLock({ shouldStop }) {
             let firstDeadline = authenticated ? Self.uptimeSeconds() + Self.keepAliveIdleSeconds : acceptedAt + unauthenticatedHeadDeadline
@@ -517,7 +517,7 @@ final class HLSLocalServer: @unchecked Sendable {
                 scratch.recvTimeoutIsKeepAlive = false
                 let rem = deadline - Self.uptimeSeconds()
                 guard rem > 0, Self.setReceiveTimeout(fd, seconds: rem) else {
-                    EngineLog.emit("[HLSLocalServer] request head deadline passed fd=\(fd) bytes=\(scratch.recvBuffer.count)" + (authenticated ? "" : " (connection never authenticated)"), category: .hlsServer, level: authenticated ? .info : .verbose)
+                    EngineLog.emitLazy("[HLSLocalServer] request head deadline passed fd=\(fd) bytes=\(scratch.recvBuffer.count)" + (authenticated ? "" : " (connection never authenticated)"), category: .hlsServer, level: authenticated ? .info : .verbose)
                     return nil
                 }
             }
@@ -525,7 +525,7 @@ final class HLSLocalServer: @unchecked Sendable {
             if n == 0 { if !scratch.recvBuffer.isEmpty { emitRequestProblem("[HLSLocalServer] peer EOF mid-request fd=\(fd)", authenticated: authenticated) }; return nil }
             if n < 0 {
                 let err = errno; if err == EINTR { continue }
-                if err == EAGAIN || err == EWOULDBLOCK { EngineLog.emit("[HLSLocalServer] recv timeout fd=\(fd)", category: .hlsServer, level: authenticated ? .info : .verbose) }
+                if err == EAGAIN || err == EWOULDBLOCK { EngineLog.emitLazy("[HLSLocalServer] recv timeout fd=\(fd)", category: .hlsServer, level: authenticated ? .info : .verbose) }
                 else { emitRequestProblem("[HLSLocalServer] recv error fd=\(fd) errno=\(err)", authenticated: authenticated) }
                 return nil
             }
@@ -549,9 +549,9 @@ final class HLSLocalServer: @unchecked Sendable {
         }
     }
     private func emitRequestProblem(_ line: String, authenticated: Bool) {
-        guard !authenticated else { EngineLog.emit(line, category: .hlsServer); return }
+        guard !authenticated else { EngineLog.emitLazy(line, category: .hlsServer); return }
         guard let sup = stateLock.withLock({ strangerLog.admit(now: Self.uptimeSeconds()) }) else { return }
-        EngineLog.emit(line + (sup > 0 ? " (\(sup) more from unauthenticated connections since the last line)" : ""), category: .hlsServer)
+        EngineLog.emitLazy(line + (sup > 0 ? " (\(sup) more from unauthenticated connections since the last line)" : ""), category: .hlsServer)
     }
     private func processRequest(_ request: Data, on fd: Int32, peer: String?, authenticated: Bool, scratch: ConnectionScratch) -> Bool {
         counters.withLock { $0.requestCount &+= 1 }
@@ -574,21 +574,21 @@ final class HLSLocalServer: @unchecked Sendable {
         guard route.generation <= (provider?.livePlaylistGeneration ?? 0) else { return send404(fd: fd, path: routePath, reason: "unknown playlist generation") }
         let normalizedPath = (route.path == "/audio.m3u8") ? "/media.m3u8" : route.path
         let loggedRequest = Self.requestLineForLog(method: parts[0], routePath: routePath, query: query, version: parts.count > 2 ? parts[2] : nil)
-        EngineLog.emit("[HLSLocalServer] \(loggedRequest) fd=\(fd)", category: .hlsServer)
+        EngineLog.emitLazy("[HLSLocalServer] \(loggedRequest) fd=\(fd)", category: .hlsServer)
         let (isNewPeer, dumpHeaders): (Bool, Bool) = stateLock.withLock {
             let np = peer.map { loggedPeers.insert($0).inserted } ?? false, d = !loggedRequestHeaders; if d { loggedRequestHeaders = true }; return (np, d)
         }
-        if isNewPeer, let peer { EngineLog.emit("[HLSLocalServer] #227 client \(peer) first request: \(loggedRequest)", category: .hlsServer) }
+        if isNewPeer, let peer { EngineLog.emitLazy("[HLSLocalServer] #227 client \(peer) first request: \(loggedRequest)", category: .hlsServer) }
         if dumpHeaders {
             let lines = headerBlock.split(whereSeparator: \.isNewline).map(String.init)
-            EngineLog.emit("[HLSLocalServer] first request headers fd=\(fd): \(Self.requestHeadersForLog(lines))", category: .hlsServer)
+            EngineLog.emitLazy("[HLSLocalServer] first request headers fd=\(fd): \(Self.requestHeadersForLog(lines))", category: .hlsServer)
         }
         if normalizedPath == HLSOriginRelay.route { return handleRelayRequest(fd: fd, path: normalizedPath, query: query, headerBlock: headerBlock) }
         switch normalizedPath {
         case "/master.m3u8":
             guard let prov = provider, prov.masterCodecs != nil || prov.staticMasterPlaylistBody != nil else { return send404(fd: fd, path: normalizedPath, reason: "no masterCodecs") }
             let body = prov.staticMasterPlaylistBody ?? Self.buildMasterPlaylistText(provider: prov, subResourceBaseURL: subResourceBaseURL)
-            if stateLock.withLock({ let f = !loggedMasterPlaylist; loggedMasterPlaylist = true; return f }) { EngineLog.emit("[HLSLocalServer] master.m3u8 body:\n\(body)", category: .hlsServer) }
+            if stateLock.withLock({ let f = !loggedMasterPlaylist; loggedMasterPlaylist = true; return f }) { EngineLog.emitLazy("[HLSLocalServer] master.m3u8 body:\n\(body)", category: .hlsServer) }
             return send200(fd: fd, path: normalizedPath, data: Data(body.utf8), contentType: "application/vnd.apple.mpegurl")
         case "/\(RemoteHLSMasterRewrite.servedVariantURI)":
             guard let body = provider?.servedVariantPlaylist(userAgent: Self.headerValue(named: "user-agent", in: headerBlock)) else { return send404(fd: fd, path: normalizedPath, reason: "no served origin variant") }
@@ -596,7 +596,7 @@ final class HLSLocalServer: @unchecked Sendable {
         case "/master_hdr.m3u8":
             guard let prov = provider, prov.masterCodecs != nil else { return send404(fd: fd, path: normalizedPath, reason: "no masterCodecs") }
             let body = Self.buildMasterPlaylistText(provider: prov, subResourceBaseURL: subResourceBaseURL, variant: .reducedHDR)
-            if stateLock.withLock({ let f = !loggedReducedMasterPlaylist; loggedReducedMasterPlaylist = true; return f }) { EngineLog.emit("[HLSLocalServer] \(normalizedPath) body:\n\(body)", category: .hlsServer) }
+            if stateLock.withLock({ let f = !loggedReducedMasterPlaylist; loggedReducedMasterPlaylist = true; return f }) { EngineLog.emitLazy("[HLSLocalServer] \(normalizedPath) body:\n\(body)", category: .hlsServer) }
             return send200(fd: fd, path: normalizedPath, data: Data(body.utf8), contentType: "application/vnd.apple.mpegurl")
         case "/media.m3u8":
             if let p = provider, p.playlistType == .live {
@@ -613,13 +613,13 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             if firstTime || periodic {
                 let lines = String(decoding: payload, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-                EngineLog.emit("[HLSLocalServer] media.m3u8 head:\n\(lines.prefix(8).joined(separator: "\n"))", category: .hlsServer, level: .verbose)
-                EngineLog.emit("[HLSLocalServer] media.m3u8 tail:\n\(lines.suffix(6).joined(separator: "\n"))", category: .hlsServer, level: .verbose)
+                EngineLog.emitLazy("[HLSLocalServer] media.m3u8 head:\n\(lines.prefix(8).joined(separator: "\n"))", category: .hlsServer, level: .verbose)
+                EngineLog.emitLazy("[HLSLocalServer] media.m3u8 tail:\n\(lines.suffix(6).joined(separator: "\n"))", category: .hlsServer, level: .verbose)
             }
             return send200(fd: fd, path: normalizedPath, data: payload, contentType: "application/vnd.apple.mpegurl")
         case let p where p.hasPrefix("/subs_") && p.hasSuffix(".m3u8"):
             guard let parsed = Self.parseSubsPath(p), let prov = provider else { return send404(fd: fd, path: normalizedPath, reason: "unparseable subtitle playlist path") }
-            EngineLog.emit("[HLSLocalServer] subtitle rendition selected: subs_\(parsed.ordinal).m3u8 fetched", category: .hlsServer)
+            EngineLog.emitLazy("[HLSLocalServer] subtitle rendition selected: subs_\(parsed.ordinal).m3u8 fetched", category: .hlsServer)
             return send200(fd: fd, path: normalizedPath, data: Data(Self.buildSubtitleMediaPlaylistText(ordinal: parsed.ordinal, provider: prov, generation: route.generation).utf8), contentType: "application/vnd.apple.mpegurl")
         case let p where p.hasPrefix("/subs_") && p.hasSuffix(".vtt"):
             guard let parsed = Self.parseSubsPath(p), let seg = parsed.segment, let prov = provider else { return send404(fd: fd, path: normalizedPath, reason: "invalid subtitle segment") }
@@ -631,15 +631,15 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             let cues = vtt.components(separatedBy: "-->").count - 1
             if cues == 0, !prov.nativeSubtitleServesEmptyByDesign(ordinal: parsed.ordinal) {
-                EngineLog.emit("[HLSLocalServer] served an EMPTY subtitle .vtt ord=\(parsed.ordinal) seg=\(seg) bytes=\(vtt.utf8.count); the receiver caches this segment as it is and never asks again", category: .hlsServer)
+                EngineLog.emitLazy("[HLSLocalServer] served an EMPTY subtitle .vtt ord=\(parsed.ordinal) seg=\(seg) bytes=\(vtt.utf8.count); the receiver caches this segment as it is and never asks again", category: .hlsServer)
             } else if cues > 0 {
-                EngineLog.emit("[HLSLocalServer] served subtitle .vtt ord=\(parsed.ordinal) seg=\(seg) bytes=\(vtt.utf8.count) cues=\(cues)", category: .hlsServer, level: .verbose)
+                EngineLog.emitLazy("[HLSLocalServer] served subtitle .vtt ord=\(parsed.ordinal) seg=\(seg) bytes=\(vtt.utf8.count) cues=\(cues)", category: .hlsServer, level: .verbose)
             }
             return send200(fd: fd, path: normalizedPath, data: Data(vtt.utf8), contentType: "text/vtt")
         case "/iframe.m3u8":
             guard let prov = provider, prov.iFrameRenditionServed else { return send404(fd: fd, path: normalizedPath, reason: "no I-frame rendition") }
             if case .jpeg = prov.iFrameRenditionFormat, !waitForMainVariant() {
-                EngineLog.emit("[HLSLocalServer] i-frame rendition withheld: no media segment requested within \(Self.iFrameMainVariantWaitSeconds)s, so the HDR variant was refused", category: .hlsServer)
+                EngineLog.emitLazy("[HLSLocalServer] i-frame rendition withheld: no media segment requested within \(Self.iFrameMainVariantWaitSeconds)s, so the HDR variant was refused", category: .hlsServer)
                 return send404(fd: fd, path: normalizedPath, reason: "main variant not playing")
             }
             return send200(fd: fd, path: normalizedPath, data: Data(Self.buildIFramePlaylistText(provider: prov, subResourceBaseURL: subResourceBaseURL).utf8), contentType: "application/vnd.apple.mpegurl")
@@ -672,7 +672,7 @@ final class HLSLocalServer: @unchecked Sendable {
                 guard let self else { return false }
                 if cLen < 0 { _ = chunked.markSentOnce() }
                 let h = Self.relayResponseHeader(status: status, contentType: cType, contentRange: cRange, contentLength: cLen)
-                EngineLog.emit("[HLSLocalServer] -> \(status) relay stream bytes=\(cLen) type=\(cType)", category: .hlsServer, level: .verbose)
+                EngineLog.emitLazy("[HLSLocalServer] -> \(status) relay stream bytes=\(cLen) type=\(cType)", category: .hlsServer, level: .verbose)
                 return self.writeAll(fd: fd, data: Data(h.utf8), path: "\(path) [header]")
             },
             body: { [weak self] chunk in
@@ -685,7 +685,7 @@ final class HLSLocalServer: @unchecked Sendable {
         case nil: return send404(fd: fd, path: path, reason: "relay names no origin")
         case .answer(let ans):
             let h = Self.relayResponseHeader(status: ans.status, contentType: ans.contentType, contentRange: ans.contentRange, contentLength: ans.body.count)
-            EngineLog.emit("[HLSLocalServer] -> \(ans.status) relay bytes=\(ans.body.count) type=\(ans.contentType)", category: .hlsServer, level: .verbose)
+            EngineLog.emitLazy("[HLSLocalServer] -> \(ans.status) relay bytes=\(ans.body.count) type=\(ans.contentType)", category: .hlsServer, level: .verbose)
             return writeHeaderAndBody(fd: fd, header: Data(h.utf8), body: ans.body, path: path)
         case .streamed(let ok): return (ok && chunked.wasSent) ? writeAll(fd: fd, data: Self.chunkedFinal, path: path) : ok
         }
@@ -704,7 +704,7 @@ final class HLSLocalServer: @unchecked Sendable {
         stateLock.withLock { _ = waitingMediaServeFds.insert(fd) }
         let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
             guard let self, early.markSentOnce() else { return }
-            EngineLog.emit("[HLSLocalServer] seg\(index): slow serve, sending early chunked header", category: .hlsServer)
+            EngineLog.emitLazy("[HLSLocalServer] seg\(index): slow serve, sending early chunked header", category: .hlsServer)
             _ = self.writeAll(fd: fd, data: Self.chunkedResponseHeader(contentType: "video/mp4"), path: "\(path) [early header]")
         })
         stateLock.withLock { _ = waitingMediaServeFds.remove(fd) }
@@ -715,9 +715,9 @@ final class HLSLocalServer: @unchecked Sendable {
         let data: Data? = { if case .data(let d) = source { return d }; return nil }()
         if early.wasSent {
             guard let data, !data.isEmpty else {
-                EngineLog.emit("[HLSLocalServer] seg\(index): early-header serve missed; closing connection for AVPlayer retry", category: .hlsServer); return refused(false)
+                EngineLog.emitLazy("[HLSLocalServer] seg\(index): early-header serve missed; closing connection for AVPlayer retry", category: .hlsServer); return refused(false)
             }
-            EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=video/mp4 [chunked, early header]", category: .hlsServer, level: .verbose)
+            EngineLog.emitLazy("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=video/mp4 [chunked, early header]", category: .hlsServer, level: .verbose)
             return delivered(writeChunkedFrame(fd: fd, data: data, final: true, path: path))
         }
         if let data, !data.isEmpty { return delivered(send200(fd: fd, path: path, data: data, contentType: "video/mp4")) }
@@ -757,12 +757,12 @@ final class HLSLocalServer: @unchecked Sendable {
                 guard writeChunkedFrame(fd: fd, data: data, final: false, path: path) else { return false }
                 sent += data.count; prov?.didDeliverProgressiveChunk(index: reader.index)
             case .finished:
-                EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(sent) type=video/mp4 [progressive]", category: .hlsServer, level: .verbose)
+                EngineLog.emitLazy("[HLSLocalServer] -> 200 \(path) bytes=\(sent) type=video/mp4 [progressive]", category: .hlsServer, level: .verbose)
                 return writeAll(fd: fd, data: Self.chunkedFinal, path: "\(path) [chunk final]")
             case .abandoned:
-                EngineLog.emit("[HLSLocalServer] \(path): the producer abandoned this segment after \(sent) B sent; closing so AVPlayer asks for it again", category: .hlsServer); return false
+                EngineLog.emitLazy("[HLSLocalServer] \(path): the producer abandoned this segment after \(sent) B sent; closing so AVPlayer asks for it again", category: .hlsServer); return false
             case .cancelled:
-                EngineLog.emit("[HLSLocalServer] \(path): the client closed the connection after \(sent) B sent", category: .hlsServer, level: .verbose); return false
+                EngineLog.emitLazy("[HLSLocalServer] \(path): the client closed the connection after \(sent) B sent", category: .hlsServer, level: .verbose); return false
             }
         }
     }
@@ -792,7 +792,7 @@ final class HLSLocalServer: @unchecked Sendable {
     }
     private func send200(fd: Int32, path: String, data: Data, contentType: String) -> Bool {
         let h = Self.responseHeader(status: "200 OK", contentLength: data.count, contentType: contentType)
-        EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=\(contentType)", category: .hlsServer, level: .verbose)
+        EngineLog.emitLazy("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=\(contentType)", category: .hlsServer, level: .verbose)
         return writeHeaderAndBody(fd: fd, header: h, body: data, path: path)
     }
     /// POSIX `open`/`fstat` + per-connection 256 KiB buffer + `writev(2)` (no `sendfile(2)` per tvOS SIGSYS).
@@ -809,12 +809,12 @@ final class HLSLocalServer: @unchecked Sendable {
         }
         defer { close(fileFd) }
         let header = Self.responseHeader(status: "200 OK", contentLength: fileSize, contentType: contentType)
-        EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(fileSize) type=\(contentType) [filestream]", category: .hlsServer, level: .verbose)
+        EngineLog.emitLazy("[HLSLocalServer] -> 200 \(path) bytes=\(fileSize) type=\(contentType) [filestream]", category: .hlsServer, level: .verbose)
         let buffer = scratch.fileBuffer; var totalSent = 0, headerSent = false
         while totalSent < fileSize {
             let nRead = read(fileFd, buffer, min(ConnectionScratch.fileChunkSize, fileSize - totalSent))
-            if nRead < 0 { if errno == EINTR { continue }; EngineLog.emit("[HLSLocalServer] file read failed \(path): errno=\(errno) sent=\(totalSent)", category: .hlsServer); return (.segment, false) }
-            if nRead == 0 { EngineLog.emit("[HLSLocalServer] short file \(path): sent=\(totalSent) expected=\(fileSize)", category: .hlsServer); return (.segment, false) }
+            if nRead < 0 { if errno == EINTR { continue }; EngineLog.emitLazy("[HLSLocalServer] file read failed \(path): errno=\(errno) sent=\(totalSent)", category: .hlsServer); return (.segment, false) }
+            if nRead == 0 { EngineLog.emitLazy("[HLSLocalServer] short file \(path): sent=\(totalSent) expected=\(fileSize)", category: .hlsServer); return (.segment, false) }
             if !headerSent {
                 headerSent = true
                 let ok = header.withUnsafeBytes { hRaw -> Bool in
@@ -854,11 +854,11 @@ final class HLSLocalServer: @unchecked Sendable {
         switch status { case 200: return "OK"; case 206: return "Partial Content"; case 400: return "Bad Request"; case 403: return "Forbidden"; case 404: return "Not Found"; case 416: return "Range Not Satisfiable"; case 502: return "Bad Gateway"; default: return "Status \(status)" }
     }
     private func send404(fd: Int32, path: String, reason: String, logged: Bool = true) -> Bool {
-        if logged { EngineLog.emit("[HLSLocalServer] -> 404 \(path) reason=\(reason)", category: .hlsServer) }
+        if logged { EngineLog.emitLazy("[HLSLocalServer] -> 404 \(path) reason=\(reason)", category: .hlsServer) }
         return writeAll(fd: fd, data: Self.responseHeader(status: "404 Not Found", contentLength: 0, contentType: nil), path: path)
     }
     private func send503(fd: Int32, path: String, reason: String) -> Bool {
-        EngineLog.emit("[HLSLocalServer] -> 503 \(path) reason=\(reason)", category: .hlsServer)
+        EngineLog.emitLazy("[HLSLocalServer] -> 503 \(path) reason=\(reason)", category: .hlsServer)
         return writeAll(fd: fd, data: Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n".utf8), path: path)
     }
     static func classifySegmentResponse(index: Int, segmentCount: Int, hasData: Bool, liveGone: Bool = false) -> SegmentResponseKind {
@@ -880,8 +880,8 @@ final class HLSLocalServer: @unchecked Sendable {
         while idx < count && iovecs[idx].iov_len == 0 { idx += 1 }
         while idx < count {
             let n = Darwin.writev(fd, iovecs.advanced(by: idx), Int32(count - idx))
-            if n < 0 { if errno == EINTR { continue }; EngineLog.emit("[HLSLocalServer] send failed for \(path): errno=\(errno)", category: .hlsServer); return false }
-            if n == 0 { EngineLog.emit("[HLSLocalServer] send returned 0 for \(path)", category: .hlsServer); return false }
+            if n < 0 { if errno == EINTR { continue }; EngineLog.emitLazy("[HLSLocalServer] send failed for \(path): errno=\(errno)", category: .hlsServer); return false }
+            if n == 0 { EngineLog.emitLazy("[HLSLocalServer] send returned 0 for \(path)", category: .hlsServer); return false }
             var rem = n; while idx < count && rem >= iovecs[idx].iov_len { rem -= iovecs[idx].iov_len; idx += 1 }
             if idx < count && rem > 0 { iovecs[idx].iov_base = iovecs[idx].iov_base?.advanced(by: rem); iovecs[idx].iov_len -= rem }
         }
@@ -895,8 +895,8 @@ final class HLSLocalServer: @unchecked Sendable {
         var written = 0
         while written < count {
             let n = send(fd, base.advanced(by: written), count - written, 0)
-            if n < 0 { if errno == EINTR { continue }; EngineLog.emit("[HLSLocalServer] send failed for \(path): errno=\(errno)", category: .hlsServer); return false }
-            if n == 0 { EngineLog.emit("[HLSLocalServer] send returned 0 for \(path)", category: .hlsServer); return false }
+            if n < 0 { if errno == EINTR { continue }; EngineLog.emitLazy("[HLSLocalServer] send failed for \(path): errno=\(errno)", category: .hlsServer); return false }
+            if n == 0 { EngineLog.emitLazy("[HLSLocalServer] send returned 0 for \(path)", category: .hlsServer); return false }
             written += n
         }
         if count > 0 { counters.withLockUnchecked { $0.bytesSent &+= count } }; return true
@@ -1046,7 +1046,7 @@ final class HLSLocalServer: @unchecked Sendable {
                    firstVisible: firstVisible, visibleCount: count, targetDuration: td,
                    segmentDuration: { idx in let r = idx - firstVisible; return (r >= 0 && r < snap.entries.count) ? snap.entries[r].duration : provider.segmentDuration(at: idx) }) {
                 let tag = "#EXT-X-START:TIME-OFFSET=\(fixed3(offset)),PRECISE=YES"; out += "\(tag)\n"
-                EngineLog.emit("[HLSLocalServer] #454 serving \(tag) for segment \(rejoin.segmentIndex) + \(String(format: "%.2f", rejoin.secondsIntoSegment))s, \(entryCount) segment(s) listed from seg\(firstVisible)", category: .session)
+                EngineLog.emitLazy("[HLSLocalServer] #454 serving \(tag) for segment \(rejoin.segmentIndex) + \(String(format: "%.2f", rejoin.secondsIntoSegment))s, \(entryCount) segment(s) listed from seg\(firstVisible)", category: .session)
                 provider.noteServedLiveRejoinPlacement(timeOffset: offset, firstVisible: firstVisible)
             }
             if typeIsLive { out += "#EXT-X-SODALITE-REFRESH:\(snap.refreshCounter)\n" }

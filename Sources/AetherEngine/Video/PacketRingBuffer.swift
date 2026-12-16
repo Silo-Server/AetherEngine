@@ -626,7 +626,7 @@ final class PacketRingBuffer: @unchecked Sendable {
     private func noteWriteFailureOnce(_ error: Error) {
         guard !loggedOtherWriteFailure, error as? Failure != .closed else { return }
         loggedOtherWriteFailure = true
-        EngineLog.emit("[PacketRingBuffer] write failed (\(error)); packet dropped, history kept "
+        EngineLog.emitLazy("[PacketRingBuffer] write failed (\(error)); packet dropped, history kept "
                        + "(logged once)", category: .swPlayback)
     }
 
@@ -654,7 +654,7 @@ final class PacketRingBuffer: @unchecked Sendable {
         }
         try deleteEvictedFiles(doomed)
         if !doomed.isEmpty {
-            EngineLog.emit("[PacketRingBuffer] write failed; freed \(doomed.count) chunk(s) and retrying "
+            EngineLog.emitLazy("[PacketRingBuffer] write failed; freed \(doomed.count) chunk(s) and retrying "
                            + "(the rewind window shrinks instead of the live feed stopping)",
                            category: .swPlayback)
         }

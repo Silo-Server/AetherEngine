@@ -38,12 +38,12 @@ final class HDRToneMapper: @unchecked Sendable {
             timeBaseNum: timeBase.num, timeBaseDen: timeBase.den, outputWidth: width, outputHeight: height, highQuality: highQuality)
         if key != wanted { freeGraph(); guard buildGraph(for: wanted) else { freeGraph(); return nil } }
         let addRet = av_buffersrc_add_frame_flags(source, frame, Int32(AV_BUFFERSRC_FLAG_KEEP_REF))
-        guard addRet >= 0 else { EngineLog.emit("[HDRToneMap] add_frame failed ret=\(addRet)", category: .swPlayback); freeGraph(); return nil }
+        guard addRet >= 0 else { EngineLog.emitLazy("[HDRToneMap] add_frame failed ret=\(addRet)", category: .swPlayback); freeGraph(); return nil }
         guard let out = av_frame_alloc() else { freeGraph(); return nil }
         var outOpt: UnsafeMutablePointer<AVFrame>? = out
         let getRet = av_buffersink_get_frame(sink, out)
         guard getRet >= 0 else {
-            EngineLog.emit("[HDRToneMap] get_frame failed ret=\(getRet)", category: .swPlayback)
+            EngineLog.emitLazy("[HDRToneMap] get_frame failed ret=\(getRet)", category: .swPlayback)
             av_frame_free(&outOpt); freeGraph(); return nil
         }
         return out
@@ -61,7 +61,7 @@ final class HDRToneMapper: @unchecked Sendable {
         let srcRet = avfilter_graph_create_filter(&srcCtx, bufferFilter, "in", args, nil, graph)
         let sinkRet = avfilter_graph_create_filter(&sinkCtx, sinkFilter, "out", nil, nil, graph)
         guard srcRet >= 0, sinkRet >= 0 else {
-            EngineLog.emit("[HDRToneMap] create_filter failed src=\(srcRet) sink=\(sinkRet) args=\(args)", category: .swPlayback); return false
+            EngineLog.emitLazy("[HDRToneMap] create_filter failed src=\(srcRet) sink=\(sinkRet) args=\(args)", category: .swPlayback); return false
         }
         let chain = "zscale=w=\(key.outputWidth):h=\(key.outputHeight):t=linear:npl=100:f=\(key.highQuality ? "bicubic" : "bilinear"),tonemap=tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=pix_fmts=rgba"
         var inputs = avfilter_inout_alloc(), outputs = avfilter_inout_alloc()
@@ -70,9 +70,9 @@ final class HDRToneMapper: @unchecked Sendable {
         out.pointee.name = strdup("in"); out.pointee.filter_ctx = srcCtx; out.pointee.pad_idx = 0; out.pointee.next = nil
         inp.pointee.name = strdup("out"); inp.pointee.filter_ctx = sinkCtx; inp.pointee.pad_idx = 0; inp.pointee.next = nil
         let parseRet = avfilter_graph_parse_ptr(graph, chain, &inputs, &outputs, nil)
-        guard parseRet >= 0 else { EngineLog.emit("[HDRToneMap] parse_ptr failed ret=\(parseRet) chain=\(chain)", category: .swPlayback); return false }
+        guard parseRet >= 0 else { EngineLog.emitLazy("[HDRToneMap] parse_ptr failed ret=\(parseRet) chain=\(chain)", category: .swPlayback); return false }
         let configRet = avfilter_graph_config(graph, nil)
-        guard configRet >= 0 else { EngineLog.emit("[HDRToneMap] graph_config failed ret=\(configRet)", category: .swPlayback); return false }
+        guard configRet >= 0 else { EngineLog.emitLazy("[HDRToneMap] graph_config failed ret=\(configRet)", category: .swPlayback); return false }
         source = srcCtx; sink = sinkCtx; self.key = key
         return true
     }

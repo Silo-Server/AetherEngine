@@ -187,7 +187,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             videoToolboxParameters = avcodec_parameters_alloc()
             if let copied = videoToolboxParameters, avcodec_parameters_copy(copied, codecpar) >= 0 {
                 do { hardwareContext = try openCodecContext(codec: codec, codecpar: codecpar, hardware: true) }
-                catch { EngineLog.emit("[SWDecoder] VideoToolbox hwaccel did not open (\(error)); libavcodec decodes in software", category: .swPlayback) }
+                catch { EngineLog.emitLazy("[SWDecoder] VideoToolbox hwaccel did not open (\(error)); libavcodec decodes in software", category: .swPlayback) }
             }
         }
         let ctx: UnsafeMutablePointer<AVCodecContext>
@@ -211,7 +211,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         use10Bit = codecpar.pointee.bits_per_raw_sample > 8 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc)
         attachesAV1DolbyVisionRPU = AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
 
-        EngineLog.emit(
+        EngineLog.emitLazy(
             "[SWDecoder] Opened: \(codecpar.pointee.width)x\(codecpar.pointee.height), codec=\(String(cString: codec.pointee.name)), threads=\(ctx.pointee.thread_count), \(use10Bit ? "10-bit" : "8-bit")"
             + (videoToolboxParameters != nil ? ", VideoToolbox hwaccel" : "")
             + (attachesAV1DolbyVisionRPU ? ", Dolby Vision 10.1 (RPU attached per frame)" : "")
@@ -260,7 +260,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                   let codec = avcodec_find_decoder(par.pointee.codec_id),
                   let sw = try? openCodecContext(codec: codec, codecpar: par, hardware: false) else { return }
             avcodec_free_context(&codecContext); codecContext = sw; releaseVideoToolbox()
-            EngineLog.emit("[SWDecoder] VideoToolbox failed \(videoToolboxFailures) packets before its first frame; libavcodec decodes in software from the next keyframe", category: .swPlayback)
+            EngineLog.emitLazy("[SWDecoder] VideoToolbox failed \(videoToolboxFailures) packets before its first frame; libavcodec decodes in software from the next keyframe", category: .swPlayback)
         }
     }
 
@@ -272,11 +272,11 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard videoToolboxParameters != nil else { return }
         if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             videoToolboxFrames += 1
-            if videoToolboxFrames == 1 { EngineLog.emit("[SWDecoder] VideoToolbox decodes: first hardware frame \(f.pointee.width)x\(f.pointee.height)", category: .swPlayback) }
+            if videoToolboxFrames == 1 { EngineLog.emitLazy("[SWDecoder] VideoToolbox decodes: first hardware frame \(f.pointee.width)x\(f.pointee.height)", category: .swPlayback) }
         } else if !loggedVideoToolboxRefusal {
             loggedVideoToolboxRefusal = true
             let name = av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"
-            EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) \(name); libavcodec decodes in software", category: .swPlayback)
+            EngineLog.emitLazy("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) \(name); libavcodec decodes in software", category: .swPlayback)
         }
     }
 
@@ -321,7 +321,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             sync { noteVideoToolboxFailure() }
             if !loggedSendFailure {
                 loggedSendFailure = true
-                EngineLog.emit("[SWDecoder] send_packet returned \(sendRet); packet dropped (logged once)", category: .swPlayback)
+                EngineLog.emitLazy("[SWDecoder] send_packet returned \(sendRet); packet dropped (logged once)", category: .swPlayback)
             }
         }
         drainDecodedFrames()
@@ -359,7 +359,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if let repaired = Self.repairedPTS(pts: f.pointee.pts, bestEffort: f.pointee.best_effort_timestamp) {
             f.pointee.pts = repaired; repairedTimestamps += 1
             if repairedTimestamps == 1 || repairedTimestamps % 250 == 0 {
-                EngineLog.emit("[SWDecoder] repaired \(repairedTimestamps) frame timestamp(s) from best_effort_timestamp", category: .swPlayback)
+                EngineLog.emitLazy("[SWDecoder] repaired \(repairedTimestamps) frame timestamp(s) from best_effort_timestamp", category: .swPlayback)
             }
         }
         if let onCacheTiming, let (sourceEpoch, pos) = SoftwarePacketCacheIdentity.identity(f) { onCacheTiming(sourceEpoch, pos, f.pointee.pts) }
@@ -394,7 +394,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                     if let active {
                         let secs = pts != Int64.min && timeBase.den > 0 ? Double(pts) * Double(timeBase.num) / Double(timeBase.den) : nil
                         if let report = deinterlaceTiming.finishInput(label: DeinterlaceTimingWindow.label(for: active), ptsSeconds: secs) {
-                            EngineLog.emit(report.logLine, category: .swPlayback)
+                            EngineLog.emitLazy(report.logLine, category: .swPlayback)
                         }
                     }
                     return
@@ -416,7 +416,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             if out.pointee.pts == Int64.min {
                 droppedUntimestampedFields += 1
                 if droppedUntimestampedFields == 1 || droppedUntimestampedFields % 250 == 0 {
-                    EngineLog.emit("[SWDecoder] dropped \(droppedUntimestampedFields) untimestamped deinterlaced frame(s)", category: .swPlayback)
+                    EngineLog.emitLazy("[SWDecoder] dropped \(droppedUntimestampedFields) untimestamped deinterlaced frame(s)", category: .swPlayback)
                 }
                 av_frame_unref(out); continue
             }
@@ -447,7 +447,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             if fromGraph { deinterlaceTiming.addTransfer(ms: Self.elapsedMs(since: t0)) }
             if let copied = transferred { pixelBuffer = copied }
             else {
-                if !loggedTransferFailure { loggedTransferFailure = true; EngineLog.emit("[SWDecoder] VT pixel transfer failed; passing filter pool buffer through", category: .swPlayback) }
+                if !loggedTransferFailure { loggedTransferFailure = true; EngineLog.emitLazy("[SWDecoder] VT pixel transfer failed; passing filter pool buffer through", category: .swPlayback) }
                 pixelBuffer = src
             }
             attachColorSpace(from: f, to: pixelBuffer)
@@ -609,7 +609,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if fmt != loggedOutputFormat {
             loggedOutputFormat = fmt
             let name = av_get_pix_fmt_name(AVPixelFormat(rawValue: frame.pointee.format)).map { String(cString: $0) } ?? "?"
-            EngineLog.emit("[SWDecoder] output \(fmt.tenBit ? "10-bit P010" : "8-bit NV12"), \(fmt.fullRange ? "full" : "video") range (frame \(name), color_range=\(frame.pointee.color_range.rawValue))", category: .swPlayback)
+            EngineLog.emitLazy("[SWDecoder] output \(fmt.tenBit ? "10-bit P010" : "8-bit NV12"), \(fmt.fullRange ? "full" : "video") range (frame \(name), color_range=\(frame.pointee.color_range.rawValue))", category: .swPlayback)
         }
         var pixelBuffer: CVPixelBuffer?
         guard let pool = ensurePixelBufferPool(width: width, height: height, format: fmt),
@@ -714,7 +714,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let resolved = Self.resolveSAR(frame: frame.pointee.sample_aspect_ratio, codecCtx: ctxSAR, stream: streamSAR, width: w, height: h)
         if resolved == nil, !loggedSARReject, latchedSAR == nil,
            let msg = Self.rejectedSARMessage(frame: frame.pointee.sample_aspect_ratio, ctx: ctxSAR, stream: streamSAR, width: w, height: h) {
-            loggedSARReject = true; EngineLog.emit(msg, category: .swPlayback)
+            loggedSARReject = true; EngineLog.emitLazy(msg, category: .swPlayback)
         }
         let (attach, latch) = Self.sarForAttachment(resolved: resolved, latched: latchedSAR)
         latchedSAR = latch
@@ -724,7 +724,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         latchedSARDict = dict
         if !loggedSARLatch {
             loggedSARLatch = true; let fSAR = frame.pointee.sample_aspect_ratio
-            EngineLog.emit("[SWDecoder] SAR latched \(sar.num):\(sar.den) (frame=\(fSAR.num):\(fSAR.den) ctx=\(ctxSAR.num):\(ctxSAR.den) stream=\(streamSAR.num):\(streamSAR.den))", category: .swPlayback)
+            EngineLog.emitLazy("[SWDecoder] SAR latched \(sar.num):\(sar.den) (frame=\(fSAR.num):\(fSAR.den) ctx=\(ctxSAR.num):\(ctxSAR.den) stream=\(streamSAR.num):\(streamSAR.den))", category: .swPlayback)
         }
         CVBufferSetAttachment(pb, kCVImageBufferPixelAspectRatioKey, dict, .shouldPropagate)
     }
