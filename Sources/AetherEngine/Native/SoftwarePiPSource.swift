@@ -9,42 +9,26 @@ import AppKit
 import AVKit
 #endif
 
-/// SW-PiP bridge (Sodalite SW-PiP Phase A): everything a host needs to build an
-/// AVPictureInPictureController ContentSource around the software path. The layer and the transport
-/// answers are plain engine state; AVKit is touched only by the optional controller helpers below.
-/// The analog of `currentAVPlayer` for sample-buffer PiP: the layer plus the four transport answers
-/// backing AVPictureInPictureSampleBufferPlaybackDelegate. Time answers live here because the
-/// enqueued frames' PTS axis (source axis, synchronizer clock) is engine knowledge.
+/// SW-PiP bridge: layer plus transport answers backing `AVPictureInPictureSampleBufferPlaybackDelegate`.
 @MainActor
 public final class SoftwarePiPSource {
-    /// The two transport answers the PiP window polls, copied out of the main actor so a delegate
-    /// callback on another thread can answer without waiting for main.
-    struct Snapshot: Sendable {
-        var isPaused: Bool
-        var range: CMTimeRange
-    }
+    struct Snapshot: Sendable { var isPaused: Bool, range: CMTimeRange }
 
     public let layer: AVSampleBufferDisplayLayer
     let isLive: Bool
-    /// Last values computed on the main actor. Read off main by the playback delegate.
     nonisolated let snapshot = OSAllocatedUnfairLock(initialState: Snapshot(isPaused: true, range: .invalid))
     private weak var engine: AetherEngine?
     #if canImport(AVKit) && !os(watchOS)
     private weak var controller: AVPictureInPictureController?
     #endif
     #if os(macOS)
-    /// The windows that existed when the controller was made, so the PiP window can be told apart later.
     private(set) var windowsBeforeController: NSHashTable<NSWindow>?
     #endif
     private var stateCancellables: Set<AnyCancellable> = []
 
     init(layer: AVSampleBufferDisplayLayer, isLive: Bool, engine: AetherEngine) {
-        self.layer = layer
-        self.isLive = isLive
-        self.engine = engine
+        self.layer = layer; self.isLive = isLive; self.engine = engine
         refreshSnapshot()
-        // One subscription per source, independent of any controller: a host that uses
-        // `playbackDelegate` with its own ContentSource still gets a fresh off-main snapshot.
         let refresh: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -58,70 +42,42 @@ public final class SoftwarePiPSource {
         engine.$duration.dropFirst().sink { _ in refresh() }.store(in: &stateCancellables)
     }
 
-    /// Recompute the transport answers from the engine and publish them to `snapshot`.
     @discardableResult
     func refreshSnapshot() -> Snapshot {
-        let fresh: Snapshot
-        if let engine {
-            fresh = Snapshot(
-                isPaused: engine.state != .playing,
-                range: AetherEngine.softwarePiPTimeRange(
-                    isLive: isLive,
-                    sourceTime: engine.sourceTime,
-                    currentTime: engine.currentTime,
-                    duration: engine.duration
-                )
-            )
-        } else {
-            // No engine means no content to describe, which is not the same as a live source.
-            fresh = Snapshot(isPaused: true, range: .invalid)
-        }
+        let fresh: Snapshot = engine.map {
+            Snapshot(isPaused: $0.state != .playing,
+                     range: AetherEngine.softwarePiPTimeRange(isLive: isLive, sourceTime: $0.sourceTime, currentTime: $0.currentTime, duration: $0.duration))
+        } ?? Snapshot(isPaused: true, range: .invalid)
         snapshot.withLock { $0 = fresh }
         return fresh
     }
 
-    /// Playable range on the enqueued frames' PTS axis (source axis). Live sources report an
-    /// indefinite range so the window shows live UI. `.invalid` when the engine is gone: there is
-    /// no content to describe, which is not the same as a live source.
-    /// The read also refreshes the off-main snapshot on purpose.
+    /// Playable range on the source PTS axis (indefinite for live, `.invalid` once engine is gone).
     public func timeRange() -> CMTimeRange { refreshSnapshot().range }
-
-    /// The read also refreshes the off-main snapshot on purpose.
+    /// Whether playback is currently paused; refreshes the off-main snapshot.
     public var isPaused: Bool { refreshSnapshot().isPaused }
 
-    /// Close the PiP window of the controller this source made, if any. The engine calls this when
-    /// the session ends; a host that built its own controller closes it on `softwarePiPSource == nil`.
     func endPictureInPicture() {
         #if canImport(AVKit) && !os(watchOS)
         controller?.stopPictureInPicture()
         #endif
     }
 
-    /// The PiP window changed size (the render-size delegate callback): macOS looks again for the
-    /// window's picture area.
     func pictureInPictureRenderSizeChanged() {
         #if os(macOS)
         engine?.pictureInPictureAreaTracker?.refresh()
         #endif
     }
 
-    public func setPlaying(_ playing: Bool) {
-        if playing { engine?.play() } else { engine?.pause() }
-    }
+    public func setPlaying(_ playing: Bool) { if playing { engine?.play() } else { engine?.pause() } }
+    public func skip(by seconds: Double) { Task { [weak self] in await self?.skipAndWait(by: seconds) } }
 
-    public func skip(by seconds: Double) {
-        Task { await skipAndWait(by: seconds) }
-    }
-
-    /// The seek target for a PiP skip button: relative to the playhead, never before 0, and on a
-    /// finite VOD never past the end. Live sources have no end to clamp to.
     nonisolated static func skipTarget(isLive: Bool, currentTime: Double, duration: Double, by seconds: Double) -> Double {
         let target = max(0, currentTime + seconds)
         guard !isLive, duration.isFinite, duration > 0 else { return target }
         return min(target, duration)
     }
 
-    /// `skip(by:)` that returns once the seek has settled, for the PiP skip completion handler.
     func skipAndWait(by seconds: Double) async {
         guard let engine else { return }
         let departure = engine.currentTime
@@ -131,30 +87,16 @@ public final class SoftwarePiPSource {
     }
 
     #if canImport(AVKit) && !os(watchOS)
-    /// The playback delegate that maps the PiP window's play, pause, skip and time-range queries onto
-    /// this source. Held here because `ContentSource` does not keep its delegate alive.
+    /// Playback delegate mapping PiP play, pause, skip, and time-range queries onto this source.
     public private(set) lazy var playbackDelegate = SoftwarePiPPlaybackDelegate(source: self)
-
-    /// True when the system offers PiP at all. The layer exists for the life of the source; the check
-    /// is system-wide.
+    /// True when the system offers Picture in Picture.
     public static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
-    /// A ready `AVPictureInPictureController` for this session's display layer, or nil when PiP is
-    /// not supported on this device. A reload replaces `AetherEngine.softwarePiPSource` and the
-    /// content source holds its delegate weakly, so rebuild the controller on every source change.
-    /// When `state` or `duration` changes, the source refreshes its snapshot and invalidates the
-    /// playback state of the controller it made (the latest one). The host keeps the controller, sets its delegate and
-    /// calls `startPictureInPicture()`; it must also set `AetherEngine.pictureInPictureActive`: true in
-    /// will-start, false in did-stop and on a failed start. On macOS clear it in will-stop instead:
-    /// the layout change it causes crashes `PIPAgent` when it lands during the window's teardown
-    /// (AE#1201). tvOS AVKit accepts the source but does not present sample-buffer content (README,
-    /// Picture in Picture).
+    /// Creates an `AVPictureInPictureController` bound to this source's display layer.
     public func makePictureInPictureController() -> AVPictureInPictureController? {
         guard Self.isSupported else { return nil }
-        let content = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: layer, playbackDelegate: playbackDelegate)
+        let content = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: playbackDelegate)
         #if os(macOS)
-        // Weak, so a window freed before PiP starts cannot be mistaken for the PiP window by address.
         let before = NSHashTable<NSWindow>.weakObjects()
         (NSApp?.windows ?? []).forEach(before.add)
         windowsBeforeController = before
@@ -167,22 +109,14 @@ public final class SoftwarePiPSource {
 }
 
 #if canImport(AVKit) && !os(watchOS)
-/// `AVPictureInPictureSampleBufferPlaybackDelegate` over a `SoftwarePiPSource`. AVKit gives these
-/// callbacks no thread contract, and the main thread may be waiting on AVKit itself, so nothing here
-/// blocks on main: on main the live values are read, elsewhere the last published snapshot.
+/// `AVPictureInPictureSampleBufferPlaybackDelegate` over `SoftwarePiPSource` without blocking main.
 public final class SoftwarePiPPlaybackDelegate: NSObject, AVPictureInPictureSampleBufferPlaybackDelegate, @unchecked Sendable {
     private weak var source: SoftwarePiPSource?
-
-    init(source: SoftwarePiPSource) {
-        self.source = source
-    }
+    init(source: SoftwarePiPSource) { self.source = source }
 
     public func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { source?.setPlaying(playing) }
-        } else {
-            Task { @MainActor [weak source] in source?.setPlaying(playing) }
-        }
+        if Thread.isMainThread { MainActor.assumeIsolated { source?.setPlaying(playing) } }
+        else { Task { @MainActor [weak source] in source?.setPlaying(playing) } }
     }
 
     public func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
@@ -198,23 +132,14 @@ public final class SoftwarePiPPlaybackDelegate: NSObject, AVPictureInPictureSamp
     }
 
     public func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { source?.pictureInPictureRenderSizeChanged() }
-        } else {
-            Task { @MainActor [weak source] in source?.pictureInPictureRenderSizeChanged() }
-        }
+        if Thread.isMainThread { MainActor.assumeIsolated { source?.pictureInPictureRenderSizeChanged() } }
+        else { Task { @MainActor [weak source] in source?.pictureInPictureRenderSizeChanged() } }
     }
 
     public func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping @Sendable () -> Void) {
         let seconds = skipInterval.seconds
-        guard skipInterval.isNumeric, seconds.isFinite else {
-            completionHandler()
-            return
-        }
-        Task { @MainActor [weak source] in
-            await source?.skipAndWait(by: seconds)
-            completionHandler()
-        }
+        guard skipInterval.isNumeric, seconds.isFinite else { completionHandler(); return }
+        Task { @MainActor [weak source] in await source?.skipAndWait(by: seconds); completionHandler() }
     }
 }
 #endif
