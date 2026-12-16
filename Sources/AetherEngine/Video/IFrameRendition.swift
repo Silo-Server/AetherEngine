@@ -346,7 +346,10 @@ final class IFrameJPEGBuilder {
 
     static func makeInit(width: Int, height: Int) -> Data {
         let z = { (n: Int) -> [UInt8] in [UInt8](repeating: 0, count: n) }
-        let b16 = MP4BoxReader.be16, b32 = MP4BoxReader.be32, bx = MP4BoxReader.box, fbx = MP4BoxReader.fullBox
+        let b16 = MP4BoxReader.be16, b32 = MP4BoxReader.be32, bx = MP4BoxReader.box
+        func fbx(_ type: String, version: UInt8, flags: UInt32, payload: [UInt8]) -> [UInt8] {
+            MP4BoxReader.fullBox(type, version: version, flags: flags, payload: payload)
+        }
         let ftyp = bx("ftyp", Array("iso6".utf8) + b32(0) + Array("iso6mp41".utf8))
         let mvhd = fbx("mvhd", version: 0, flags: 0, payload: b32(0) + b32(0) + b32(timescale) + b32(0) + b32(0x0001_0000) + b16(0x0100) + z(10) + unityMatrix + z(24) + b32(2))
         let tkhd = fbx("tkhd", version: 0, flags: 3, payload: b32(0) + b32(0) + b32(1) + b32(0) + b32(0) + z(16) + unityMatrix + b32(UInt32(width) << 16) + b32(UInt32(height) << 16))
@@ -365,7 +368,10 @@ final class IFrameJPEGBuilder {
     static func makeFragment(jpeg: Data, sequence: UInt32, startSeconds: Double, durationSeconds: Double) -> Data {
         let start = UInt64(max(0, (startSeconds * Double(timescale)).rounded()))
         let duration = UInt32(max(1, (durationSeconds * Double(timescale)).rounded()))
-        let b32 = MP4BoxReader.be32, bx = MP4BoxReader.box, fbx = MP4BoxReader.fullBox
+        let b32 = MP4BoxReader.be32, bx = MP4BoxReader.box
+        func fbx(_ type: String, version: UInt8, flags: UInt32, payload: [UInt8]) -> [UInt8] {
+            MP4BoxReader.fullBox(type, version: version, flags: flags, payload: payload)
+        }
         let tfhd = fbx("tfhd", version: 0, flags: 0x02_0018, payload: b32(1) + b32(duration) + b32(UInt32(jpeg.count)))
         let tfdt = fbx("tfdt", version: 1, flags: 0, payload: MP4BoxReader.be64(start))
         let mfhd = fbx("mfhd", version: 0, flags: 0, payload: b32(sequence))
