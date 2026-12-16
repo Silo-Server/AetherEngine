@@ -305,6 +305,21 @@ final class Issue293LiveCarriageProbeTests: XCTestCase {
         XCTAssertEqual(verdict, .inconclusive)
     }
 
+    func testSegmentDisconnectAfterHEVCVerdict() async throws {
+        let packet = transportStream(streamType: 0x24).prefix(188)
+        let head = Data((0..<32).flatMap { _ in packet })
+        let server = try XCTUnwrap(ScriptedOriginServer { _ in
+            .init(declaredLength: 128 * 1024, close: true, body: head)
+        })
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/live.ts"))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let verdict = await HLSCarriageProbe.classifyDeferredSegmentHead(
+            url: url, httpHeaders: [:], credentialOrigin: url, session: session)
+        XCTAssertEqual(verdict, .hevcInMPEGTS)
+    }
+
     func testUnreachableSegmentStaysInconclusive() async throws {
         let media = try XCTUnwrap(URL(string: "https://live.test/gap.m3u8"))
         Issue293URLProtocol.bodyByURL[media.absoluteString] = liveMediaPlaylist("gap0.ts")

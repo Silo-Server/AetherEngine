@@ -61,11 +61,18 @@ enum HLSCarriageProbe {
         }
     }
 
-    /// Reads up to `maximumSegmentHeadBytes` via `BoundedHTTPFetch` (chunked, zero byte-by-byte AsyncBytes).
+    /// Inspect every 32 TS packets so a slow or broken tail cannot hide a definitive PMT.
     static func classifySegmentHead(
         url: URL, httpHeaders: [String: String], session: URLSession, decryption: (key: Data, iv: Data)? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context
     ) async throws -> MPEGTransportStreamCodecProbe.Verdict {
+        func classify(_ data: Data) -> MPEGTransportStreamCodecProbe.Verdict {
+            guard let decryption else { return MPEGTransportStreamCodecProbe.classify(data) }
+            let plain = HLSSegmentDecryptor.decryptAES128CBCHead(data, key: decryption.key, iv: decryption.iv)
+            return MPEGTransportStreamCodecProbe.classify(plain ?? Data())
+        }
+        var nextCheck = segmentHeadChunkBytes
+        var settled: MPEGTransportStreamCodecProbe.Verdict?
         var request = HLSIngestCore.makeRequest(url, headers: httpHeaders, diagnosticContext: diagnosticContext)
         request.setValue("bytes=0-\(maximumSegmentHeadBytes - 1)", forHTTPHeaderField: "Range")
         let fetch = BoundedHTTPFetch(
@@ -76,13 +83,24 @@ enum HLSCarriageProbe {
                 return (s == 200 || s == 206)
                     ? .allow(reserve: segmentHeadChunkBytes, limit: maximumSegmentHeadBytes, cancelAtLimit: true)
                     : .cancel(markRefused: true)
+            },
+            stopAtPrefix: { data in
+                while data.count >= nextCheck {
+                    let verdict = classify(data.prefix(nextCheck))
+                    if verdict != .inconclusive {
+                        settled = verdict
+                        return true
+                    }
+                    nextCheck += segmentHeadChunkBytes
+                }
+                return false
             })
         let result = await fetch.run(request: request, session: session)
         if result.refused { throw HLSIngestError.playlistUnreachable(status: result.httpResponse?.statusCode ?? -1) }
+        if let settled { return settled }
         if !result.truncated, let error = result.error { throw error }
         guard !result.data.isEmpty else { throw HLSIngestError.unsupportedSegmentFormat }
-        let readable = decryption.map { HLSSegmentDecryptor.decryptAES128CBCHead(result.data, key: $0.key, iv: $0.iv) ?? Data() } ?? result.data
-        return MPEGTransportStreamCodecProbe.classify(readable)
+        return classify(result.data)
     }
 
     private static func resolveFirstSegment(

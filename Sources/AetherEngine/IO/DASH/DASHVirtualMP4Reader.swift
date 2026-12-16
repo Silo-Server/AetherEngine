@@ -344,7 +344,9 @@ final class SharedSessionRangeReader: IOReader, ByteRangeFetching, SourceTransfe
             if position >= totalSize { return 0 }
             if position < bufferStart || position >= bufferStart + Int64(buffer.count) {
                 let want = Int(min(max(Int64(256 * 1024), Int64(n)), totalSize - position))
-                guard want > 0, let data = fetchRangeData(offset: position, length: want, stop: nil), !data.isEmpty else { return -1 }
+                // A disc read can return a short 206 and resume at the next byte.
+                // Only DASH cache fills need an entire range in one call.
+                guard want > 0, let data = fetchWithRetry(offset: position, length: want, stop: nil) else { return -1 }
                 bufferStart = position; buffer = data
             }
             let copied = AVIOReader.copySlice(from: buffer, offset: Int(position - bufferStart),

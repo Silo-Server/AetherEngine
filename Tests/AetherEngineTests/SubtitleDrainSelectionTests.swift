@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Combine
 @testable import AetherEngine
 
 /// #112 rework: embedded overlay selection targets the playhead-paced drainer instead of a
@@ -24,6 +25,19 @@ struct SubtitleDrainSelectionTests {
         #expect(engine.activeEmbeddedSubtitleStreamIndex == 3)
         #expect(engine.activeSubtitleTrackIndex == 3)
         #expect(engine.isLoadingSubtitles == false)
+    }
+
+    @Test("Clearing subtitles when the track ID is published cancels embedded activation")
+    func clearDuringEmbeddedSelection() throws {
+        let engine = try makeLoadedEngine()
+        let subscription = engine.$activeSubtitleTrackIndex.sink { id in
+            if id == 3 { engine.clearSubtitle() }
+        }
+        defer { subscription.cancel() }
+        engine.selectSubtitleTrack(index: 3)
+        #expect(!engine.isSubtitleActive)
+        #expect(engine.activeSubtitleTrackIndex == nil)
+        #expect(engine.subtitleDrainTargets[.primary] == nil)
     }
 
     @Test("clearSubtitle drops the primary drain target")

@@ -91,8 +91,9 @@ extension AetherEngine {
     private func activateEmbeddedSubtitle(channel: SubtitleChannel, streamIndex: Int32, trackIndex: Int, startAt: Double, keepsOCRWorker: Bool = false) {
         let ch = subtitleChannelState(channel); cancelSidecarTask(channel: channel)
         if channel == .secondary { ch.loadedSidecarURL = nil; ch.loadedSidecarHeaders = nil; ch.sidecarASSHeader = nil }
-        else { activeEmbeddedSubtitleStreamIndex = streamIndex; activeSubtitleTrackIndex = trackIndex }
+        else { activeEmbeddedSubtitleStreamIndex = streamIndex }
         ch.isActive = true; ch.cues = []; pgsStaleArrivalGates[channel]?.reset()
+        if channel == .primary, !publishPrimarySelection(trackIndex) { return }
         subtitleDrainTargets[channel] = streamIndex; subtitleDrainDecoders[channel] = nil; subtitleDrainCursors[channel] = nil
         refreshSubtitleStoreProtection()
         if channel == .primary, nativeSubtitleRenderingRequested, !keepsOCRWorker,
@@ -912,8 +913,8 @@ extension AetherEngine {
         }
         if sharesStoreFill, runningExternalStoreFillIDs.contains(id), wantsStyledASS || store != nil {
             if let store { externalNativeStoreFillQueue.prioritize(store) }
+            pgsStaleArrivalGates[.primary]?.reset()
             beginPrimaryExternalOverlay(id: id, track: track, cues: [], assHeader: nil, loading: true, drainReason: .sidecarSelected)
-            pgsStaleArrivalGates[.primary]?.reset(); primaryAwaitingExternalStoreFillID = id
             EngineLog.emitLazy("[AetherEngine] external subtitle waits for its store fill: id=\(id)", category: .engine)
             return
         }
@@ -925,9 +926,21 @@ extension AetherEngine {
                                              assHeader: String?, loading: Bool, drainReason: SubtitleDrainStopReason) {
         deselectInjectedSubtitleForOverlay(); cancelSidecarTask()
         clearSubtitleDrainTarget(channel: .primary, reason: drainReason)
-        activeEmbeddedSubtitleStreamIndex = -1; activeSubtitleTrackIndex = id
+        activeEmbeddedSubtitleStreamIndex = -1
         loadedSidecarURL = track.url; loadedSidecarHeaders = nil; sidecarASSHeader = assHeader
         isSubtitleActive = true; subtitleCues = cues; isLoadingSubtitles = loading
+        if loading { primaryAwaitingExternalStoreFillID = id }
+        _ = publishPrimarySelection(id)
+    }
+
+    private func publishPrimarySelection(_ id: Int) -> Bool {
+        // @Published delivers the ID before storing it. A subscriber can clear the track mid-write.
+        activeSubtitleTrackIndex = id
+        guard isSubtitleActive else {
+            activeSubtitleTrackIndex = nil
+            return false
+        }
+        return true
     }
 
     func externalStoreFillFinished(_ outcome: ExternalSubtitleFillOutcome, generation: UInt64) {
