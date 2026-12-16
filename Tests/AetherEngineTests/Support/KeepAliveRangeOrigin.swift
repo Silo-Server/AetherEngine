@@ -10,14 +10,16 @@ final class KeepAliveRangeOrigin: @unchecked Sendable {
     private let listener: LoopbackListener
     private let data: Data
     private let contentType: String?
+    private let rangeLimit: Int?
     private let lock = NSLock()
     private var connections: Set<Int32> = []
     private var stopped = false
     private var accepted = 0
 
-    init?(data: Data, contentType: String? = nil) {
+    init?(data: Data, contentType: String? = nil, rangeLimit: Int? = nil) {
         self.data = data
         self.contentType = contentType
+        self.rangeLimit = rangeLimit
         guard let listener = LoopbackListener(backlog: 16) else { return nil }
         self.listener = listener
         port = listener.port
@@ -65,6 +67,7 @@ final class KeepAliveRangeOrigin: @unchecked Sendable {
             if let range = Self.range(in: head) {
                 start = range.start
                 end = min(end, range.end ?? end)
+                if let rangeLimit { end = min(end, start + rangeLimit - 1) }
             }
             guard start < data.count, end >= start else {
                 guard writeAll(fd, Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n".utf8))
