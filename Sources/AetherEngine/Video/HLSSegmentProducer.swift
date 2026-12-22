@@ -1035,7 +1035,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     }
 
     /// Media the consumer has yet to play: what it holds, and the segments cut for it since its last fetch.
-    /// A consumer that has reported nothing counts as holding nothing.
+    /// A consumer that has reported nothing counts as holding nothing. Right after a seek back, its last report may
+    /// be a second old and still count what it held before.
     private func mediaAheadOfPlayhead(head: Int) -> Double {
         guard head > baseIndex, head - baseIndex < segmentBoundaries.count else { return 0 }
         let next = max(baseIndex, min(head, cache.targetIndex + 1))

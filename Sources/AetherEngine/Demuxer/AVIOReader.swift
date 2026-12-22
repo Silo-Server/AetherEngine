@@ -375,6 +375,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     var deliveryGapEndCountForTesting: Int { winCond.withLock { deliveryGapEnds } }
     var watchdogEndLifetimesForTesting: [Double] { winCond.withLock { watchdogEndLifetimes } }
     var hasLiveConnectionForTesting: Bool { winCond.withLock { activeTransfer != nil } }
+    var isHeldPullParkedForTesting: Bool { winCond.withLock { heldPullParkedGeneration == connGeneration } }
     var lastTransportFailureCode: Int? { transportFailureLock.withLock { recordedTransportFailure } }
     var lastReadFailure: AVIOReaderError? { streamLock.withLock { streamFailureCause } }
     var detourResidentBlocksForTesting: Int { detourCache.residentCount }
@@ -388,13 +389,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     var openedLiveMPEGTSPrefix: Bool { winCond.withLock { openLiveMPEGTSPrefix } }
     var deliveryGapSecondsForTesting: Double {
         winCond.withLock {
-            if heldConnectionEnabled, (winHighWater - windowAheadLocked()) < Self.heldPullSlack { return 0 }
+            if heldConnectionEnabled, heldRoomLocked() < Self.heldPullSlack { return 0 }
             return Self.elapsedSec(since: lastDeliveryAt)
         }
     }
     /// Nobody reads for a while, and others want the link: the open request ends at its next bytes instead of
-    /// filling the window. Reading on asks for the rest, as after any backpressure end.
-    func leaveLink(_ leaves: Bool) { winCond.withLock { leavesLink = leaves } }
+    /// filling the window. Reading on asks for the rest, as after any backpressure end. A held connection is there
+    /// to ask once, so it stays open and pulls nothing.
+    func leaveLink(_ leaves: Bool) { winCond.withLock { leavesLink = leaves; winCond.broadcast() } }
+    /// How much more a held connection may pull.
+    private func heldRoomLocked() -> Int { leavesLink ? 0 : winHighWater - windowAheadLocked() }
     var windowDiagnostics: (windowBytes: Int, aheadBytes: Int, parked: Bool) {
         winCond.withLock { (window.count, windowAheadLocked(), connEndedByBackpressure) }
     }
@@ -1902,7 +1906,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             guard generation == connGeneration, !connEnded, let transfer = activeTransfer else { return .noop }
             if openAwaitedGeneration == generation, !connFirstDataSeen { return .rearm(connStallTimeout) }
             let gap = Self.elapsedSec(since: lastDeliveryAt)
-            if heldConnectionEnabled && (winHighWater - windowAheadLocked()) < Self.heldPullSlack {
+            if heldConnectionEnabled && heldRoomLocked() < Self.heldPullSlack {
                 // Only pause watchdog when heldConnectionPullBudget is actively parked waiting for room.
                 lastDeliveryAt = DispatchTime.now()
                 trickleSamples = [(lastDeliveryAt, genDeliveredBytes)]
@@ -2666,7 +2670,7 @@ extension AVIOReader: HeldSourceConnectionDelegate {
         winCond.withLock {
             defer { if heldPullParkedGeneration == connection.generation { heldPullParkedGeneration = nil } }
             while connection.generation == connGeneration && !connEnded && !isClosed {
-                let ahead = windowAheadLocked(), room = winHighWater - ahead
+                let ahead = windowAheadLocked(), room = heldRoomLocked()
                 if room >= Self.heldPullSlack {
                     budget = min(room, Self.heldMaxPullBytes)
                     lastDeliveryAt = DispatchTime.now()

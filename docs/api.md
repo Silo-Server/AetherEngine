@@ -1235,8 +1235,8 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 `readAheadLimitSeconds` caps how far a playing VOD session reads ahead, so that something else on the same connection gets the bandwidth. A host that plays one film on two screens can set it on the screen with minutes in hand while the other one loads.
 
 - The limit is also a floor. Once the session holds less than that ahead of the playhead, it reads on.
-- A segment AVPlayer has asked for is never held back, also under a limit lower than what AVPlayer holds itself.
-- It takes effect at the next packet. The request under way ends, and background scrub previews wait.
+- The segment AVPlayer asked for last is never held back, also under a limit lower than what AVPlayer holds itself.
+- It takes effect at the next packet. The request under way ends, and background scrub previews wait. With [`heldSourceConnection`](#heldsourceconnection) the request stays open and pulls nothing, so the bandwidth is free but the origin still counts the connection.
 - Set it back to nil to read as far ahead as `LoadOptions.forwardBufferSegments` allows. It can change at any time and holds across loads.
 - Only VOD on the native loopback route honors it. Live sessions, `nativeRemoteHLS` and the software path ignore it.
 

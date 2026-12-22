@@ -14,7 +14,7 @@ the public-API contract.
 
 - **A host can pause a session's read-ahead.** `readAheadLimitSeconds` keeps a VOD session on the
   native route from reading further ahead than that, so another screen on the same connection can
-  load. It never drains the buffer below the limit or holds back a segment AVPlayer asked for.
+  load. It never drains the buffer below the limit or holds back the segment AVPlayer waits for.
 - **Playback does less work while paused.** The software player publishes the stopped clock
   and keeps tracking live windows, recordings and packet caches that can change during a pause.
 - **Upscaling and picture processing use less CPU.** Eligible progressive 8-bit H.264 sessions
