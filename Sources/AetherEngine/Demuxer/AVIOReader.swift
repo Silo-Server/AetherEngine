@@ -289,7 +289,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var connStatus = 0, connGeneration = 0, trickleEnds = 0, deliveryGapEnds = 0
     private var connHeaderRevision: UInt64 = 0, connRetryAfter: TimeInterval = 0, connTextNoticeRetryAfter: TimeInterval = 0
     private var connURLFailureCode: Int?, connRangeEnd: Int64?, rangeIgnoredAtOpenLength: Int64?, openAwaitedGeneration: Int?
-    private var connEnded = false, connEndedByBackpressure = false, postEndOvershootLogged = false
+    private var connEnded = false, connEndedByBackpressure = false, postEndOvershootLogged = false, leavesLink = false
     private var deliveryGapWatchdogParked = false, forwardWaitActive = false, rangeVerdictPending = false
     private var heldPullParkedGeneration: Int?
     private(set) var originIgnoresRange = false
@@ -392,6 +392,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             return Self.elapsedSec(since: lastDeliveryAt)
         }
     }
+    /// Nobody reads for a while, and others want the link: the open request ends at its next bytes instead of
+    /// filling the window. Reading on asks for the rest, as after any backpressure end.
+    func leaveLink(_ leaves: Bool) { winCond.withLock { leavesLink = leaves } }
     var windowDiagnostics: (windowBytes: Int, aheadBytes: Int, parked: Bool) {
         winCond.withLock { (window.count, windowAheadLocked(), connEndedByBackpressure) }
     }
@@ -2025,7 +2028,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.broadcast()
         var toCancel: (any PersistentTransfer)?
         let ahead = windowAheadLocked()
-        if ahead > winHighWater, !connEnded, !isClosed, let installed = activeTransfer, !installed.isDemandDriven {
+        if ahead > (leavesLink ? 0 : winHighWater), !connEnded, !isClosed, let installed = activeTransfer, !installed.isDemandDriven {
             connEndedByBackpressure = true; connEnded = true
             toCancel = activeTransfer; activeTransfer = nil; winCond.broadcast()
         }

@@ -1183,6 +1183,21 @@ public final class AetherEngine: ObservableObject {
     var liveOutageResumeWatcher: Task<Void, Never>? = nil, liveOutageSourceGivenUp = false
     let extractorYieldState = ExtractorYieldState(), renderedPositionMirror = AtomicDouble(0)
     let consumerContiguousBufferMirror = AtomicOptionalDouble(nil), playIntentMirror = AtomicBool(true)
+    let readAheadLimitMirror = AtomicOptionalDouble(nil)
+
+    /// While set, a VOD session on the native loopback route reads no further once this many seconds of media are
+    /// ready past the playhead, and leaves the link to others. It reads on as soon as playback has used some, so it
+    /// never drains below that. Can change at any time, holds across loads, and nil reads as far ahead as
+    /// `LoadOptions.forwardBufferSegments` allows. Live sessions and the other routes ignore it.
+    public var readAheadLimitSeconds: Double? {
+        get { readAheadLimitMirror.get() }
+        set {
+            let limit = newValue.flatMap { $0.isFinite ? max(0, $0) : nil }
+            guard limit != readAheadLimitMirror.get() else { return }
+            readAheadLimitMirror.set(limit)
+            nativeVideoSession?.notifyReadAheadLimitChanged()
+        }
+    }
     let hasRenderedFirstFrameMirror = AtomicBool(false)
 
     func setPlayIntentMirror(_ playing: Bool) {

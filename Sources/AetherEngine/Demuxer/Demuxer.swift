@@ -137,6 +137,7 @@ public final class Demuxer: @unchecked Sendable {
     var canJoinDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviLayers != nil } }
     var joinsDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviJoinsEnhancement } }
     var readsSourceDirectly: Bool { avioProvider == nil }
+    func leaveLink(_ leaves: Bool) { (avioProvider as? AVIOReader)?.leaveLink(leaves) }
     func capSourceRangeSize(_ bytes: Int?) { (avioProvider as? AVIOReader)?.setRangeSizeCap(bytes) }
     var lastUnplannedSourceReconnectAt: Date? { (avioProvider as? AVIOReader)?.lastUnplannedReconnectAt }
     var ioWindowDiagnostics: (windowBytes: Int, aheadBytes: Int, parked: Bool)? { (avioProvider as? AVIOReader)?.windowDiagnostics }

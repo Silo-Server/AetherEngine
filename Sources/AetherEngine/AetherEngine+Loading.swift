@@ -1001,6 +1001,7 @@ extension AetherEngine {
         session.playIntentProvider = { [playIntentMirror] in playIntentMirror.get() }
         session.hasStartedRenderingProvider = { [hasRenderedFirstFrameMirror] in hasRenderedFirstFrameMirror.get() }
         session.consumerBufferedSecondsProvider = { [consumerContiguousBufferMirror] in consumerContiguousBufferMirror.get() }
+        session.readAheadLimitProvider = { [readAheadLimitMirror] in readAheadLimitMirror.get() }
         session.recoverySeekTargetProvider = { [recoverySeekTargetMirror] in recoverySeekTargetMirror.get() }
         session.onDamagedStretch = { [weak self] f, r in self?.hop(for: generation) { [weak self] in self?.noteDamagedStretch(fromSourceSeconds: f, resumeSourceSeconds: r) } }
         session.onSkipPastDamage = { [weak self] src in

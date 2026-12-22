@@ -1230,6 +1230,15 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 - The software sampler builds an immutable snapshot in the background and publishes it on the main actor, including while paused. Cached seeks keep retained spans; a cache miss clears them when the old store is discarded. Seek, replacement and teardown guards reject a late snapshot.
 - Live playback keeps exposing its separate seekable window, not VOD resident ranges.
 
+### Pausing the read-ahead
+
+`readAheadLimitSeconds` caps how far a playing VOD session reads ahead, so that something else on the same connection gets the bandwidth. A host that plays one film on two screens can set it on the screen with minutes in hand while the other one loads.
+
+- The limit is also a floor. Once the session holds less than that ahead of the playhead, it reads on.
+- It takes effect at the next packet. The request under way ends, and background scrub previews wait.
+- Set it back to nil to read as far ahead as `LoadOptions.forwardBufferSegments` allows. It can change at any time and holds across loads.
+- Only VOD on the native loopback route honors it. Live sessions, `nativeRemoteHLS` and the software path ignore it.
+
 ### Software VOD positioning and read failures
 
 After a source read failure, the software packets already committed and their verified ranges stay. Cached seeks may replay them, but draining those packets still throws the original read failure. The error does not turn into EOF, and does not flush unresolved successor timestamps. Storage or packet-envelope failures make the cache unusable instead. A cold seek starts a new source lifetime.
