@@ -4,20 +4,14 @@ import Testing
 
 @Suite("Read-ahead limit")
 struct ReadAheadLimitTests {
-    /// The fixture has a keyframe every second, so one segment per second.
-    @Test("The pump stops at the limit, follows the consumer and goes on without one", .timeLimit(.minutes(3)))
-    func parksAtTheLimit() async throws {
+    /// A pump over a fixture with a keyframe every second, so one segment per second.
+    private func makePump(cache: SegmentCache, limit: AtomicOptionalDouble, held: AtomicOptionalDouble) throws -> (HLSSegmentProducer, Demuxer) {
         let data = try #require(Data(base64Encoded: Issue234SideReaderSeekAnchorTests.fixtureBase64,
                                      options: .ignoreUnknownCharacters))
         let demuxer = Demuxer()
         try demuxer.open(reader: DataIOReader(data: data), formatHint: "matroska")
-        defer { demuxer.close() }
         let videoIndex = demuxer.videoStreamIndex
         let stream = try #require(demuxer.stream(at: videoIndex))
-
-        let cache = SegmentCache(forwardWindow: 64, backwardWindow: 4)
-        defer { cache.close() }
-        cache.declareTarget(0)
         let producer = HLSSegmentProducer(
             demuxer: demuxer, videoStreamIndex: videoIndex,
             video: .init(codecpar: UnsafePointer(stream.pointee.codecpar),
@@ -25,9 +19,19 @@ struct ReadAheadLimitTests {
             cache: cache, targetSegmentDurationSeconds: 1, videoFallbackDurationPts: 200,
             desiredFirstVideoTfdtPts: 0, segmentBoundaries: (0..<15).map { Int64($0) * 1000 },
             bufferAheadSegments: 64)
-        let limit = AtomicOptionalDouble(4), held = AtomicOptionalDouble(1)
         producer.readAheadLimitProvider = { limit.get() }
         producer.consumerBufferedSecondsProvider = { held.get() }
+        return (producer, demuxer)
+    }
+
+    @Test("The pump stops at the limit, follows the consumer and goes on without one", .timeLimit(.minutes(3)))
+    func parksAtTheLimit() async throws {
+        let cache = SegmentCache(forwardWindow: 64, backwardWindow: 4)
+        defer { cache.close() }
+        cache.declareTarget(0)
+        let limit = AtomicOptionalDouble(4)
+        let (producer, demuxer) = try makePump(cache: cache, limit: limit, held: AtomicOptionalDouble(1))
+        defer { demuxer.close() }
         producer.start()
         defer { producer.stop() }
 
@@ -35,6 +39,7 @@ struct ReadAheadLimitTests {
         try await waitFor { cache.highestStoredIndex == 4 }
         try await Task.sleep(for: .seconds(1.5))
         #expect(cache.highestStoredIndex == 4)
+        #expect(cache.parkedSinceLastStore, "its next segment would count as a slow source")
 
         cache.declareTarget(2)
         try await waitFor { cache.highestStoredIndex == 6 }
@@ -44,6 +49,26 @@ struct ReadAheadLimitTests {
         limit.set(nil)
         cache.wakeWaiters()
         try await waitFor { cache.highestStoredIndex >= 12 }
+    }
+
+    /// AVPlayer may hold a minute and ask for more. Left alone, that request ends empty after 30 seconds, and
+    /// its retry restarts the pump.
+    @Test("A segment the consumer asked for is not held back, however much it holds", .timeLimit(.minutes(3)))
+    func answersAWaitingRequest() async throws {
+        let cache = SegmentCache(forwardWindow: 64, backwardWindow: 4)
+        defer { cache.close() }
+        cache.declareTarget(0)
+        let (producer, demuxer) = try makePump(cache: cache, limit: AtomicOptionalDouble(4), held: AtomicOptionalDouble(60))
+        defer { demuxer.close() }
+        producer.start()
+        defer { producer.stop() }
+
+        for asked in 1...3 {
+            cache.declareTarget(asked)
+            try await waitFor { cache.highestStoredIndex == asked }
+            try await Task.sleep(for: .seconds(0.7))
+            #expect(cache.highestStoredIndex == asked, "nobody asked for the next one yet")
+        }
     }
 
     /// The origin sends 50 MB a second, so a third of one fills the window.

@@ -1045,14 +1045,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// Parks before the next packet while the host caps reading ahead, since one segment of a large film can be
     /// 30 MB. The cap is a floor as well: with less media than that ahead, the pump reads on. An event playlist only
-    /// grows while it reads, so it takes no cap.
+    /// grows while it reads, so it takes no cap. Nor does a segment the consumer has asked for, however much it
+    /// holds: the request would end empty after `forwardBackpressureWaitSeconds`, and its retry restart the pump.
     private func awaitReadAheadLimitRelease(head: Int) -> Bool {
         guard onSequentialSegmentFinalized == nil else { return true }
         var isParked = false
         defer { if isParked { demuxer.leaveLink(false) } }
         while !checkShouldStop() {
             let gen = cache.changeGenerationMark()
-            guard let limit = readAheadLimitProvider?(), mediaAheadOfPlayhead(head: head) > limit else {
+            guard let limit = readAheadLimitProvider?(), cache.targetIndex < head,
+                  mediaAheadOfPlayhead(head: head) > limit else {
                 if isParked { EngineLog.emitLazy("[HLSSegmentProducer] read-ahead limit released at seg-\(head)", category: .session) }
                 return true
             }
@@ -1063,7 +1065,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 if pumpQoSCurrent == QOS_CLASS_UTILITY { pumpRelaxationRate.reset() }
                 EngineLog.emitLazy("[HLSSegmentProducer] read-ahead limit \(limit)s: parking at seg-\(head)", category: .session)
             }
-            cache.awaitChange(timeout: 0.5, after: gen, shouldWake: { self.checkShouldStop() })
+            cache.awaitChange(timeout: 0.5, after: gen, parksPump: true, shouldWake: { self.checkShouldStop() })
         }
         return false
     }
