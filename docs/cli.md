@@ -621,6 +621,7 @@ Other lines `play` prints:
 | `--preserve-ass-markup` | `LoadOptions.preserveASSMarkup`. | off |
 | `--bitmap-text` | `LoadOptions.recognizesBitmapSubtitleText` (AE#1114). The cue log prints a `TEXT` line per bitmap cue read. | off |
 | `--probesize N` | Main demux probe budget in bytes. | engine default |
+| `--trailing-index-bytes N` | `LoadOptions.trailingIndexPrefetchBytes`. | engine default (64 KiB) |
 | `--max-analyze-duration US` | Main demux stream analysis budget in microseconds. | engine default |
 | `--skip-attachments` | `LoadOptions.skipsContainerAttachments` (AE#956). | off |
 | `--attachments-at-open` | `LoadOptions.readsContainerAttachmentsAtOpen` (AE#1129). | off |
@@ -1327,13 +1328,15 @@ Backed by the public static API `AetherEngine.swDecodeProbe(url:maxPackets:optio
 
 Drives a real AVPlayer (native loopback-HLS path) through a burst of rapid seeks (AetherEngine#35). It reports the producer-restart coalescing behavior, the longest "wedge" (state `.playing` but the clock frozen), and the final settle accuracy. Needs `> 30 s` of seekable VOD.
 
-**Usage:** `aetherctl seektest [--seeks N] [--gap-ms N] [--settle N] [--throttle-kbps N] <url>`
+**Usage:** `aetherctl seektest [--seeks N] [--gap-ms N] [--settle N] [--step S] [--tolerance S] [--throttle-kbps N] <url>`
 
 | Flag | Meaning | Default |
 |---|---|---|
 | `--seeks N` | Seeks in the burst. | 40 |
 | `--gap-ms N` | Gap between seeks. | 60 |
 | `--settle N` | Seconds to settle after the burst. | 5.0 |
+| `--step S` | Skips S seconds from the current position on every seek, the way a skip button does, instead of alternating between two ends of the file. | off |
+| `--tolerance S` | Seeks with `seek(to:tolerance:)`. | 0 (exact) |
 | `--throttle-kbps N` | Forces rebuffers during the burst. See [Shared flags](#shared-flags). | no cap |
 
 **Clock bounce and `isSeeking`.** A concurrent sampler checks the seek clock-bounce / `isSeeking` signal (AetherEngine#37 / #38). A single backward seek must not bounce the clock back through the pre-seek position, and `isSeeking` must span the real landing.

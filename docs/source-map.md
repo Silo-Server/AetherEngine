@@ -167,6 +167,7 @@ Notes:
 | `RequestHeaderStore.swift` | AE#792: a session's request headers as one value every reader reads at request time, so a rotated token reaches them all. |
 | `LiveReopenAlignment.swift` | Where a fresh `AVIOContext` starts reading when a retained live reader is rebuilt (AE#460 follow-up). |
 | `SourcePrewarmFetcher.swift` | #551: fetches a source's head (and tail where useful) before it plays; `SourcePrewarmReport` says what a warm did. |
+| `SourceIndexCache.swift` | Matroska headers and seek indexes kept across sessions under `LoadOptions.sourceIdentity`. |
 | `SourcePrewarmPlan.swift` | #551: which tail a warm still has to fetch once its head is in, only for layouts that will look for it. |
 | `SourcePrewarmStore.swift` | #551: holds prewarmed bytes until a `load()` of the same URL takes them. |
 | `VFWDecodeOrderPTSRepair.swift` | #407: rebuilds presentation timestamps for a Matroska `V_MS/VFW/FOURCC` track (VC-1 remuxes), which carries none. |
@@ -250,6 +251,7 @@ Notes:
 | `DisplayCriteriaController.swift` | AVDisplayManager content-rate / dynamic-range hints (native path). |
 | `FrameRateSnap.swift` | Snaps to standard rates (23.976, 24, 25, 29.97, 30, 50, 59.94, 60). |
 | `DisplayCriteriaOwner.swift` | `DisplayCriteriaOwner`: who writes `preferredDisplayCriteria` for a load (AE#842). |
+| `DisplayPreparation.swift` | `prepareDisplay(for:)` and `ExpectedVideoPresentation`: the mode switch started before a load. |
 | `DisplayPixelSize.swift` | The main display's native size in pixels, the box the upscale stage (#846) fits into. |
 
 ## `FrameExtractor/`

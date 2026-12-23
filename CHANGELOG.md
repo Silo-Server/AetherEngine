@@ -12,6 +12,17 @@ the public-API contract.
 
 ### Silo fork
 
+- **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the range and
+  frame rate a host already knows, so the switch runs beside the source open instead of after it.
+- **A Matroska index arrives in the first round trip.** `trailingIndexPrefetchBytes` asks for enough of the
+  file's end at once. The open used to ask for 64 KiB, cancel that and ask again for the whole index.
+- **Replaying a Matroska file skips its index download.** With `sourceIdentity` set, the engine keeps the
+  file's header and seek index in Caches. `discardSourceIndexes()` empties it.
+- **A resumed film needs half the data before its first picture.** Segments cut on a trusted keyframe index
+  are 2 s long instead of 4 s where the keyframes allow it.
+- **Connections can open before the URL is known.** `preconnect(to:)` saves a load the first handshakes.
+- **A skip can land on a picture that needs no decode run-up.** `seek(to:tolerance:)` lets AVPlayer pick one
+  near the target. `seek(to:)` stays exact.
 - **A host can pause a session's read-ahead.** `readAheadLimitSeconds` keeps a VOD session on the
   native route from reading further ahead than that, so another screen on the same connection can
   load. It never drains the buffer below the limit or holds back the segment AVPlayer waits for.

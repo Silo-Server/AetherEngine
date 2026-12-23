@@ -112,7 +112,7 @@ Two optional stages plug into this chain: the [Dolby Vision FEL stages](architec
 
 ### Segment plan
 
-A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * targetSegmentDuration`.
+A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * keyframePlanSegmentDuration` (2 s). AVPlayer fetches the whole segment a start or a seek lands in before it shows a picture, so a shorter one gets there with less data. A source with keyframes further apart keeps one segment per keyframe. The uniform fallback below still uses `targetSegmentDuration` (4 s). Windows the host sets in segments (`forwardBufferSegments`) are scaled by `segmentsPerNominalSegment`, so they keep their length in seconds.
 
 The plan needs the source's keyframe positions, read from the container's keyframe index:
 

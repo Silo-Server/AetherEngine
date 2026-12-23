@@ -1224,7 +1224,8 @@ final class NativeAVPlayerHost {
     func seek(to seconds: Double) async { _ = await seek(to: seconds, deadlineSeconds: nil) }
 
     @discardableResult
-    func seek(to seconds: Double, deadlineSeconds: Double?) async -> Bool {
+    func seek(to seconds: Double, deadlineSeconds: Double?, tolerance: Double = 0) async -> Bool {
+        let slack = tolerance > 0 ? CMTime(seconds: tolerance, preferredTimescale: 600) : .zero
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds); seekGeneration &+= 1
         let gen = seekGeneration
@@ -1239,11 +1240,12 @@ final class NativeAVPlayerHost {
                     cont.resume(returning: false)
                 }
             }
-            avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player = avPlayer] finished in
+            avPlayer.seek(to: target, toleranceBefore: slack, toleranceAfter: slack) { [weak self, weak player = avPlayer] finished in
                 let actual = player?.currentTime().seconds ?? .nan
                 Task { @MainActor in
                     guard let self else { if resumeGuard.claim() { cont.resume(returning: false) }; return }
-                    let landed = gen == self.seekGeneration && Self.seekCompletionReachedTarget(finished: finished, actual: actual, target: seconds)
+                    let landed = gen == self.seekGeneration && Self.seekCompletionReachedTarget(
+                        finished: finished, actual: actual, target: seconds, tolerance: tolerance)
                     if gen == self.seekGeneration {
                         self.seekInFlight = false
                         if actual.isFinite {
@@ -1261,8 +1263,10 @@ final class NativeAVPlayerHost {
         }
     }
 
-    nonisolated static func seekCompletionReachedTarget(finished: Bool, actual: Double, target: Double) -> Bool {
-        finished && actual.isFinite && target.isFinite && abs(actual - target) <= 0.75
+    nonisolated static func seekCompletionReachedTarget(
+        finished: Bool, actual: Double, target: Double, tolerance: Double = 0
+    ) -> Bool {
+        finished && actual.isFinite && target.isFinite && abs(actual - target) <= 0.75 + tolerance
     }
 
     func awaitPendingSeekLanding(target seconds: Double, deadlineSeconds: Double, forward: Bool) async -> Bool {

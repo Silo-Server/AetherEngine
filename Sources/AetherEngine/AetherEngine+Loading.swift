@@ -302,6 +302,7 @@ extension AetherEngine {
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)
             .withHeldSourceConnection(options.heldSourceConnection).skippingAttachments(!attachmentReadPlan.readsAtOpen)
             .withSourceOpenPolicy(options.sourceOpenPolicy).withDetourBlockCap(options.detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(options.trailingIndexPrefetchBytes).withSourceIdentity(options.sourceIdentity)
             .withUntaggedVideoColor(options.untaggedVideoColor).withDecryption(options.decryption)
             .withDiagnosticContext(options.sourceDiagnosticsContext).withRequestHeaders(sessionRequestHeaders)
             .withLiveReopenURL(options.isLive && !isCustomSource ? liveReopenURL : nil)

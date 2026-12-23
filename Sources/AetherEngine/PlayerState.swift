@@ -252,6 +252,13 @@ public struct LoadOptions: Sendable, Equatable {
     public var detourBlockBudgetSeconds: TimeInterval? = nil {
         didSet { if let v = detourBlockBudgetSeconds, !v.isFinite { detourBlockBudgetSeconds = nil } }
     }
+    /// Bytes to ask for at the end of the file in the open's first round trip, for a container that keeps its index there
+    /// (Matroska Cues). nil asks for 64 KiB and fetches the rest after the head names it. Clamped to 64 KiB...4 MiB.
+    public var trailingIndexPrefetchBytes: Int? = nil
+    /// A stable name for these exact bytes, for a host whose URL changes with every session. The engine keeps a
+    /// Matroska file's header and seek index under it, so the next open of the same file needs no request for them.
+    /// Name the version too (file id and size): an index that belongs to other bytes places every seek wrong.
+    public var sourceIdentity: String? = nil
     /// Extra wait after an eligible finalized window for `.fastZap` loopback live joins, in the hope of a deeper first window.
     public var liveStartupGraceSeconds: Double? = nil
     /// Opt-in minimum media duration for starting a `.fastZap` loopback live session with one finalized segment.

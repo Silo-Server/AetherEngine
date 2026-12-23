@@ -254,11 +254,14 @@ extension HLSVideoEngine {
         return plan
     }
 
-    static func buildKeyframeSegmentPlan(keyframes: [Int64], videoTimeBase: AVRational, sourceDurationSeconds: Double) -> [Segment] {
+    static func buildKeyframeSegmentPlan(
+        keyframes: [Int64], videoTimeBase: AVRational, sourceDurationSeconds: Double,
+        target: Double = HLSVideoEngine.targetSegmentDuration
+    ) -> [Segment] {
         guard keyframes.count >= 2 else { return [] }
         let tb = Double(videoTimeBase.num) / Double(videoTimeBase.den)
         guard tb > 0 else { return [] }
-        let sorted = keyframes.sorted(), startPts0 = sorted[0], target = Self.targetSegmentDuration
+        let sorted = keyframes.sorted(), startPts0 = sorted[0]
         guard !sorted[sorted.count - 1].subtractingReportingOverflow(startPts0).overflow else { return [] }
         var plan: [Segment] = []
         plan.reserveCapacity(sorted.count)
@@ -279,6 +282,13 @@ extension HLSVideoEngine {
             i = j; segIdx += 1
         }
         return plan
+    }
+
+    /// How many planned segments cover what one `targetSegmentDuration` segment does. Windows counted in segments
+    /// scale by it, so they keep their length in seconds on a plan with shorter segments.
+    static func segmentsPerNominalSegment(plan: [Segment], durationSeconds: Double) -> Int {
+        guard !plan.isEmpty, durationSeconds > 0 else { return 1 }
+        return max(1, Int((targetSegmentDuration * Double(plan.count) / durationSeconds).rounded()))
     }
 
     static func peakSegmentBitrate(plan: [Segment], keyframeBytePositions: [Int64: Int64]) -> Int64? {

@@ -35,12 +35,19 @@ private struct SeekLogCounters: Sendable {
     }
 }
 
-func runSeekTest(url: URL, seeks: Int, gapMs: Int, settleSeconds: Double) -> Int32 {
-    runMainActor { await seekTestRun(url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settleSeconds) }
+func runSeekTest(
+    url: URL, seeks: Int, gapMs: Int, settleSeconds: Double, skipStep: Double? = nil, tolerance: Double = 0
+) -> Int32 {
+    runMainActor {
+        await seekTestRun(
+            url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settleSeconds, skipStep: skipStep, tolerance: tolerance)
+    }
 }
 
 @MainActor
-private func seekTestRun(url: URL, seeks: Int, gapMs: Int, settleSeconds: Double) async -> Int32 {
+private func seekTestRun(
+    url: URL, seeks: Int, gapMs: Int, settleSeconds: Double, skipStep: Double?, tolerance: Double
+) async -> Int32 {
     let logCounters = OSAllocatedUnfairLock(initialState: SeekLogCounters())
     EngineLog.handler = { @Sendable line in
         let t = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withTime, .withFractionalSeconds])
@@ -103,9 +110,15 @@ private func seekTestRun(url: URL, seeks: Int, gapMs: Int, settleSeconds: Double
     func sample() { samples.append((Date().timeIntervalSince(t0), engine.currentTime, engine.sourceTime, engine.state == .playing)) }
 
     let lo = duration * 0.10, hi = duration * 0.85
-    printFmt("  burst: %d seeks alternating ~%.1f <-> ~%.1f, gap=%dms", seeks, lo, hi, gapMs)
+    printFmt("  burst: %d seeks %@, gap=%dms tolerance=%.2fs", seeks,
+             skipStep.map { fmt("stepping %.1fs", $0) } ?? fmt("alternating ~%.1f <-> ~%.1f", lo, hi), gapMs, tolerance)
     for i in 0..<seeks {
-        await engine.seek(to: ((i % 2 == 0) ? lo : hi) + Double(i % 7)); sample()
+        if let skipStep {
+            await engine.seek(to: engine.currentTime + skipStep, tolerance: tolerance)
+        } else {
+            await engine.seek(to: ((i % 2 == 0) ? lo : hi) + Double(i % 7), tolerance: tolerance)
+        }
+        sample()
         var slept = 0; let step = max(1, min(gapMs, 10))
         while slept < gapMs { try? await Task.sleep(nanoseconds: UInt64(step) * 1_000_000); slept += step; sample() }
     }
