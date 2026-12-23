@@ -934,8 +934,10 @@ final class SegmentCache: @unchecked Sendable {
         return true
     }
 
-    func awaitChange(timeout: TimeInterval, after generation: UInt64? = nil, shouldWake: () -> Bool = { false }) {
+    /// - Parameter parksPump: The pump waits by choice. How fast it goes on then says nothing about the source.
+    func awaitChange(timeout: TimeInterval, after generation: UInt64? = nil, parksPump: Bool = false, shouldWake: () -> Bool = { false }) {
         withCondition { () -> Void in
+            if parksPump { _parkedSinceStore = true }
             guard !closed, !shouldWake() else { return }
             if let generation, changeGeneration != generation { return }
             _ = condition.wait(until: Date().addingTimeInterval(timeout))

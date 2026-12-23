@@ -388,7 +388,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             prod?.notifyPlayIntentChanged()
         }
     }
-    var consumerBufferedSecondsProvider: (@Sendable () -> Double?)? = nil
+    var consumerBufferedSecondsProvider: (@Sendable () -> Double?)? = nil, readAheadLimitProvider: (@Sendable () -> Double?)? = nil
     var hasStartedRenderingProvider: (@Sendable () -> Bool)? = nil
     var recoverySeekTargetProvider: (@Sendable () -> Double?)? = nil
     var onPlaylistShiftRebased: (@Sendable (Double, Double) -> Void)? = nil
@@ -462,6 +462,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// Wakes paused producer backpressure wait immediately when host play intent changes (#179).
     func notifyPlayIntentChanged() { subsystemSnapshot().producer?.notifyPlayIntentChanged() }
+
+    /// Has a producer that waits at the host's read-ahead limit look at it again.
+    func notifyReadAheadLimitChanged() { cache?.wakeWaiters() }
 
     /// Wakes parked WebVTT subtitle readiness waits when cues arrive or subtitle state updates (#179).
     func notifySubtitleUpdate() { withSession { $0.provider }?.notifySubtitleUpdate() }
@@ -1805,7 +1808,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
 
     private func stillLadderStep(playhead: Double, forwardBufferSeconds: Double) {
-        guard !isLiveSession, playhead.isFinite else { return }
+        guard !isLiveSession, playhead.isFinite, readAheadLimitProvider?() == nil else { return }
         let now = DispatchTime.now()
         let ls = stillLadderState.withLock { s -> (started: DispatchTime?, busy: Bool, sinceLast: Double?, skipped: Set<Int>) in
             (s.startedAt, s.readInFlight, s.lastRungAt.map { Self.seconds(from: $0, to: now) }, s.cached.union(s.failures.filter { $0.value >= 2 }.keys))
@@ -2140,6 +2143,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         prod.playbackPositionProvider = currentPlaybackPositionProvider
         prod.hasStartedRenderingProvider = hasStartedRenderingProvider
+        prod.readAheadLimitProvider = readAheadLimitProvider; prod.consumerBufferedSecondsProvider = consumerBufferedSecondsProvider
         prod.outageRunwayProvider = { [weak self] in self?.provider?.outageRunwayAheadOfConsumer ?? false }
         prod.closedCaptionObserver = closedCaptionObserverForSession; prod.a53CaptionObserver = a53CaptionObserverForSession
         prod.nativeVideoFrameTimeObserverProvider = { [weak self] in self?.nativeVideoFrameTimeObserverSnapshot() }

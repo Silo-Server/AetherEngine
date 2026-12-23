@@ -301,6 +301,8 @@ Two things keep a Resume of a file without a keyframe index from paying the inde
 
 The producer parks once the segments it has written ahead of the consumer target fill that budget, and resumes as eviction behind the playhead frees room (`PrefetchDiskBudget`). So an opt-in prefetch follows the disk budget, not the source length.
 
+**A host can cap the read-ahead of a running session.** `readAheadLimitSeconds` parks the producer before its next packet (`awaitReadAheadLimitRelease`) while AVPlayer's buffer and the segments cut after its last fetch add up to more than that. It looks again every half second and on every cache change, so the pump resumes as playback uses media up.
+
 **A restart below a resident band stops at the band (AE#1109).** A backward seek past the first resident segment restarts the producer there. Once it reaches a resident run it could only reproduce, it parks instead of cutting the run again (`awaitResidentRunHandover`). Without this the forward park never held a whole-source prefetch, because its target sits thousands of segments below the head, and one rewind before a resume point fetched the rest of the title a second time (4.8 GB of a 6.7 GB film in the report).
 
 A segment counts toward such a run only when all of this holds:

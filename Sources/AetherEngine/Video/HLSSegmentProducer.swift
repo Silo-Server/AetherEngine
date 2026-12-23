@@ -278,6 +278,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     var onFelFoldState: (@Sendable (DolbyVisionFoldState) -> Void)?
     var playbackPositionProvider: (@Sendable () -> Double?)? = nil, outageRunwayProvider: (@Sendable () -> Bool)? = nil
     var hasStartedRenderingProvider: (@Sendable () -> Bool)?
+    var readAheadLimitProvider: (@Sendable () -> Double?)? = nil, consumerBufferedSecondsProvider: (@Sendable () -> Double?)? = nil
 
     var closedCaptionStreamIndex: Int32 = -1
     var closedCaptionObserver: (@Sendable (UnsafePointer<AVPacket>, AVRational) -> Void)?
@@ -1033,6 +1034,43 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return false
     }
 
+    /// Media the consumer has yet to play: what it holds, and the segments cut for it since its last fetch.
+    /// A consumer that has reported nothing counts as holding nothing. Right after a seek back, its last report may
+    /// be a second old and still count what it held before.
+    private func mediaAheadOfPlayhead(head: Int) -> Double {
+        guard head > baseIndex, head - baseIndex < segmentBoundaries.count else { return 0 }
+        let next = max(baseIndex, min(head, cache.targetIndex + 1))
+        let waiting = segmentBoundaries[head - baseIndex] - segmentBoundaries[next - baseIndex]
+        return Double(waiting) * sourceVideoTbSeconds + max(0, consumerBufferedSecondsProvider?() ?? 0)
+    }
+
+    /// Parks before the next packet while the host caps reading ahead, since one segment of a large film can be
+    /// 30 MB. The cap is a floor as well: with less media than that ahead, the pump reads on. An event playlist only
+    /// grows while it reads, so it takes no cap. Nor does a segment the consumer has asked for, however much it
+    /// holds: the request would end empty after `forwardBackpressureWaitSeconds`, and its retry restart the pump.
+    private func awaitReadAheadLimitRelease(head: Int) -> Bool {
+        guard onSequentialSegmentFinalized == nil else { return true }
+        var isParked = false
+        defer { if isParked { demuxer.leaveLink(false) } }
+        while !checkShouldStop() {
+            let gen = cache.changeGenerationMark()
+            guard let limit = readAheadLimitProvider?(), cache.targetIndex < head,
+                  mediaAheadOfPlayhead(head: head) > limit else {
+                if isParked { EngineLog.emitLazy("[HLSSegmentProducer] read-ahead limit released at seg-\(head)", category: .session) }
+                return true
+            }
+            if !isParked {
+                isParked = true
+                // The gate stays shut: the link is for others, not for this session's own side readers.
+                demuxer.leaveLink(true)
+                if pumpQoSCurrent == QOS_CLASS_UTILITY { pumpRelaxationRate.reset() }
+                EngineLog.emitLazy("[HLSSegmentProducer] read-ahead limit \(limit)s: parking at seg-\(head)", category: .session)
+            }
+            cache.awaitChange(timeout: 0.5, after: gen, parksPump: true, shouldWake: { self.checkShouldStop() })
+        }
+        return false
+    }
+
     private func awaitResidentRunHandover(head: Int) -> Bool {
         var gen = cache.changeGenerationMark()
         guard let axis = writtenAxis, let run = cache.keepableResidentRun(from: head, axis: axis) else { return true }
@@ -1719,6 +1757,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     if pregateAudioReplayIndex == pregateAudioBuffer.count { pregateAudioBuffer.removeAll(); pregateAudioReplayIndex = 0 }
                     packet = entry.0; origin = entry.1; replaySample = nil; pregateAudioBufferBytes -= Int(packet.pointee.size)
                 } else {
+                    if !isLive, !awaitReadAheadLimitRelease(head: currentMuxerSegmentIndex) { exitReason = .stopRequested; break readLoop }
                     guard let read = try readNextSourcePacket() else { break readLoop }
                     if checkShouldStop() { var stale: UnsafeMutablePointer<AVPacket>? = read.packet; trackedPacketFree(&stale); exitReason = .stopRequested; break readLoop }
                     packet = read.packet; origin = read.origin; replaySample = read.replaySample
