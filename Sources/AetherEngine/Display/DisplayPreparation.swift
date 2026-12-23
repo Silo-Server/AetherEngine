@@ -55,37 +55,53 @@ extension AetherEngine {
             capabilities: Self.displayCapabilities.assertingDolbyVision(options.panelPresentsDolbyVision))
         let presentsBaseLayer = handling == .baseLayerOnly && baseLayerPresentable
         let codecTag: FourCharCode? = expected.format == .dolbyVision && !presentsBaseLayer ? 0x64766831 : nil
-        displayPreparation?.cancel()
-        displayPreparation = nil
         EngineLog.emitLazy("[DisplayCriteria] preparing \(format) at \(String(format: "%.3f", rate)) ahead of the load", category: .engine)
-        let write = { [weak self] in
-            guard let self else { return }
-            let applied = self.displayCriteria.apply(
-                format: format, frameRate: rate, codecTag: codecTag,
-                omitColorExtensions: options.omitCriteriaColorExtensions)
-            if applied != .unchanged { self.displayPreparedAhead = true }
-        }
         // Only a rate-only write is judged by the panel's cadence before it (AE#950).
-        guard format == .sdr else { write(); return true }
-        let cadence = displayCriteria.beginPreWriteCadence()
-        displayPreparation = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(Self.displayPreparationSampleMs))
-            guard !Task.isCancelled else { self?.displayCriteria.endPreWriteCadence(token: cadence); return }
-            write()
+        startDisplayPreparation(samplesCadence: format == .sdr) { [weak self] in
+            guard let self, !SharedOutputCoordinator.shared.othersActive(besides: ObjectIdentifier(self)) else { return .unchanged }
+            return self.displayCriteria.apply(
+                format: format, frameRate: rate, codecTag: codecTag, omitColorExtensions: options.omitCriteriaColorExtensions)
         }
         return true
     }
 
+    /// A switch an earlier call started keeps running, and this call may find nothing left to write, so
+    /// `displayPreparedAhead` is only ever raised here.
+    func startDisplayPreparation(
+        samplesCadence: Bool, write: @escaping @MainActor () -> DisplayCriteriaController.ApplyResult
+    ) {
+        displayPreparation?.cancel()
+        displayPreparation = nil
+        guard samplesCadence else {
+            // An unchanged write keeps the switch, and the watch on it, that an earlier call started.
+            guard write() != .unchanged else { return }
+            displayPreparedAhead = true
+            preparedSwitchWatch?.cancel()
+            preparedSwitchWatch = Task { [displayCriteria] in await displayCriteria.watchPreparedSwitch() }
+            return
+        }
+        let cadence = displayCriteria.beginPreWriteCadence()
+        displayPreparationID &+= 1
+        displayPreparation = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Self.displayPreparationSampleMs))
+            guard !Task.isCancelled else { self?.displayCriteria.endPreWriteCadence(token: cadence); return }
+            if write() != .unchanged { self?.displayPreparedAhead = true }
+        }
+    }
+
     /// Waits for a write still being made and reports whether this load inherits one.
     func consumeDisplayPreparation() async -> Bool {
+        let awaited = displayPreparationID
         await displayPreparation?.value
-        displayPreparation = nil
+        // One prepared meanwhile belongs to the next load, or to `stop()`.
+        if displayPreparationID == awaited { displayPreparation = nil }
         defer { displayPreparedAhead = false }
         return displayPreparedAhead
     }
 
     func discardDisplayPreparation() {
         displayPreparation?.cancel(); displayPreparation = nil; displayPreparedAhead = false
+        preparedSwitchWatch?.cancel(); preparedSwitchWatch = nil
     }
 
     /// A load that finds its own criteria already written by `prepareDisplay` still owns the switch they started.

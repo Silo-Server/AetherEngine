@@ -11,6 +11,8 @@ protocol AVIOProvider: AnyObject {
     var readByteBudgetExhausted: Bool { get }
     var sourceSurvivesReopen: Bool { get }
     var currentSourceOffset: Int64? { get }
+    /// How long the last connection took to deliver its first byte, nil before one did.
+    var firstDataSeconds: Double? { get }
     func open() throws
     func markClosed()
     func beginReadDeadline(secondsFromNow seconds: TimeInterval)
@@ -25,6 +27,7 @@ protocol AVIOProvider: AnyObject {
 }
 
 extension AVIOProvider {
+    var firstDataSeconds: Double? { nil }
     func markOpenPhaseFinished() {}; func beginIndexPass() {}; func endIndexPass() {}; func notePlaybackRepositioned() {}
     var currentSourceOffset: Int64? { nil }; var sourceSurvivesReopen: Bool { false }
 }

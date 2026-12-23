@@ -1149,7 +1149,10 @@ public final class AetherEngine: ObservableObject {
     let displayCriteria = DisplayCriteriaController()
     /// `prepareDisplay(for:)`: the write still being made, and whether the next load inherits one.
     var displayPreparation: Task<Void, Never>?
-    var displayPreparedAhead = false
+    var displayPreparedAhead = false, displayPreparationID: UInt64 = 0
+    var preparedSwitchWatch: Task<Void, Never>?
+    /// The remote HLS route learns its format from AVPlayer, long after the load took this switch over.
+    var remoteHLSInheritsPreparedDisplay = false
 
     var nativeVideoSession: HLSVideoEngine? {
         didSet {
@@ -1536,6 +1539,7 @@ public final class AetherEngine: ObservableObject {
     var softwarePathTakeoverArm: UInt64? = nil, undecodableLiveAudioStreamIndices: Set<Int32> = []
     var rerouteVerdictMemory = RerouteVerdictMemory(), ingestRerouteFailures = RerouteVerdictMemory(ttl: 30 * 60)
     var masterFallbackUsed = false, masterRefusedByDisplay = false, masterRefusalCode = 0
+    var masterReoffer = MasterReoffer.unused
     var nativeSubtitleReaderCoverageStart: Double? = nil, pendingRecoverySeekClockTarget: Double? = nil
     var damagedStretches: [DamagedStretch] = [], pendingRecoverySeekDeadlineExpired = false, pendingRecoverySeekSubtitlesReanchored = false
     var pendingSeekInitialRenderedPosition: Double = 0, pendingSeekProgressAccum: Double = 0, lastRenderedForPendingSeek: Double = 0
@@ -1621,6 +1625,13 @@ public final class AetherEngine: ObservableObject {
     @MainActor
     func fallBackToMediaPlaylist(_ rejection: DisplayRejection, expectedGeneration: UInt64) {
         guard loadGeneration == expectedGeneration else { return }
+        if let session = nativeVideoSession, MasterFallbackDecision.reoffersMasterAfterSwitch(
+            code: rejection.code, servedMasterIsHDR: session.servingMasterPlaylist && session.servedSourceIsHDR,
+            loadInFlight: loadInFlight, switchRunning: displayCriteria.observedSwitchIsRunning(), reoffer: masterReoffer) {
+            masterReoffer = .due
+            EngineLog.emitLazy("[DisplayCriteria] HDR master refused (code=\(rejection.code)) while the display was still switching; offering it once more when the switch ends", category: .engine)
+            return
+        }
         guard let host = nativeHost, let session = nativeVideoSession,
               MasterFallbackDecision.shouldFallBackToMediaPlaylist(
                   errorCode: rejection.code, servingMasterPlaylist: session.servingMasterPlaylist,
@@ -2657,9 +2668,13 @@ public final class AetherEngine: ObservableObject {
         cancelTask(&nativeSubtitleReanchorTask)
         subtitleCueDiagnosticBudget = .init()
 
+        remoteHLSInheritsPreparedDisplay = false
         if options.nativeRemoteHLS {
             await awaitAudioSessionCategoryConfigured()
             try checkLoadCurrent(gen)
+            let preparedAhead = await consumeDisplayPreparation()
+            try checkLoadCurrent(gen)
+            remoteHLSInheritsPreparedDisplay = preparedAhead
             if options.preferredDecodePath == .software, case .url(let playlistURL) = source,
                case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
                    playlistURL: playlistURL, options: options, startPosition: startPosition,
@@ -3031,7 +3046,8 @@ public final class AetherEngine: ObservableObject {
                 didSwitchPanel = true
                 if Self.preflightGateRunsBesideLoad(isLive: options.isLive) {
                     preflightGate = Task { [weak self, displayCriteria] in
-                        await displayCriteria.waitForSwitch(consumesRecord: false, isCurrent: { self?.loadGeneration == gen })
+                        await displayCriteria.waitForSwitch(
+                            consumesRecord: false, creditsRunningSwitch: preparedAhead, isCurrent: { self?.loadGeneration == gen })
                     }
                     break
                 }
@@ -3066,8 +3082,10 @@ public final class AetherEngine: ObservableObject {
                 displayEligibleForHDR: observedDisplayCaps.supportsHDR,
                 panelRefusedHDRMaster: Self.panelRefusedHDRMaster)
             if Self.unprovenMasterAwaitsSwitchEnd(
+                servesHDR: effectiveFormat != .sdr,
                 routesAsHDR: routingPanelHDR, panelPresentsHDR: panelHDRAfterHandshake,
-                switchRunning: displayCriteria.observedSwitchIsRunning()
+                switchRunning: displayCriteria.observedSwitchIsRunning(),
+                panelArrived: displayCriteria.panelArrivedInRunningSwitch
             ) {
                 EngineLog.emitLazy("[DisplayCriteria] unproven HDR master waits for the running switch to end before it is served (#667)", category: .session)
                 await displayCriteria.waitForSwitch(consumesRecord: false, settleCap: .awaitObservedEnd,
@@ -3560,6 +3578,12 @@ public final class AetherEngine: ObservableObject {
                 await activateNativeAudioSession(
                     "after the play gate, held \(Int((DispatchTime.now().uptimeNanoseconds - playGateEntry.uptimeNanoseconds) / 1_000_000))ms")
                 try checkLoadCurrent(gen)
+                if masterReoffer == .due {
+                    masterReoffer = .spent
+                    if let host = nativeHost, let masterURL = nativeVideoSession?.masterPlaylistURL {
+                        host.swapItem(url: gateItemURL(masterURL), startPosition: host.mountedStartPosition)
+                    }
+                }
                 if Self.loadPerformsAutostart(options) {
                     if didSwitchPanel || airPlayServedMasterToReceiver, let session = nativeVideoSession,
                        session.servingMasterPlaylist, !options.isLive {
@@ -5152,7 +5176,7 @@ public final class AetherEngine: ObservableObject {
     }
     #endif
 
-    private func resetDisplayCriteriaRespectingOthers() {
+    func resetDisplayCriteriaRespectingOthers() {
         let id = ObjectIdentifier(self)
         if SharedOutputCoordinator.shared.othersActive(besides: id) {
             let controller = displayCriteria
@@ -5224,7 +5248,7 @@ public final class AetherEngine: ObservableObject {
         cancelTask(&memoryProbeTask); cancelTask(&placementVerificationTask); cancelTask(&landingAxisTask)
         cancelTask(&liveOutageResumeWatcher); liveOutageSourceGivenUp = false
         cancelTask(&liveReloadWatchdogTask); cancelTask(&stallReengageTask); cancelTask(&itemDeathConfirmTask)
-        masterFallbackUsed = false; masterRefusedByDisplay = false; masterRefusalCode = 0
+        masterFallbackUsed = false; masterRefusedByDisplay = false; masterRefusalCode = 0; masterReoffer = .unused
         if audioTapController != nil {
             EngineLog.emitLazy("[AetherEngine] audio tap torn down with the session (a reload finishes the stream; re-install to follow the new one)", category: .engine)
         }

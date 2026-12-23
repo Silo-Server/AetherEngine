@@ -20,6 +20,19 @@ struct DisplayPreparationTests {
         #expect(AetherEngine.loadCriteriaOutcome(.unchanged, preparedAhead: false, isHDR: true) == .unchanged)
     }
 
+    @Test("Preparing again before the load does not forget the switch already started", arguments: [true, false])
+    @MainActor
+    func secondPreparationKeepsTheFirst(samplesCadence: Bool) async throws {
+        let engine = try AetherEngine()
+        engine.startDisplayPreparation(samplesCadence: samplesCadence) { .willSwitch }
+        await engine.displayPreparation?.value
+        #expect(engine.displayPreparedAhead)
+        engine.startDisplayPreparation(samplesCadence: samplesCadence) { .unchanged }
+        #expect(await engine.consumeDisplayPreparation())
+        #expect(!engine.displayPreparedAhead)
+        engine.stop()
+    }
+
     @Test("A wrong expectation keeps the outcome of the load's own write", arguments: [true, false])
     func wrongExpectationKeepsLoadOutcome(isHDR: Bool) {
         let outcome: DisplayCriteriaController.ApplyResult = isHDR ? .willSwitch : .applied

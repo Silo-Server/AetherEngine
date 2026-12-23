@@ -12,17 +12,29 @@ the public-API contract.
 
 ### Silo fork
 
-- **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the range and
-  frame rate a host already knows, so the switch runs beside the source open instead of after it.
-- **A Matroska index arrives in the first round trip.** `trailingIndexPrefetchBytes` asks for enough of the
-  file's end at once. The open used to ask for 64 KiB, cancel that and ask again for the whole index.
+- **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
+  range and frame rate a host already knows, so the switch runs while the source opens instead of after.
+- **A Matroska index can arrive in the first round trip.** Setting `trailingIndexPrefetchBytes` asks for
+  enough of the file's end at once. Without it, opening the file asks for 64 KiB, cancels that request and
+  asks again for the whole index.
 - **Replaying a Matroska file skips its index download.** With `sourceIdentity` set, the engine keeps the
-  file's header and seek index in Caches. `discardSourceIndexes()` empties it.
-- **A resumed film needs half the data before its first picture.** Segments cut on a trusted keyframe index
-  are 2 s long instead of 4 s where the keyframes allow it.
-- **Connections can open before the URL is known.** `preconnect(to:)` saves a load the first handshakes.
-- **A skip can land on a picture that needs no decode run-up.** `seek(to:tolerance:)` lets AVPlayer pick one
-  near the target. `seek(to:)` stays exact.
+  file's header and seek index in Caches. `discardSourceIndexes()` clears them.
+- **A resumed film can show its first picture with less data.** Segments cut on a trusted keyframe index are
+  now 2 s instead of 4 s, only where the source's keyframes allow it.
+- **Connections can open before the URL is known.** `preconnect(to:)` opens connections to the server ahead of
+  time, so a load skips the initial handshakes.
+- **HDR titles can load while the TV is still switching.** After `prepareDisplay(for:)`, the engine detects
+  when the TV takes the new mode, about half a second in on a tested Apple TV 4K, and loads the title then. It
+  used to wait for the switch to end, or 2 s into it if the display had already proven that it takes HDR. If a
+  title is refused during the switch, the engine tries it once more when the switch ends.
+- **A start no longer waits up to a second for a switch that has ended.** tvOS can leave its mode-switch flag
+  set after a switch finishes. The engine now stops waiting once the screen's refresh rate matches.
+- **The first start waits for AVPlayer to be ready before playing.** Asking sooner made an item take 1.5 s to
+  get ready instead of 0.2 s. The engine now holds the first play until ready, for at most 3 s.
+- **A skip just past what has been downloaded jumps sooner.** The engine now restarts at the target when that
+  is quicker than waiting for the download to catch up.
+- **A skip can land on a picture that decodes on its own.** `seek(to:tolerance:)` lets AVPlayer pick a nearby
+  picture instead of decoding up to the exact target. `seek(to:)` stays exact.
 - **A host can pause a session's read-ahead.** `readAheadLimitSeconds` keeps a VOD session on the
   native route from reading further ahead than that, so another screen on the same connection can
   load. It never drains the buffer below the limit or holds back the segment AVPlayer waits for.

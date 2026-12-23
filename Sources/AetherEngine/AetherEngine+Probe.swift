@@ -566,9 +566,9 @@ extension AetherEngine {
     }
 
     nonisolated static func unprovenMasterAwaitsSwitchEnd(
-        routesAsHDR: Bool, panelPresentsHDR: Bool, switchRunning: Bool
+        servesHDR: Bool, routesAsHDR: Bool, panelPresentsHDR: Bool, switchRunning: Bool, panelArrived: Bool = false
     ) -> Bool {
-        routesAsHDR && !panelPresentsHDR && switchRunning
+        servesHDR && routesAsHDR && !panelPresentsHDR && switchRunning && !panelArrived
     }
 
     nonisolated static func reloadRoutesAsHDRPanel(

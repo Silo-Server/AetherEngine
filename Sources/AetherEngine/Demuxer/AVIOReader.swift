@@ -1742,19 +1742,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
               let total = r.total, r.end == total - 1, r.length == Int64(expectedLength) else { return nil }
         return r.start
     }
-    /// A Matroska header and the whole trailing index this open fetched, nil when either is missing or came from the cache.
-    private func cacheableIndexLocked() -> PrewarmedSource? {
-        guard adoptedWarmSize == nil, fileSize > 0, SourcePrewarmPlan.isMatroska(headSpan), let tail = tailSpan,
-              tail.end == fileSize,
-              let trailingStart = SourcePrewarmPlan.firstTrailingObject(head: headSpan, headEnd: Int64(headSpan.count)),
-              tail.start <= trailingStart else { return nil }
-        let index = ResidentSpan(start: trailingStart, data: Data(tail.data.suffix(Int(fileSize - trailingStart))))
-        return PrewarmedSource(
-            head: ResidentSpan(start: 0, data: Data(headSpan.prefix(SourceIndexCache.headBytes))), tail: index,
-            contentLength: fileSize, requestHeaders: [:], resolvedURL: nil, contentType: openContentType)
-    }
+    var firstDataSeconds: Double? { winCond.withLock { lastFirstDataMs > 0 ? lastFirstDataMs / 1000 : nil } }
     func markOpenPhaseFinished() {
-        if let sourceIdentity, let index = winCond.withLock({ cacheableIndexLocked() }) {
+        if let sourceIdentity, let index = winCond.withLock({
+            adoptedWarmSize == nil
+                ? SourceIndexCache.entry(head: headSpan, tail: tailSpan, contentLength: fileSize, contentType: openContentType) : nil
+        }) {
             SourceIndexCache.shared.store(index, for: sourceIdentity)
         }
         let served: Int = winCond.withLock {

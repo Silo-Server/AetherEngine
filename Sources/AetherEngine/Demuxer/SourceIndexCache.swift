@@ -19,7 +19,25 @@ final class SourceIndexCache: @unchecked Sendable {
         self.directory = directory; self.totalByteCap = totalByteCap
     }
 
+    /// What an open leaves worth keeping: a Matroska header and the whole trailing index, nil when either is missing.
+    /// `trailingStart` comes from the file, so a damaged one can point anywhere.
+    static func entry(head: Data, tail: ResidentSpan?, contentLength: Int64, contentType: String?) -> PrewarmedSource? {
+        guard contentLength > 0, SourcePrewarmPlan.isMatroska(head), let tail, tail.end == contentLength,
+              let trailingStart = SourcePrewarmPlan.firstTrailingObject(head: head, headEnd: Int64(head.count)),
+              tail.start <= trailingStart, trailingStart < contentLength else { return nil }
+        let index = Data(tail.data.suffix(Int(contentLength - trailingStart)))
+        return PrewarmedSource(
+            head: ResidentSpan(start: 0, data: Data(head.prefix(headBytes))),
+            tail: ResidentSpan(start: trailingStart, data: index),
+            contentLength: contentLength, requestHeaders: [:], resolvedURL: nil, contentType: contentType)
+    }
+
+    /// Runs behind every write and removal asked for before it, so a discarded entry is never served.
     func source(for identity: String, requestHeaders: [String: String]) -> PrewarmedSource? {
+        queue.sync { read(identity, requestHeaders: requestHeaders) }
+    }
+
+    private func read(_ identity: String, requestHeaders: [String: String]) -> PrewarmedSource? {
         guard let file = file(for: identity), let data = try? Data(contentsOf: file, options: .mappedIfSafe),
               let newline = data.firstIndex(of: 0x0A),
               let header = try? JSONDecoder().decode(Header.self, from: data[data.startIndex..<newline]) else { return nil }

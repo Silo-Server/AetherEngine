@@ -123,6 +123,8 @@ final class NativeAVPlayerHost {
     private var playerItem: AVPlayerItem? = nil, sourceDiagnosticContext: SourceNetworkDiagnostics.Context? = nil
     private var failureConfirmToken: Int = 0, startupEndConfirmItem: ObjectIdentifier? = nil
     private var routedFailures: [ItemFailureEvent: (item: ObjectIdentifier, framed: Bool, route: ItemFailureRoute)] = [:]
+    private var heldPlaySession: Int?
+    private var firstPlayAsked = false
     private var hasEverPlayed = false, isLiveSession = false, liveRebufferResumeIssued = false
     private var surfaceEndFailures = false, ingestFallbackArmed = false, didSampleSettledRoute = false, playIntent = false
     private var prematureEndRecoveryAttempts: Int = 0, lastPrematureEndRecoveryPlayhead: Double? = nil
@@ -254,6 +256,8 @@ final class NativeAVPlayerHost {
     struct SessionLoadContract: Sendable, Equatable {
         var isLive: Bool = false
         var liveJoinStartsImmediately: Bool = false
+        /// The on-demand loopback route: its media comes from disk, so the item is ready within a moment.
+        var holdsFirstPlayUntilReady: Bool = false
         var forwardBufferDuration: Double = 4.0
         var liveEdgeOffsetSeconds: Double?
         var surfaceEndFailures: Bool = false
@@ -559,6 +563,7 @@ final class NativeAVPlayerHost {
             let dur = item.duration.seconds.isFinite ? item.duration.seconds : 0
             duration = dur; hostDelegate?.playbackHost(self, didUpdateDuration: dur)
             isReady = true; hostDelegate?.playbackHost(self, didChangeReady: true)
+            if isHoldingFirstPlay { releaseHeldPlay() }
             if playIntent, avPlayer.timeControlStatus == .paused {
                 log("readyToPlay with play intent but player parked (swallowed play() during item swap); re-issuing play()")
                 avPlayer.play()
@@ -820,7 +825,8 @@ final class NativeAVPlayerHost {
 
     // MARK: - Playback control, ranges & live join
 
-    var isEffectivelyPlaying: Bool { avPlayer.timeControlStatus != .paused }
+    /// A start held until its item is ready counts as playing, so a toggle in that moment pauses.
+    var isEffectivelyPlaying: Bool { avPlayer.timeControlStatus != .paused || isHoldingFirstPlay }
     var liveTimeControlStatus: AVPlayer.TimeControlStatus { avPlayer.timeControlStatus }
     var transportIntentIsPlaying: Bool { playIntent }
     var isBufferingTowardSeekTarget: Bool { avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate }
@@ -1119,8 +1125,29 @@ final class NativeAVPlayerHost {
 
     // MARK: - Transport, capture, premature-end & seeking
 
-    func play() { playIntent = true; avPlayer.play() }
-    func pause() { playIntent = false; avPlayer.pause() }
+    func play() {
+        playIntent = true
+        firstPlayAsked = true
+        guard sessionContract.holdsFirstPlayUntilReady, !hasEverPlayed, let item = playerItem, item.status == .unknown else {
+            return releaseHeldPlay()
+        }
+        guard heldPlaySession != sessionID else { return }
+        heldPlaySession = sessionID
+        let sid = sessionID
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Self.heldPlayCapMs))
+            guard let self, self.isHoldingFirstPlay, self.sessionID == sid else { return }
+            self.releaseHeldPlay()
+        }
+    }
+
+    /// An item asked to play before it is ready spends longer getting ready: 1.5 s against 0.2 s on an Apple TV, with
+    /// all of its media on disk. So the first start waits for ready, and so does a rate set in the meantime.
+    nonisolated static let heldPlayCapMs = 3000
+    private var isHoldingFirstPlay: Bool { heldPlaySession == sessionID }
+    private func releaseHeldPlay() { heldPlaySession = nil; avPlayer.play() }
+
+    func pause() { playIntent = false; heldPlaySession = nil; avPlayer.pause() }
 
     func captureDisplayedFrame(
         timeout: Duration = AetherEngine.heldPictureFrameWait(seconds: AetherEngine.defaultHeldPictureFrameWaitSeconds)
@@ -1288,7 +1315,16 @@ final class NativeAVPlayerHost {
         seekInFlight = false; return false
     }
 
-    func setRate(_ value: Float) { playIntent = (value != 0); if value != 0 { avPlayer.defaultRate = value }; avPlayer.rate = value }
+    func setRate(_ value: Float) {
+        if value != 0 { avPlayer.defaultRate = value }
+        // A rate set before the load's own first play, which waits for the display switch, only says how fast to start.
+        if value != 0, sessionContract.holdsFirstPlayUntilReady, !firstPlayAsked, !hasEverPlayed { return }
+        playIntent = (value != 0)
+        if isHoldingFirstPlay, value != 0 { return }
+        heldPlaySession = nil
+        // A host sets its speed right after the first play. An unchanged one must not disturb that start.
+        if avPlayer.rate != value { avPlayer.rate = value }
+    }
     func setResumeRate(_ rate: Float) { guard rate != 0 else { return }; avPlayer.defaultRate = rate }
     var volume: Float { get { avPlayer.volume } set { avPlayer.volume = newValue } }
     func setExternalMetadata(_ items: [AVMetadataItem]) {
@@ -1490,7 +1526,7 @@ final class NativeAVPlayerHost {
         ingestFallbackArmed = false; remoteHLSVideoCarriageRejected = false; remoteHLSOriginRefused = false
         carriageProbeEvidence = .pending; readinessDeadlineSeconds = nil; hasEverPlayed = false
         if inPlaceSwap { isReady = false; return }
-        playIntent = false; avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil)
+        firstPlayAsked = false; playIntent = false; avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil)
         playerItem = nil; isReady = false; currentTime = 0; renderedTime = 0; duration = 0; rate = 0
         waitingReason = nil; timeControlStatus = .paused
     }

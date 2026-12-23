@@ -61,8 +61,18 @@ enum AirPlayPlaylistDecision {
 
 struct DisplayRejection: Sendable, Equatable { let code: Int; let message: String; let domain: String? }
 
+enum MasterReoffer { case unused, due, spent }
+
 enum MasterFallbackDecision {
     static func isDisplayRejectionCode(_ code: Int) -> Bool { code == -11868 || code == -11848 }
+
+    /// An HDR master can be refused only because the display was still switching to HDR. The load that offered it early
+    /// offers it once more at the end of the switch before it gives the master up.
+    static func reoffersMasterAfterSwitch(
+        code: Int, servedMasterIsHDR: Bool, loadInFlight: Bool, switchRunning: Bool, reoffer: MasterReoffer
+    ) -> Bool {
+        isDisplayRejectionCode(code) && servedMasterIsHDR && loadInFlight && switchRunning && reoffer == .unused
+    }
 
     static func shouldLatchPanelRefusal(code: Int, servedMasterIsHDR: Bool, displayEligibleForHDRNow: Bool,
                                         displaySwitchInProgress: Bool, panelEngagesHDROnDemand: Bool = false,

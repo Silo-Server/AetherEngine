@@ -284,11 +284,12 @@ extension HLSVideoEngine {
         return plan
     }
 
-    /// How many planned segments cover what one `targetSegmentDuration` segment does. Windows counted in segments
-    /// scale by it, so they keep their length in seconds on a plan with shorter segments.
-    static func segmentsPerNominalSegment(plan: [Segment], durationSeconds: Double) -> Int {
-        guard !plan.isEmpty, durationSeconds > 0 else { return 1 }
-        return max(1, Int((targetSegmentDuration * Double(plan.count) / durationSeconds).rounded()))
+    /// `count` segments of `targetSegmentDuration`, counted in this plan's own segments. Windows are set in the former,
+    /// so they keep their length in seconds on a plan with shorter segments.
+    static func plannedSegments(covering count: Int, plan: [Segment], durationSeconds: Double) -> Int {
+        guard !plan.isEmpty, durationSeconds > 0 else { return count }
+        let average = durationSeconds / Double(plan.count)
+        return max(count, Int((Double(count) * targetSegmentDuration / average).rounded(.up)))
     }
 
     static func peakSegmentBitrate(plan: [Segment], keyframeBytePositions: [Int64: Int64]) -> Int64? {

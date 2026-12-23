@@ -137,6 +137,7 @@ public final class Demuxer: @unchecked Sendable {
     func canByteEstimate(knownDuration: Double) -> Bool { knownDuration > 0 && accessLock.withLock { avioProvider?.resolvedByteSize != nil } }
     var resolvedSourceByteSize: Int64? { accessLock.withLock { avioProvider?.resolvedByteSize } }
     var avioBytesFetched: Int64 { avioProvider?.cumulativeBytesFetched ?? 0 }
+    var avioFirstDataSeconds: Double? { avioProvider?.firstDataSeconds }
     var isSourceSeekable: Bool { avioProvider?.isSeekable ?? true }
     var canJoinDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviLayers != nil } }
     var joinsDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviJoinsEnhancement } }

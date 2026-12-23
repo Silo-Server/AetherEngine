@@ -3382,9 +3382,9 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 - **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
 
-**`AetherEngine.preconnect(to:)`** opens connections to the origin while the host still resolves the URL, so the load's first requests skip the TCP and TLS handshakes. It sends three `HEAD` requests without headers and ignores the answers, so pass an address the server answers cheaply. The connections are held for 15 s. `AETHER_NO_PRECONNECT=1` turns it off for a measurement run.
+**`AetherEngine.preconnect(to:)`** opens connections to the origin while the host is still resolving the URL, so the load's first requests skip the TCP and TLS handshakes. It sends three `HEAD` requests without headers and ignores the answers, so pass an address the server answers cheaply. The connections are held for 15 s. `AETHER_NO_PRECONNECT=1` turns it off for a measurement run.
 
-**`prepareDisplay(for:options:)`** starts the mode switch before `load()`. A switch takes two to three seconds on many TVs, and a load can only ask for one after it has opened the source. A host that already knows the range and rate, from its own library say, calls this at the Play press, and the switch runs beside the work that resolves the URL.
+**`prepareDisplay(for:options:)`** starts the display mode switch before `load()`. A mode switch can take two to three seconds, and `load()` can only request one after opening the source. A host that already knows the dynamic range and frame rate (from its own library, say) calls this when the user presses Play, so the switch runs while the host resolves the URL.
 
 ```swift
 player.prepareDisplay(for: ExpectedVideoPresentation(
@@ -3392,11 +3392,11 @@ player.prepareDisplay(for: ExpectedVideoPresentation(
 try await player.load(url: try await resolveURL())
 ```
 
-- The next `load()` waits for that switch as if it had started it. If the source turns out different, the load writes the right criteria, which costs a second switch. So pass only what you know.
-- `ExpectedVideoPresentation` names the source. The engine asks the display for what it can show, the same way a load does.
-- Pass the `LoadOptions` the load will use when they set `dolbyVisionHandling`, `displayCriteriaOwner` or `panelPresentsDolbyVision`.
+- The next `load()` adopts that switch and waits for it to settle. If the source turns out different, `load()` writes the right criteria, which costs a second switch. Pass only what you know.
+- `ExpectedVideoPresentation` describes the source. The engine asks the display for what the display can show, the same way a load does.
+- Pass the same `LoadOptions` you will pass to `load()` when any of `dolbyVisionHandling`, `displayCriteriaOwner` or `panelPresentsDolbyVision` is set.
 - It returns false and does nothing when the engine does not own the criteria, another engine is playing, or the rate is not a standard one. Off tvOS it has no effect.
-- When no load follows, `stop()` puts the display back.
+- When no load follows, call `stop()` to put the display back.
 
 **`suppressDisplayCriteria`.** The engine writes no display criteria because AVKit does (`AVPlayerViewController.appliesPreferredDisplayCriteriaAutomatically`). It is the older spelling of `displayCriteriaOwner = .avKit`, and the setting for previews and headless runs.
 

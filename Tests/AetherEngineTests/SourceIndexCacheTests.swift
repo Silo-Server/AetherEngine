@@ -74,4 +74,42 @@ struct SourceIndexCacheTests {
         #expect(cache.source(for: "old", requestHeaders: [:]) == nil)
         #expect(cache.source(for: "new", requestHeaders: [:]) != nil)
     }
+
+    @Test("An entry asked for right after it was discarded is gone")
+    func discardIsImmediate() {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        cache.store(source(), for: "a")
+        #expect(cache.source(for: "a", requestHeaders: [:]) != nil)
+        cache.removeAll()
+        #expect(cache.source(for: "a", requestHeaders: [:]) == nil)
+    }
+
+    /// EBML header, an unknown-size Segment, and a SeekHead with one entry at `position` from the segment's data.
+    private func matroskaHead(seekPosition: UInt32) -> Data {
+        var head = Data([0x1A, 0x45, 0xDF, 0xA3, 0x80])
+        head += [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        let position = withUnsafeBytes(of: seekPosition.bigEndian) { Array($0) }
+        let entry: [UInt8] = [0x53, 0xAB, 0x84, 0x1C, 0x53, 0xBB, 0x6B, 0x53, 0xAC, 0x84] + position
+        head += [0x11, 0x4D, 0x9B, 0x74, UInt8(0x80 + entry.count + 3), 0x4D, 0xBB, UInt8(0x80 + entry.count)] + entry
+        return head
+    }
+
+    @Test("A header that points past the end of the file is not kept, and does not crash", arguments: [
+        (UInt32(8_000), true), (9_983, false), (50_000, false), (.max, false),
+    ])
+    func boundsTheIndexPosition(position: UInt32, kept: Bool) {
+        let tail = ResidentSpan(start: 7_000, data: Data(repeating: 9, count: 3_000))
+        let entry = SourceIndexCache.entry(
+            head: matroskaHead(seekPosition: position), tail: tail, contentLength: 10_000, contentType: nil)
+        #expect((entry != nil) == kept)
+        if let entry { #expect(entry.tail?.start == 17 + Int64(position)); #expect(entry.tail?.end == 10_000) }
+    }
+
+    @Test("An index the open fetched only part of is not kept")
+    func partialIndex() {
+        let tail = ResidentSpan(start: 9_000, data: Data(repeating: 9, count: 1_000))
+        #expect(SourceIndexCache.entry(
+            head: matroskaHead(seekPosition: 8_000), tail: tail, contentLength: 10_000, contentType: nil) == nil)
+    }
 }
