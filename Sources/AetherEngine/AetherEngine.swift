@@ -2458,7 +2458,7 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emitLazy("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
         loadedOptions.nativeRemoteHLS = true
         loadedOptions.hlsPlaylistProvenByBody = true
-        let preparedAhead = await consumeDisplayPreparation()
+        let preparedAhead = await consumeDisplayPreparation(generation: gen)
         try checkLoadCurrent(gen)
         remoteHLSInheritsPreparedDisplay = preparedAhead
         try await loadRemoteHLSPath(url: url, options: loadedOptions, startPosition: startPosition, gen: gen, startupGen: startupGen)
@@ -2687,7 +2687,7 @@ public final class AetherEngine: ObservableObject {
             if options.preferredDecodePath == .software {
                 EngineLog.emitLazy("[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode path the engine owns.", category: .engine)
             }
-            let preparedAhead = await consumeDisplayPreparation()
+            let preparedAhead = await consumeDisplayPreparation(generation: gen)
             try checkLoadCurrent(gen)
             remoteHLSInheritsPreparedDisplay = preparedAhead
             try await loadRemoteHLSPath(url: url, options: options, startPosition: options.isLive ? nil : startPosition,
@@ -3040,7 +3040,7 @@ public final class AetherEngine: ObservableObject {
         switch Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: false) {
         case .applyFresh:
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
-            let preparedAhead = await consumeDisplayPreparation()
+            let preparedAhead = await consumeDisplayPreparation(generation: gen)
             try cleanupSupersededProbe(probe, gen: gen)
             let applied = displayCriteria.apply(
                 format: effectiveFormat, frameRate: snappedRate, codecTag: codecTag,

@@ -91,12 +91,12 @@ extension AetherEngine {
         }
     }
 
-    /// Waits for a write still being made and reports whether this load inherits one.
-    func consumeDisplayPreparation() async -> Bool {
+    /// Waits for a write still being made and reports whether the load of `generation` inherits one.
+    func consumeDisplayPreparation(generation: UInt64) async -> Bool {
         let awaited = displayPreparationID
         await displayPreparation?.value
-        // One prepared meanwhile, and the flag it raised, belong to the next load, or to `stop()`.
-        guard displayPreparationID == awaited else { return false }
+        // One prepared meanwhile, and one that a newer load is waiting for, belong to that load, or to `stop()`.
+        guard displayPreparationID == awaited, loadGeneration == generation else { return false }
         displayPreparation = nil
         defer { displayPreparedAhead = false }
         return displayPreparedAhead

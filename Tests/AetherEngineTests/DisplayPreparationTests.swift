@@ -29,7 +29,7 @@ struct DisplayPreparationTests {
         await engine.displayPreparation?.value
         #expect(engine.displayPreparedAhead)
         engine.startDisplayPreparation(samplesCadence: samplesCadence) { _ in .unchanged }
-        #expect(await engine.consumeDisplayPreparation())
+        #expect(await engine.consumeDisplayPreparation(generation: engine.loadGeneration))
         #expect(!engine.displayPreparedAhead)
         engine.stop()
     }
@@ -39,11 +39,25 @@ struct DisplayPreparationTests {
     func overtakenLoadLeavesTheNewerSwitch(newerSamplesCadence: Bool) async throws {
         let engine = try AetherEngine()
         engine.startDisplayPreparation(samplesCadence: true) { _ in .applied }
-        let overtaken = Task { @MainActor in await engine.consumeDisplayPreparation() }
+        let overtaken = Task { @MainActor in await engine.consumeDisplayPreparation(generation: engine.loadGeneration) }
         await Task.yield()
         engine.startDisplayPreparation(samplesCadence: newerSamplesCadence) { _ in .willSwitch }
         #expect(await !overtaken.value)
-        #expect(await engine.consumeDisplayPreparation())
+        #expect(await engine.consumeDisplayPreparation(generation: engine.loadGeneration))
+        engine.stop()
+    }
+
+    @Test("A load that a newer load replaced leaves the switch to that one")
+    @MainActor
+    func replacedLoadLeavesTheSwitch() async throws {
+        let engine = try AetherEngine()
+        engine.startDisplayPreparation(samplesCadence: true) { _ in .applied }
+        let replacedGeneration = engine.loadGeneration
+        let replaced = Task { @MainActor in await engine.consumeDisplayPreparation(generation: replacedGeneration) }
+        await Task.yield()
+        engine.loadGeneration &+= 1
+        #expect(await !replaced.value)
+        #expect(await engine.consumeDisplayPreparation(generation: engine.loadGeneration))
         engine.stop()
     }
 
