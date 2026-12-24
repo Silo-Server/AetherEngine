@@ -1586,6 +1586,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var hasWaitingMediaServe: Bool { withSession { $0.server }?.hasWaitingMediaServe ?? false }
     func ensureServerListening() -> Bool { withSession { $0.server }?.ensureListening() ?? true }
     func renewedLivePlaylistURL(replacing url: URL) -> URL? { withSession { $0.server }?.renewedLivePlaylistURL(replacing: url) }
+    func freshAddress(for url: URL) -> URL? { withSession { $0.server }?.freshAddress(for: url) }
     func markServingMediaAfterFallback() { servingMasterPlaylist = false; tearDownIFrameRendition() }
 
     func retireProducer(_ old: HLSSegmentProducer?) {

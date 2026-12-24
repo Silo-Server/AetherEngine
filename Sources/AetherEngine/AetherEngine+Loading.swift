@@ -248,6 +248,15 @@ extension AetherEngine: PlaybackHostDelegate {
         handleNativeStall(count: count, host: native)
     }
 
+    func playbackHostWasRefusedAnAddress(_ host: AnyObject) {
+        guard let binding = activeBinding(for: host), case .nativeLoopback = binding.mode, !isLive,
+              refusedAddressGate.admit(position: renderedPositionMirror.get()) else { return }
+        // The few seconds the player still holds hide most of the swap.
+        EngineLog.emitLazy("[AetherEngine] a filter on this device refused a segment's address; asking for it at another", category: .engine)
+        stallReengageTask?.cancel(); stallReengageTask = nil
+        reloadStalledConsumerItem(position: renderedPositionMirror.get(), allowPausedConsumer: true)
+    }
+
     func playbackHost(_ host: AnyObject, didRecordEndFailure count: Int) {
         guard let binding = activeBinding(for: host), case .nativeLoopback = binding.mode, let native = host as? NativeAVPlayerHost else { return }
         handleNativeEndFailure(count: count, host: native, generation: binding.generation)

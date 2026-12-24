@@ -73,6 +73,8 @@ protocol PlaybackHostDelegate: AnyObject {
     )
     func playbackHost(_ host: AnyObject, didChangeWaitingReason reason: AVPlayer.WaitingReason?)
     func playbackHost(_ host: AnyObject, didStall count: Int)
+    /// The system did not let the player ask for an address, which it will not on a retry either.
+    func playbackHostWasRefusedAnAddress(_ host: AnyObject)
     func playbackHost(_ host: AnyObject, didRecordEndFailure count: Int)
     func playbackHost(_ host: AnyObject, didRequestDisplayRejectionFallback rejection: DisplayRejection)
     func playbackHost(_ host: AnyObject, didRequestSoftwarePathEscalation request: SoftwarePathEscalation.Request)
@@ -103,6 +105,7 @@ extension PlaybackHostDelegate {
     func playbackHost(_ host: AnyObject, didChangeTimeControlStatus status: AVPlayer.TimeControlStatus, waitingReason: AVPlayer.WaitingReason?) {}
     func playbackHost(_ host: AnyObject, didChangeWaitingReason reason: AVPlayer.WaitingReason?) {}
     func playbackHost(_ host: AnyObject, didStall count: Int) {}
+    func playbackHostWasRefusedAnAddress(_ host: AnyObject) {}
     func playbackHost(_ host: AnyObject, didRecordEndFailure count: Int) {}
     func playbackHost(_ host: AnyObject, didRequestDisplayRejectionFallback rejection: DisplayRejection) {}
     func playbackHost(_ host: AnyObject, didRequestSoftwarePathEscalation request: SoftwarePathEscalation.Request) {}
