@@ -276,6 +276,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     private let restartHandler: ((Int) -> Void)?, continuousFoldHandler: ((Int) -> Void)?
     private let unrecoverableGapHandler: ((Int) -> Void)?, restartActivity: (() -> Bool)?
+    private let sourceFirstDataSeconds: (() -> Double?)?
     private let activeProducerBase: (() -> Int?)?, producerFinished: (() -> Bool)?, sourceBytesFetched: (() -> Int64)?
     private let decidesForwardWaitByMarchRate: Bool; let segmentsStartOnRandomAccess: Bool
 
@@ -349,7 +350,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
          restartHandler: ((Int) -> Void)? = nil, continuousFoldHandler: ((Int) -> Void)? = nil,
          unrecoverableGapHandler: ((Int) -> Void)? = nil, restartActivity: (() -> Bool)? = nil,
          activeProducerBase: (() -> Int?)? = nil, producerFinished: (() -> Bool)? = nil,
-         sourceBytesFetched: (() -> Int64)? = nil, decidesForwardWaitByMarchRate: Bool = true,
+         sourceBytesFetched: (() -> Int64)? = nil, sourceFirstDataSeconds: (() -> Double?)? = nil, decidesForwardWaitByMarchRate: Bool = true,
          segmentsStartOnRandomAccess: Bool = false, marchRateSettleSeconds: TimeInterval = 0.7,
          marchRateBurstWindowSeconds: TimeInterval = 1.5, initialRestartIndex: Int = 0,
          repositionWaitSlice: TimeInterval = 8.0, sparseHoleWaitSlice: TimeInterval = 2.0,
@@ -378,7 +379,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.restartHandler = restartHandler; self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler; self.restartActivity = restartActivity
         self.activeProducerBase = activeProducerBase; self.producerFinished = producerFinished
-        self.sourceBytesFetched = sourceBytesFetched; self.decidesForwardWaitByMarchRate = decidesForwardWaitByMarchRate
+        self.sourceBytesFetched = sourceBytesFetched; self.sourceFirstDataSeconds = sourceFirstDataSeconds; self.decidesForwardWaitByMarchRate = decidesForwardWaitByMarchRate
         self.segmentsStartOnRandomAccess = segmentsStartOnRandomAccess
         self._marchRateSettleSeconds = marchRateSettleSeconds; self.marchRateBurstWindowSeconds = marchRateBurstWindowSeconds
         self._lastRestartIndex = initialRestartIndex; self.repositionWaitSlice = repositionWaitSlice
@@ -1059,6 +1060,13 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private var marchStoreCount: Int { withState { _marchStoreCount } }
     var marchRevisitDecisionsForTesting: Int { withState { _marchRevisitDecisions } }
 
+    /// What a restart should cost before this session has measured one: two trips to the origin (the stop and the
+    /// reposition), one segment at the rate the producer runs, and the rebuild between them.
+    static func expectedRestartCost(firstDataSeconds: Double?, rate: Double) -> Double {
+        guard let firstDataSeconds, firstDataSeconds > 0, rate > 0 else { return marchRateDefaultBudgetSeconds }
+        return Swift.min(marchRateDefaultBudgetSeconds, 2 * firstDataSeconds + 1 / rate + 0.1)
+    }
+
     static func marchRateRestarts(distance: Int, rate: Double, secondsSinceLastStore: Double, budgetSeconds: Double) -> (restart: Bool, eta: Double) {
         guard rate > 0 else { return (false, 0) }
         let eta = Swift.max(0, Double(Swift.max(0, distance)) / rate - secondsSinceLastStore)
@@ -1143,13 +1151,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         let highWater = cache.highestStoredIndex, parkedSinceStore = cache.parkedSinceLastStore, restartIndex = lastRestartIndex
-        let (estimate, lastStore, budget): ((rate: Double, source: MarchRateTracker.Source)?, MarchRateTracker.Sample?, Double) = withState {
-            (_marchTracker.estimate(activeAnchor: restartIndex), _marchTracker.lastSample, _lastRestartCostSeconds ?? Self.marchRateDefaultBudgetSeconds)
+        let (estimate, lastStore, measuredCost): ((rate: Double, source: MarchRateTracker.Source)?, MarchRateTracker.Sample?, Double?) = withState {
+            (_marchTracker.estimate(activeAnchor: restartIndex), _marchTracker.lastSample, _lastRestartCostSeconds)
         }
         guard let estimate else {
             if logsWait { EngineLog.emitLazy("[HLSVideoEngine] seg\(index): march-rate wait reason=no-measurement (front=\(front)) branch=\(branch)", category: .session) }
             return .unmeasured
         }
+        let budget = measuredCost ?? Self.expectedRestartCost(
+            firstDataSeconds: sourceFirstDataSeconds?(), rate: estimate.rate)
         let writing = highWater >= restartIndex ? highWater + 1 : restartIndex
         let sinceStore: Double
         if !parkedSinceStore, let lastStore, lastStore.index == writing - 1 {

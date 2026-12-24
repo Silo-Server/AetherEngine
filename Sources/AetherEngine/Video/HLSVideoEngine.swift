@@ -284,6 +284,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     static let liveReopenMaxAttempts = 6, maxBarrenReopenCycles = 3, maxLiveMuxerRebuildCycles = 3
     static let readErrorReviveCeiling = ReviveBudget.Ceiling(maxRevives: 5, windowSeconds: 600)
     static let consumerReengageGraceSeconds: TimeInterval = 6.0, cuePrewarmTimeout: TimeInterval = 10.0, recutGateWaitSeconds: TimeInterval = 2.0
+    /// Segment length on a trusted keyframe index. AVPlayer fetches the whole segment a start or a seek lands in
+    /// before its first picture: 13 MB on a 25 Mbit/s film with 4 s segments, half that with 2 s ones.
+    static let keyframePlanSegmentDuration: Double = 2.0
     static let targetSegmentDuration: Double = 4.0, fastZapLiveCutTargetSeconds: Double = 0.5, cuePrewarmTargetSeconds: Double = 0.001
     static let maxPlacementDisplacementSeconds = 0.25, axisSnapsBelowSeconds = 1.0, axisRepublishEpsilonSeconds = 0.001
     static let seekLandingMatchSeconds = 0.002, placementSeamToleranceSeconds = 0.5, coldSeekLookbackSeconds: Double = 4.0
@@ -312,6 +315,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let audioSourceStreamIndexOverride: Int32?
     let undecodableAudioStreamIndices: Set<Int32>
     let forwardWindowSegments: Int
+    /// The windows in this plan's segments (`plannedSegments(covering:plan:durationSeconds:)`).
+    lazy var plannedForwardWindow = forwardWindowSegments
+    var plannedBackwardWindow = SegmentCache.defaultBackwardWindow
     private let requestedSessionCacheBudgetBytes: Int?, sessionCacheHardLimitBytes: Int?, sessionCacheFreeReserveBytes: Int
     let isLiveSession: Bool, sourceReopenableByURL: Bool, liveSourceAnnouncesDiscontinuities: Bool
     let heldSourceConnection: Bool, sequentialOrigin: Bool, rendersDTSXObjectAudio: Bool, foldsDolbyVisionFEL: Bool
@@ -498,6 +504,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         companionAudioReader: IOReader? = nil, liveSourceAnnouncesDiscontinuities: Bool = false,
         probesize: Int64? = nil, maxAnalyzeDuration: Int64? = nil, sequentialOrigin: Bool = false,
         heldSourceConnection: Bool = false, declaredDurationSeconds: Double? = nil,
+        trailingIndexPrefetchBytes: Int? = nil, sourceIdentity: String? = nil,
         forwardBufferSegments: Int? = nil, sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil, sessionCacheFreeReserveBytes: Int = 0,
         videoTranscode: VideoTranscodeCodec? = nil
@@ -510,7 +517,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             var p = base.withProbeBudget(probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration)
                 .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
                 .withHeldSourceConnection(heldSourceConnection).skippingAttachments()
-            if prefetchTrailingIndex { p = p.prefetchingTrailingIndex() }
+            if prefetchTrailingIndex {
+                p = p.prefetchingTrailingIndex().withTailPrefetchBytes(trailingIndexPrefetchBytes).withSourceIdentity(sourceIdentity)
+            }
             return p.withSourceOpenPolicy(sourceOpenPolicy).withDetourBlockCap(detourBlockBudgetSeconds)
                 .withUntaggedVideoColor(untaggedVideoColor).withDecryption(decryption)
                 .withDiagnosticContext(diagnosticContext)
@@ -1117,7 +1126,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         if keyframes.count >= 2, transcoder == nil,
            Self.keyframeIndexIsTrustworthy(keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
-            let plan = Self.buildKeyframeSegmentPlan(keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds)
+            let plan = Self.buildKeyframeSegmentPlan(
+                keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds,
+                target: Self.keyframePlanSegmentDuration)
+            plannedForwardWindow = Self.plannedSegments(covering: forwardWindowSegments, plan: plan, durationSeconds: durationSeconds)
+            plannedBackwardWindow = Self.plannedSegments(
+                covering: SegmentCache.defaultBackwardWindow, plan: plan, durationSeconds: durationSeconds)
             planBoundariesClaimRandomAccess = true
             let positions = Dictionary(keyframeEntries.map { ($0.pts, $0.pos) }, uniquingKeysWith: { first, _ in first })
             planBoundaryAxis = PlanBoundaryAxis.forContainer(formatName: dem.containerFormatName)
@@ -1228,7 +1242,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let budget = resolvedBudget ?? Self.resolveSessionCacheBudget(requestedBytes: nil, volumeAvailableBytes: availableBytes, capRelaxed: capRelaxed)
         let retentionBudget = claim.bytes
         let segmentCache = SegmentCache(
-            forwardWindow: forwardWindowSegments, retentionBudgetBytes: retentionBudget,
+            forwardWindow: plannedForwardWindow, backwardWindow: plannedBackwardWindow, retentionBudgetBytes: retentionBudget,
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
             nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil,
@@ -1481,6 +1495,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             activeProducerBase: isLiveSession ? nil : { [weak self] in self?.currentProducerBaseIndex },
             producerFinished: isLiveSession ? nil : { [weak self] in self?.currentProducerFinished ?? false },
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in self?.demuxerBytesFetched ?? 0 },
+            sourceFirstDataSeconds: isLiveSession ? nil : { [weak self] in self?.demuxerFirstDataSeconds },
             segmentsStartOnRandomAccess: planBoundariesClaimRandomAccess, initialRestartIndex: initialProducerBaseIndex,
             nativeSubtitleStores: subStores, nativeSubtitleLanguages: subLangs, nativeSubtitleRenditionInfos: subInfos,
             stripASSMarkupInVTT: preserveASSMarkupForSubtitleTap, nativeSubtitleDefaultOrdinal: nativeSubtitleDefaultOrdinal,
@@ -1591,6 +1606,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
 
     var demuxerBytesFetched: Int64 { (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes }
+    var demuxerFirstDataSeconds: Double? { subsystemSnapshot().demuxer?.avioFirstDataSeconds }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
     var segmentCacheDiskBytes: Int64 { subsystemSnapshot().cache?.diskBytes() ?? 0 }
     var producerRestartCount: Int { (subsystemSnapshot().producer?.restartCount ?? 0) + retiredTotals().producerRestarts }
@@ -1653,7 +1669,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return SessionCacheStatus(
             route: .loopbackFMP4, capability: .inactive, requestedBudgetBytes: requested, volumeSafetyLimitBytes: safetyLimit,
             baseEffectiveBudgetBytes: budget, playbackSafeFloorBytes: 0, effectiveBudgetBytes: budget, currentResidentBytes: 0,
-            currentForwardBytes: 0, forwardWindowSegments: forwardWindowSegments, backwardWindowSegments: SegmentCache.defaultBackwardWindow,
+            currentForwardBytes: 0, forwardWindowSegments: plannedForwardWindow, backwardWindowSegments: plannedBackwardWindow,
             producerParked: false, evictionCount: 0, hardWindowFloorExceeded: false, cleanupReason: nil, cleanupResult: .notRun, lastFailure: nil)
     }
 
@@ -2118,7 +2134,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             segmentBoundaries: segmentBoundaries, planAnchorVideoPts: firstKeyframePts, isLive: isLiveSession,
             foldsSequentialTimeline: sequentialOriginPinsProducerToZero, packedSideAudioStartPts: packedSideAudioStartPts,
             packedSideAudioFallbackDurationPts: packedSideAudioFallbackDurationPts,
-            bufferAheadSegments: forwardWindowSegments, prefetchDiskBudgetBytes: snap.retentionBudget,
+            bufferAheadSegments: plannedForwardWindow, prefetchDiskBudgetBytes: snap.retentionBudget,
             audioMoovPrimeFrame: snap.moovPrime, audioMoovPrimeKnownUnobtainable: snap.moovUnobtainable,
             audioDelaySeconds: audioDelaySeconds, servesSegmentsProgressively: servesSegmentsProgressively,
             foldsDolbyVisionFEL: foldsDolbyVisionFEL, epoch: producerEpoch)

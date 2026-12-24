@@ -343,6 +343,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var fragmentHeaderShareKey: String { "\(url.absoluteString)#\(fileSize)" }
     private var usePersistentReader: Bool { isLive ? prefetchEnabled : (!isStreaming && prefetchEnabled) }
     let isLive: Bool, routesDiscMediaType: Bool, prefetchesTrailingIndex: Bool, sequentialOnly: Bool
+    /// Suffix asked for at open. Larger than the default only when the host names an index at the end of the file.
+    let tailPrefetchLength: Int
+    private let sourceIdentity: String?
+    private static let sourceIndexDisabled = ProcessInfo.processInfo.environment["AETHER_NO_SOURCE_INDEX"] == "1"
+    private static let preconnectDisabled = ProcessInfo.processInfo.environment["AETHER_NO_PRECONNECT"] == "1"
     private var detourEligible: Bool { !isLive && fileSize > 0 && !originRequiresSerialRequests }
     private(set) var lastUnplannedReconnectAt: Date?
     private let chunkRequestTimeout: TimeInterval, chunkMaxRetries: Int, throttleKbps: Int, backoffScale: Double
@@ -452,11 +457,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         streamIdleTimeout: TimeInterval = AVIOReader.streamIdleTimeoutDefault,
         persistentRequestSession: URLSession? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context,
-        routesDiscMediaType: Bool = false, prefetchesTrailingIndex: Bool = false,
-        liveReopenURL: (@Sendable (URL) -> URL?)? = nil
+        routesDiscMediaType: Bool = false, prefetchesTrailingIndex: Bool = false, tailPrefetchBytes: Int? = nil,
+        sourceIdentity: String? = nil, liveReopenURL: (@Sendable (URL) -> URL?)? = nil
     ) {
         self.diagnosticContext = diagnosticContext; self.routesDiscMediaType = routesDiscMediaType
-        self.prefetchesTrailingIndex = prefetchesTrailingIndex; self.sourceOpenPolicy = sourceOpenPolicy
+        self.prefetchesTrailingIndex = prefetchesTrailingIndex
+        self.sourceIdentity = isLive || Self.sourceIndexDisabled ? nil : sourceIdentity
+        self.tailPrefetchLength = Self.clampedTailPrefetchBytes(tailPrefetchBytes); self.sourceOpenPolicy = sourceOpenPolicy
         self.persistentRequestSession = persistentRequestSession; self.probeControl = probeControl
         self.probeRequestSession = probeControl == nil ? nil : probeRequestSession
         self.probeRangeGrowth = probeControl == nil ? nil : probeRangeCeiling.map { ProbeRangeGrowth(floor: chunkSize, ceiling: $0) }
@@ -1360,7 +1367,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
     // MARK: - Cold-Start Spans & Fragment Headers (#281, #551)
     private func adoptPrewarmedSource() -> PrewarmedSource? {
-        guard !isLive, let warm = SourcePrewarmStore.shared.take(for: url),
+        guard !isLive, let warm = SourcePrewarmStore.shared.take(for: url)
+                ?? sourceIdentity.flatMap({ SourceIndexCache.shared.source(for: $0, requestHeaders: extraHeaders) }),
               warm.head.start == 0, !warm.head.isEmpty, warm.contentLength > 0 else { return nil }
         guard warm.requestHeaders == extraHeaders else {
             EngineLog.emitLazy("[AVIOReader] \(label) a warm exists for this URL but was fetched with different headers; opening cold (#551)", category: .demux)
@@ -1378,7 +1386,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return warm
     }
     private enum TailPrefetchVerdict { case declinedByOrigin, transportFailure, unrelated }
-    private func startTailPrefetch() { launchTailPrefetch(explicitStart: nil, length: Self.tailPrefetchBytes) }
+    private func startTailPrefetch() { launchTailPrefetch(explicitStart: nil, length: tailPrefetchLength) }
     private func startTrailingRangePrefetch(start: Int64, length: Int) { launchTailPrefetch(explicitStart: start, length: length) }
     /// Unified speculative tail fetcher for suffix (`bytes=-65536`) and Matroska SeekHead trailing ranges.
     private func launchTailPrefetch(explicitStart: Int64?, length: Int) {
@@ -1422,7 +1430,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         request.setValue(rangeHeader, forHTTPHeaderField: "Range")
         request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
-        final class TailState: @unchecked Sendable { var spanStart: Int64?; var rejection: (String, TailPrefetchVerdict)? }
+        final class TailState: @unchecked Sendable { var spanStart: Int64?, bodyLength = 0; var rejection: (String, TailPrefetchVerdict)? }
         let state = TailState(), lease = OriginRequestBudget.Lease(ticket), startedAt = DispatchTime.now()
         let fetch = BoundedHTTPFetch(
             limitPolicy: .clamp(length, cancelOnOvershoot: false), role: .tailPrefetch,
@@ -1441,7 +1449,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     state.rejection = ("Content-Range: \(cr) does not describe the \(length)B asked for", .declinedByOrigin)
                     return .cancel()
                 }
-                state.spanStart = start; return .allow()
+                state.spanStart = start
+                state.bodyLength = AVIOReader.contentRangeSpan(http)?.end.map { Int($0 - start + 1) } ?? length
+                return .allow()
             })
         let task = sharedSessions.chunk.session.dataTask(with: request)
         task.delegate = fetch
@@ -1468,7 +1478,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let rejection: (String, TailPrefetchVerdict)? = state.rejection
                 ?? result.error.map { ("transport: \($0.localizedDescription)", .transportFailure) }
                 ?? (state.spanStart == nil ? ("no usable response header", .declinedByOrigin)
-                    : result.data.count != length ? ("short body: \(result.data.count)B of \(length)B", .declinedByOrigin) : nil)
+                    : result.data.count != state.bodyLength ? ("short body: \(result.data.count)B of \(state.bodyLength)B", .declinedByOrigin) : nil)
             let (isCurrent, installed): (Bool, Bool) = self.winCond.withLock {
                 let current = self.tailPrefetchGeneration == effectiveGen
                 if current { self.tailPrefetchInFlight = false }
@@ -1717,21 +1727,32 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
     }
     private func isInTailPrefetchRangeLocked(_ offset: Int64) -> Bool {
-        fileSize > 0 && offset >= (tailPrefetchRangeStart ?? (fileSize - Int64(Self.tailPrefetchBytes))) && offset < fileSize
+        fileSize > 0 && offset >= (tailPrefetchRangeStart ?? (fileSize - Int64(tailPrefetchLength))) && offset < fileSize
     }
     private func tailPrefetchWaitBudget() -> TimeInterval {
         if let testing = tailPrefetchWaitBudgetForTesting { return testing }
         let base = Self.tailPrefetchWaitBudget(firstDataMs: lastFirstDataMs)
-        return tailPrefetchRangeStart != nil ? max(base, min(5.0, max(1.0, (lastFirstDataMs / 1000) * 4))) : base
+        return tailPrefetchRangeStart != nil || tailPrefetchLength > Self.tailPrefetchBytes ? max(base, min(5.0, max(1.0, (lastFirstDataMs / 1000) * 4))) : base
     }
     nonisolated static func tailPrefetchWaitBudget(firstDataMs: Double) -> TimeInterval { min(5.0, max(0.25, (firstDataMs / 1000) * 2)) }
+    static func clampedTailPrefetchBytes(_ requested: Int?) -> Int {
+        min(max(requested ?? tailPrefetchBytes, tailPrefetchBytes), Int(mkvTrailingPrefetchMaxBytes))
+    }
     static func suffixRangeStatusDeclinesTheForm(_ status: Int) -> Bool { status == 200 || status == 416 }
+    /// A file smaller than the suffix asked for is answered whole.
     static func suffixRangeStart(_ http: HTTPURLResponse, expectedLength: Int) -> Int64? {
         guard let value = http.value(forHTTPHeaderField: "Content-Range"), let r = ContentRange(value),
-              let total = r.total, r.end == total - 1, r.length == Int64(expectedLength) else { return nil }
+              let total = r.total, r.end == total - 1, r.length == min(Int64(expectedLength), total) else { return nil }
         return r.start
     }
+    var firstDataSeconds: Double? { winCond.withLock { lastFirstDataMs > 0 ? lastFirstDataMs / 1000 : nil } }
     func markOpenPhaseFinished() {
+        if let sourceIdentity, let index = winCond.withLock({
+            adoptedWarmSize == nil
+                ? SourceIndexCache.entry(head: headSpan, tail: tailSpan, contentLength: fileSize, contentType: openContentType) : nil
+        }) {
+            SourceIndexCache.shared.store(index, for: sourceIdentity)
+        }
         let served: Int = winCond.withLock {
             openPhaseActive = false
             let s = fragmentHeaders?.served ?? 0
@@ -2014,7 +2035,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 if let trailingStart = SourcePrewarmPlan.firstTrailingObject(head: headSpan, headEnd: Int64(Self.headSpanMaxBytes)) {
                     mkvTrailingPrefetchChecked = true
                     let trailingLen = fileSize - trailingStart
-                    if trailingStart > 0, trailingLen > Int64(max(Self.tailPrefetchBytes, tailSpan?.data.count ?? 0)),
+                    if trailingStart > 0, trailingLen > Int64(max(tailPrefetchInFlight ? tailPrefetchLength : Self.tailPrefetchBytes, tailSpan?.data.count ?? 0)),
                        trailingLen <= Self.mkvTrailingPrefetchMaxBytes {
                         mkvTrailing = (trailingStart, Int(trailingLen))
                     }
@@ -2084,6 +2105,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if !isLive, let adopted = adoptedWarmSize, let total = Self.sizeFromResponse(http, requestedOffset: reqOff), total != adopted {
                 EngineLog.emitLazy("[AVIOReader] \(label) the warm said \(adopted)B, this connection says \(total)B; dropping the prewarmed bytes (#551)", category: .demux)
                 headSpan = Data(); headSpanCheckTail = nil; tailSpan = nil; fileSize = 0; adoptedWarmSize = nil
+                if let sourceIdentity { SourceIndexCache.shared.remove(sourceIdentity) }
             }
             if isOK, openContentType == nil { openContentType = http.value(forHTTPHeaderField: "Content-Type") }
             if !isLive, fileSize <= 0, !ignored, let total = Self.sizeFromResponse(http, requestedOffset: reqOff) {
@@ -2355,6 +2377,24 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
     }
     private let sharedSessions = SharedSessions.current()
+    /// How long opened connections are held for the load that will use them.
+    private static let preconnectHoldSeconds: TimeInterval = 15
+    /// Opens the connections a cold open uses at once: the pump's, its reposition's and the tail prefetch's. An origin
+    /// that limits its requests keeps them all for the load.
+    static func preconnect(to url: URL) {
+        let budget = OriginRequestBudget.shared
+        guard !preconnectDisabled, budget.limit(for: url) == nil, !budget.isPaced(url) else { return }
+        let sessions = SharedSessions.current()
+        for session in [sessions.persistent.session, sessions.persistent.session, sessions.chunk.session] {
+            var request = URLRequest(engineURL: url)
+            request.httpMethod = "HEAD"; request.timeoutInterval = 5
+            let lease = OriginRequestBudget.Lease(budget.tryAcquire(for: url, label: "preconnect"))
+            session.dataTask(with: request) { _, _, _ in lease.release() }.resume()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + preconnectHoldSeconds) {
+            withExtendedLifetime(sessions) {}
+        }
+    }
     static func misplacedRangeStart(_ http: HTTPURLResponse, requestedOffset: Int64) -> Int64? {
         guard let served = contentRangeSpan(http) else { return nil }
         return served.start == requestedOffset ? nil : served.start

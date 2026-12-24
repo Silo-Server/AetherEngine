@@ -1122,6 +1122,7 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 | `pause()`, `togglePlayPause()` | `togglePlayPause()` is ignored while seeking, idle, ended or failed. |
 | `seek(to:)` | `async`. Source-axis seconds. See [Seeking](#seeking). |
 | `seek(to:exact:)` | `async`. `seek(to:)` is this with `exact: false`. See [Seeking](#seeking). |
+| `seek(to:tolerance:)` | `async`. Lands up to `tolerance` seconds from the target where that needs no decode run-up. See [Seeking](#seeking). |
 | `canSeek` | Whether the ready session accepts a seek. Live needs retained DVR history, remote HLS a measured item range, and VOD a byte source proven seekable (a container duration alone is not proof). |
 | `isSourceSeekable` | `@Published Bool?` for this load: nil is unknown or AVFoundation-owned, false is forward-only, true is a seekable byte source. A forward-only VOD ignores a saved `startPosition` and mounts at 0. Back to nil during every load or rebuild, until the new source is open. |
 | `seek(toSourceTime:)` | Deprecated alias for `seek(to:)`. The clock is unified onto source PTS, so the two are the same call. |
@@ -1156,6 +1157,7 @@ Where a seek lands:
 - **Before the first keyframe.** Some sources start mid-GOP, so their first keyframe comes after their first timestamp. A target in that gap, a seek to 0 among them, goes to AVPlayer as the start of the item and lands on that first keyframe (AE#1117).
 - **Software host, AV1 decoded by dav1d.** The seek lands on the keyframe nearest the target, within 10 s (and within half the seek's own distance), and never on the far side of the playhead. The candidates are the keyframes the packet cache retains or the container's index lists. `.landed` reports that keyframe's position. Without such a keyframe at or after the target, the seek stays exact ([formats › Containers and codecs](formats.md#containers-and-codecs)).
 - **`seek(to:exact: true)`** lands exactly on the target on that software AV1 route too, for a chapter mark or the end of an intro. It costs decoding from the keyframe before the target up to it. Every other route is exact either way. A seek stashed during load keeps the flag.
+- **`seek(to:tolerance:)`** is for a skip button. On the native on-demand route AVPlayer may land on a picture up to `tolerance` seconds away that decodes on its own, so a skip in a long GOP does not decode seconds of video first. The clock and the `.landed` event report where it landed. The value is clamped to 0...2 s (`AetherEngine.maximumSeekToleranceSeconds`). The software route, live sessions and a seek stashed during load ignore it.
 
 ### Playback speed
 
@@ -2945,6 +2947,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `sourceDiagnosticsContext` | nil | Optional opaque `SourceNetworkDiagnostics.Context`, kept by AVIO/HLS requests and internal reloads for host-side diagnostics. No effect on headers sent, request policy or playback. See [Source network events](#source-network-events). |
 | `maxConcurrentSourceRequests` | nil | Most requests the reader may have open against this origin at once. See [`maxConcurrentSourceRequests`](#maxconcurrentsourcerequests). |
 | `sourceOpenPolicy` | `SourceOpenPolicy()` | HTTP VOD opening budgets: `firstByteTimeout` (15 s) and `sizeProbeTimeout` (25 s). See [`sourceOpenPolicy`](#sourceopenpolicy). |
+| `trailingIndexPrefetchBytes` | nil | Bytes to ask for at the end of the file in the open's first round trip, for a container that keeps its index there (Matroska Cues). nil asks for 64 KiB, then fetches the rest once the head names it, which costs another round trip. Clamped to 64 KiB...4 MiB. Set it only for a file larger than that. |
+| `sourceIdentity` | nil | A stable name for these exact bytes, for a host whose URL changes with every session. The engine keeps a Matroska file's header and seek index in Caches under a hash of it, so the next open of the same file asks the origin for neither. See [`sourceIdentity`](#sourceidentity). |
 | `detourBlockBudgetSeconds` | nil | The longest one detour block fetch waits before the reader reconnects, for this load only. nil keeps 4 s. See [`detourBlockBudgetSeconds`](#detourblockbudgetseconds). |
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
@@ -3132,6 +3136,13 @@ HTTP VOD opening budgets for the playback reader and its reopens.
 - Origins that allow a single request run the size probes one after another. Others run them in parallel and wait for the slower ones before playback starts.
 - When an open drops a failed ranged connection and switches to forward-only playback, the dropped connection's transport error cannot fail the replacement. A refusal or transport failure from the replacement itself still reaches the host.
 - Live, `sequentialOrigin`, remote HLS and disposable probes keep their own budgets.
+
+#### `sourceIdentity`
+
+- **Name the bytes, not the title.** Use something like server, file id and size. An index applied to a replaced file places every seek wrong. The engine drops an entry when the origin reports another size, but only after the open has used it.
+- **What is kept:** up to 1 MiB of the head and the trailing index, for Matroska only. Request headers are never written. The store holds 96 MiB and drops the least recently used files first.
+- **`AetherEngine.discardSourceIndexes()`** empties it. Call it when the user signs out.
+- `AETHER_NO_SOURCE_INDEX=1` turns it off for a measurement run.
 
 #### `detourBlockBudgetSeconds`
 
@@ -3370,6 +3381,22 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 - **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
 - **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
+
+**`AetherEngine.preconnect(to:)`** opens connections to the origin while the host is still resolving the URL, so the load's first requests skip the TCP and TLS handshakes. It sends three `HEAD` requests without headers and ignores the answers, so pass an address the server answers cheaply. The connections are held for 15 s. `AETHER_NO_PRECONNECT=1` turns it off for a measurement run.
+
+**`prepareDisplay(for:options:)`** starts the display mode switch before `load()`. A mode switch can take two to three seconds, and `load()` can only request one after opening the source. A host that already knows the dynamic range and frame rate (from its own library, say) calls this when the user presses Play, so the switch runs while the host resolves the URL.
+
+```swift
+player.prepareDisplay(for: ExpectedVideoPresentation(
+    format: .dolbyVision, frameRate: 23.976, dolbyVisionProfile: 8, dolbyVisionCompatibilityID: 1))
+try await player.load(url: try await resolveURL())
+```
+
+- The next `load()` adopts that switch and waits for it to settle. If the source turns out different, `load()` writes the right criteria, which costs a second switch. Pass only what you know.
+- `ExpectedVideoPresentation` describes the source. The engine asks the display for what the display can show, the same way a load does.
+- Pass the same `LoadOptions` you will pass to `load()` when any of `dolbyVisionHandling`, `displayCriteriaOwner` or `panelPresentsDolbyVision` is set.
+- It returns false and does nothing when the engine does not own the criteria, another engine is playing, or the rate is not a standard one. Off tvOS it has no effect.
+- When no load follows, call `stop()` to put the display back.
 
 **`suppressDisplayCriteria`.** The engine writes no display criteria because AVKit does (`AVPlayerViewController.appliesPreferredDisplayCriteriaAutomatically`). It is the older spelling of `displayCriteriaOwner = .avKit`, and the setting for previews and headless runs.
 

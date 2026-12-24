@@ -112,7 +112,7 @@ Two optional stages plug into this chain: the [Dolby Vision FEL stages](architec
 
 ### Segment plan
 
-A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * targetSegmentDuration`.
+A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * keyframePlanSegmentDuration` (2 s). AVPlayer fetches the whole segment a start or a seek lands in before it shows a picture, so a shorter segment reaches that picture with less data. A source with keyframes further apart keeps one segment per keyframe. The uniform fallback below still uses `targetSegmentDuration` (4 s). Windows the host sets in segments (`forwardBufferSegments`) are recomputed in the plan's own segments (`plannedSegments(covering:plan:durationSeconds:)`), so they keep their length in seconds.
 
 The plan needs the source's keyframe positions, read from the container's keyframe index:
 
@@ -334,7 +334,7 @@ The reader's open window still drains after the pump parks, a few MB in the meas
 
 The march covers an index from the producer's base up to its write front plus `forwardWaitWindow` (8 segments). Before AE#1217 the window was counted from the base. A producer more than eight segments into its run then disowned the segment it was about to write whenever a retained band sat above it, and restarted itself every nine segments. Each restart was an 8 s `nativeScrub` the host saw as `isSeeking`, ending in a stalled seek. The transcode route met it on every seek back, because its producer is level with the player, but any route with a band above the march and a player that catches up with the front could.
 
-**A short forward jump waits only while the march is faster than a restart (#932, AE#1128).** A request 1 to 8 segments past the producer's front (`forwardWaitWindow`) can either wait for the running producer to get there or restart it at the target. `MarchRateTracker` measures how fast the producer seals segments, and the provider waits only while the march would arrive sooner than a restart costs (3 s until one has been measured in the session).
+**A short forward jump waits only while the march is faster than a restart (#932, AE#1128).** A request 1 to 8 segments past the producer's front (`forwardWaitWindow`) can either wait for the running producer to get there or restart it at the target. `MarchRateTracker` measures how fast the producer seals segments, and the provider waits only while the march would arrive sooner than a restart. Until a restart has been measured in the session, its cost is estimated as two of the source's first-byte times plus one segment at the current rate plus 0.1 s, capped at 3 s.
 
 A seek in the first seconds of playback comes before the march has two completions, so there is nothing to decide on and the request waits. That wait is decided again at every completion that lands while it lasts, so the first measurement can still turn it into a restart. Before AE#1128 the request held until AVPlayer timed it out and asked again: 5 s of a 14.5 s landing in the report, and 26 s against 18.7 s to land in the repro (`aetherctl play --seek-after`, see the CLI docs).
 
@@ -1050,7 +1050,16 @@ After the session is built, a play gate (`waitForSwitch`) holds the start until 
 
 Once a switch is known to have started, the gate ends on tvOS's mode-switch end notification, a rise in EDR headroom, or the system's in-progress flag clearing, whichever comes first, and otherwise at a cap. Before a start is seen, the flag alone does not end the wait, because it is unreliable right after a write.
 
-The flag can also stay set long after a switch has ended. On one Apple TV 4K (3rd gen, tvOS 27.2.1) it read true for 8 s after the end notification, with the panel idle. A gate that opens with both a start and an end on record therefore does not wait for another end. It watches for a follow-on switch until one second after the recorded end, and waits that one out if it starts (AE#1067).
+The flag can also stay set long after a switch has ended. On one Apple TV 4K (3rd gen, tvOS 27.2.1) it read true for 8 s after the end notification, with the panel idle. A gate that opens with both a start and an end on record therefore does not wait for another end. It watches for a follow-on switch until one second after the recorded end, and waits that one out if it starts (AE#1067). It stops watching as soon as the panel's refresh rate matches the requested rate: the switch is done, and only the flag is late.
+
+**What runs during the switch.** Opening the source and producing the first segments always run during the switch. An SDR title also mounts its item during its rate switch, so it is ready when the panel is. An HDR title has to wait for the panel to take the new mode, because AVPlayer refuses an HDR master before that (`-11868`), and the title then falls back to the media playlist (AE#667). How the engine finds that moment depends on whether `prepareDisplay` started the switch:
+
+- After `prepareDisplay`, `watchPreparedSwitch` samples the panel's refresh rate. When the output takes the new mode, the refresh rate moves to the requested one, and the title mounts once that rate has held for 80 ms (`PanelArrival`). On the tested Apple TV 4K (4th gen, tvOS 27.2.1) that is about 0.5 s into a switch of 2.9 s. Masters mounted 0.31 and 0.34 s in, before the move, were refused. A panel already running at the requested rate never shows a move, so it takes the path below.
+- Otherwise the title mounts when the switch ends, or 2 s into it on a display already proven to take HDR.
+
+A master refused while the switch still runs is mounted once more when the switch ends (`MasterReoffer`). Only a second refusal falls back to the media playlist.
+
+**The first start waits for a ready item.** Calling `play()` on an on-demand item before it is ready holds playback until the item is ready, for at most 3 s (`heldPlayCapMs`), and holds any non-zero rate set in the meantime. An item asked to play before it was ready took 1.5 s to become ready on the tested Apple TV 4K (4th gen), against 0.2 s when left alone, with all of its media on disk both times. A rate the player already runs at is not set again, so a host that sets playback speed right after startup does not disturb startup.
 
 **The mode check line.** About 2.5 s into every tvOS load the engine logs `[DisplayCriteria] mode check`: the content rate, the rate it asked for, the panel's measured refresh rate, and `player=`, the frame rate AVPlayer itself reports. A judder report can then tell a panel that ignored the request from one that took a rate that does not divide the content.
 

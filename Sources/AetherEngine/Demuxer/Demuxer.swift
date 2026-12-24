@@ -18,6 +18,8 @@ struct DemuxerOpenProfile: Sendable {
     var readerLabel = "pump"
     var sourceOpenPolicy = SourceOpenPolicy()
     var avioDetourBlockCap: TimeInterval? = nil
+    var avioTailPrefetchBytes: Int? = nil
+    var avioSourceIdentity: String? = nil
     var diagnosticContext: SourceNetworkDiagnostics.Context? = nil
     var requestHeaders: RequestHeaderStore? = nil
     var liveReopenURL: (@Sendable (URL) -> URL?)? = nil
@@ -31,6 +33,8 @@ struct DemuxerOpenProfile: Sendable {
     func withLiveReopenURL(_ p: (@Sendable (URL) -> URL?)?) -> Self { setting(\.liveReopenURL, to: p) }
     func withSourceOpenPolicy(_ p: SourceOpenPolicy) -> Self { setting(\.sourceOpenPolicy, to: p) }
     func withDetourBlockCap(_ s: TimeInterval?) -> Self { setting(\.avioDetourBlockCap, to: s) }
+    func withTailPrefetchBytes(_ n: Int?) -> Self { setting(\.avioTailPrefetchBytes, to: n) }
+    func withSourceIdentity(_ id: String?) -> Self { setting(\.avioSourceIdentity, to: id) }
     func withDiagnosticContext(_ c: SourceNetworkDiagnostics.Context?) -> Self { setting(\.diagnosticContext, to: c) }
     func withRequestHeaders(_ s: RequestHeaderStore?) -> Self { setting(\.requestHeaders, to: s) }
     func withReaderLabel(_ l: String) -> Self { setting(\.readerLabel, to: l) }
@@ -133,6 +137,7 @@ public final class Demuxer: @unchecked Sendable {
     func canByteEstimate(knownDuration: Double) -> Bool { knownDuration > 0 && accessLock.withLock { avioProvider?.resolvedByteSize != nil } }
     var resolvedSourceByteSize: Int64? { accessLock.withLock { avioProvider?.resolvedByteSize } }
     var avioBytesFetched: Int64 { avioProvider?.cumulativeBytesFetched ?? 0 }
+    var avioFirstDataSeconds: Double? { avioProvider?.firstDataSeconds }
     var isSourceSeekable: Bool { avioProvider?.isSeekable ?? true }
     var canJoinDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviLayers != nil } }
     var joinsDolbyVisionEnhancementLayer: Bool { accessLock.withLock { doviJoinsEnhancement } }
@@ -367,7 +372,9 @@ public final class Demuxer: @unchecked Sendable {
             detourBlockCap: openProfile.avioDetourBlockCap, heldConnection: openProfile.avioHeldConnection,
             sourceOpenPolicy: openProfile.sourceOpenPolicy, requestHeaderStore: openProfile.requestHeaders,
             diagnosticContext: openProfile.diagnosticContext, routesDiscMediaType: routesDiscMediaType,
-            prefetchesTrailingIndex: openProfile.avioPrefetchesTrailingIndex, liveReopenURL: isLive ? openProfile.liveReopenURL : nil)
+            prefetchesTrailingIndex: openProfile.avioPrefetchesTrailingIndex,
+            tailPrefetchBytes: openProfile.avioTailPrefetchBytes, sourceIdentity: openProfile.avioSourceIdentity,
+            liveReopenURL: isLive ? openProfile.liveReopenURL : nil)
         reader.onNetworkPhaseChanged = onNetworkPhaseChanged; reader.playIntentProvider = playIntentProvider
         do { try openWithProvider(reader, isLive: isLive) }
         catch AVIOReaderError.dashManifest { try openDASH(manifestURL: url, extraHeaders: extraHeaders) }

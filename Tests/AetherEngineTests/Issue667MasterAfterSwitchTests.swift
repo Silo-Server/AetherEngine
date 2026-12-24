@@ -13,25 +13,31 @@ struct Issue667MasterAfterSwitchTests {
     @Test("An unproven master waits while a switch it saw start is still running")
     func unprovenMasterWaitsForRunningSwitch() {
         #expect(AetherEngine.unprovenMasterAwaitsSwitchEnd(
-            routesAsHDR: true, panelPresentsHDR: false, switchRunning: true))
+            servesHDR: true, routesAsHDR: true, panelPresentsHDR: false, switchRunning: true))
     }
 
     @Test("No running switch, no wait: the #348 overlap stays where nothing is pending")
     func noRunningSwitchNoWait() {
         #expect(!AetherEngine.unprovenMasterAwaitsSwitchEnd(
-            routesAsHDR: true, panelPresentsHDR: false, switchRunning: false))
+            servesHDR: true, routesAsHDR: true, panelPresentsHDR: false, switchRunning: false))
     }
 
     @Test("A proven panel already answered, so its master does not wait")
     func provenPanelDoesNotWait() {
         #expect(!AetherEngine.unprovenMasterAwaitsSwitchEnd(
-            routesAsHDR: true, panelPresentsHDR: true, switchRunning: true))
+            servesHDR: true, routesAsHDR: true, panelPresentsHDR: true, switchRunning: true))
     }
 
     @Test("A media route has no acceptance to wait for")
     func mediaRouteDoesNotWait() {
         #expect(!AetherEngine.unprovenMasterAwaitsSwitchEnd(
-            routesAsHDR: false, panelPresentsHDR: false, switchRunning: true))
+            servesHDR: true, routesAsHDR: false, panelPresentsHDR: false, switchRunning: true))
+    }
+
+    @Test("An SDR title has no HDR master to refuse, so it loads during its rate switch")
+    func sdrDoesNotWait() {
+        #expect(!AetherEngine.unprovenMasterAwaitsSwitchEnd(
+            servesHDR: false, routesAsHDR: true, panelPresentsHDR: false, switchRunning: true))
     }
 
     @Test("A refusal raised mid-switch does not latch, even on an eligible display")

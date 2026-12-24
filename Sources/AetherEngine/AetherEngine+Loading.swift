@@ -302,6 +302,7 @@ extension AetherEngine {
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)
             .withHeldSourceConnection(options.heldSourceConnection).skippingAttachments(!attachmentReadPlan.readsAtOpen)
             .withSourceOpenPolicy(options.sourceOpenPolicy).withDetourBlockCap(options.detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(options.trailingIndexPrefetchBytes).withSourceIdentity(options.sourceIdentity)
             .withUntaggedVideoColor(options.untaggedVideoColor).withDecryption(options.decryption)
             .withDiagnosticContext(options.sourceDiagnosticsContext).withRequestHeaders(sessionRequestHeaders)
             .withLiveReopenURL(options.isLive && !isCustomSource ? liveReopenURL : nil)
@@ -755,6 +756,10 @@ extension AetherEngine {
     }
 
     @MainActor private func applyRemoteHLSDisplayCriteria(format: VideoFormat, options: LoadOptions) {
+        let inheritsPreparedDisplay = remoteHLSInheritsPreparedDisplay
+        remoteHLSInheritsPreparedDisplay = false
+        // SDR writes no criteria on this route, so a display prepared for something else goes back to its own mode.
+        if inheritsPreparedDisplay, format == .sdr { return resetDisplayCriteriaRespectingOthers() }
         guard RemoteHLSFormatDetection.shouldApplyDisplayCriteria(format: format, engineWritesCriteria: options.engineWritesDisplayCriteria) else { return }
         _ = displayCriteria.apply(format: format, frameRate: nativeHost?.detectedVideoFrameRate, codecTag: nil, omitColorExtensions: options.omitCriteriaColorExtensions)
     }
@@ -857,6 +862,7 @@ extension AetherEngine {
             probesize: loadedOptions.probesize, maxAnalyzeDuration: loadedOptions.maxAnalyzeDuration,
             sequentialOrigin: loadedOptions.sequentialOrigin, heldSourceConnection: loadedOptions.heldSourceConnection,
             declaredDurationSeconds: loadedOptions.declaredDurationSeconds,
+            trailingIndexPrefetchBytes: loadedOptions.trailingIndexPrefetchBytes, sourceIdentity: loadedOptions.sourceIdentity,
             forwardBufferSegments: forwardBufferSegmentsForSession(loadedOptions.forwardBufferSegments),
             sessionCacheByteBudget: loadedOptions.sessionCacheByteBudget, sessionCacheHardLimitBytes: loadedOptions.sessionCacheHardLimitBytes,
             sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes, videoTranscode: videoTranscode)
@@ -962,6 +968,7 @@ extension AetherEngine {
             inPlaceSwap: inPlaceHandover, diagnosticContext: loadedOptions.sourceDiagnosticsContext,
             contract: .init(
                 isLive: isLive, liveJoinStartsImmediately: loadedOptions.liveJoinStartsImmediately,
+                holdsFirstPlayUntilReady: !isLive,
                 audioIsAtmosStreamCopy: nativeVideoSession?.audioIsAtmosStreamCopy == true,
                 nativeVideoFrameDiagnostics: loadedOptions.nativeVideoFrameDiagnostics,
                 nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,

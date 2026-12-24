@@ -50,6 +50,7 @@ final class DisplayCriteriaController {
         set { preWriteRelation = newValue }
     }
     private var preWriteCadenceToken = 0
+    private var arrivedGeneration: Int?
 
     // MARK: - Pure decision types, constants & verdicts
 
@@ -73,7 +74,7 @@ final class DisplayCriteriaController {
     enum SettleCap: Equatable { case standard, awaitObservedEnd }
     enum CriteriaAttribution: Equatable { case engineRateOnly, engineHDR, hostDriven }
     enum Stage1PollVerdict: Equatable { case settled, started(StartSignal), pollAgain, noSwitch }
-    enum EndedSwitchFlagVerdict: Equatable { case followOnStart, flagCleared, graceSpent }
+    enum EndedSwitchFlagVerdict: Equatable { case followOnStart, flagCleared, panelArrived, graceSpent }
 
     /// Stage 1 blind-poll start grace (#274): `.full` (1000 ms) for inbound AVKit HDR/DV writes, `.brief` (200 ms) otherwise.
     enum StartGrace: Equatable {
@@ -108,6 +109,12 @@ final class DisplayCriteriaController {
             default: false
             }
         }
+        var reachesRequestedRate: Bool {
+            switch self {
+            case .exact, .multiple: true
+            case .different, .unmeasured: false
+            }
+        }
         var logDescription: String {
             switch self {
             case .exact(let r): String(format: "panel %.3fHz, the requested rate", r)
@@ -115,6 +122,26 @@ final class DisplayCriteriaController {
             case .different(let r): String(format: "panel %.3fHz, neither the requested rate nor a multiple of it", r)
             case .unmeasured: "panel cadence unmeasured (no display-link tick within the freshness window)"
             }
+        }
+    }
+
+    /// Reads a panel's move to the requested refresh rate out of cadence samples. A panel that already ran at that
+    /// rate says nothing about when its output changed mode, so only a move counts, held long enough to be one.
+    struct PanelArrival {
+        nonisolated static let holdMs = 80
+        private var leftRequestedRate = false, reachedAtMs: Int?
+        mutating func observe(_ relation: PanelRateRelation, atMs ms: Int) -> Bool {
+            switch relation {
+            case .different: leftRequestedRate = true; reachedAtMs = nil
+            case .multiple: reachedAtMs = nil
+            case .unmeasured: break
+            case .exact where leftRequestedRate:
+                let reached = reachedAtMs ?? ms
+                reachedAtMs = reached
+                return ms - reached >= Self.holdMs
+            case .exact: break
+            }
+            return false
         }
     }
 
@@ -210,6 +237,10 @@ final class DisplayCriteriaController {
     nonisolated static func recordIsFreshEvidence(recordGeneration: Int, lastSpentGeneration: Int) -> Bool {
         recordGeneration != 0 && recordGeneration != lastSpentGeneration
     }
+    /// A gate spends the record it waits on as it opens, and that record's switch keeps running while it waits.
+    nonisolated static func recordIsCurrentEvidence(recordGeneration: Int, lastSpentGeneration: Int, gateGeneration: Int?) -> Bool {
+        recordGeneration == gateGeneration || recordIsFreshEvidence(recordGeneration: recordGeneration, lastSpentGeneration: lastSpentGeneration)
+    }
 
     nonisolated static func panelRateRelation(requestedRate: Float?, panelNominalRate: Double?) -> PanelRateRelation {
         guard let requested = requestedRate.map(Double.init), requested > 0, requested.isFinite,
@@ -256,9 +287,15 @@ final class DisplayCriteriaController {
         return switchInProgress ? .endedFlagStillSet(startBeforeGateMs: before, switchMs: dur)
                                 : .settled(startBeforeGateMs: before, switchMs: dur)
     }
-    nonisolated static func endedSwitchFlagWatch(elapsedMs: Int, newStart: Bool, switchInProgress: Bool) -> EndedSwitchFlagVerdict? {
+    /// `panelAtRequestedRate`: the switch that ended is the one this write started, and the panel's own cadence reads
+    /// the rate it asked for. Nothing is left that could start a follow-on switch, so only the flag is late.
+    nonisolated static func endedSwitchFlagWatch(
+        elapsedMs: Int, newStart: Bool, switchInProgress: Bool, panelAtRequestedRate: Bool = false
+    ) -> EndedSwitchFlagVerdict? {
         if newStart { return .followOnStart }
-        return !switchInProgress ? .flagCleared : (elapsedMs >= endedSwitchFlagGraceMs ? .graceSpent : nil)
+        if !switchInProgress { return .flagCleared }
+        if panelAtRequestedRate { return .panelArrived }
+        return elapsedMs >= endedSwitchFlagGraceMs ? .graceSpent : nil
     }
     nonisolated static func timingSuffix(startSignal: StartSignal, stage1Ms: Int, totalMs: Int,
                                          startBeforeGateMs: Int? = nil, switchMs: Int? = nil) -> String {
@@ -310,12 +347,15 @@ final class DisplayCriteriaController {
     private var preWriteCadence: DisplayLinkSampler?
     private var writtenWindow: ObjectIdentifier?
     private var spentArmGeneration = 0
+    /// The record a gate is waiting on right now.
+    private var gateGeneration: Int?
     private var attribution: CriteriaAttribution { Self.criteriaAttribution(didApply: didApply, lastCriteriaWasHDR: lastCriteriaWasHDR) }
 
     @discardableResult
-    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool) -> ApplyResult {
+    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool,
+               cadenceToken: Int? = nil) -> ApplyResult {
         lastCriteriaWasHDR = false
-        defer { endPreWriteCadence() }
+        defer { endPreWriteCadence(token: cadenceToken) }
         guard let window = resolveWindow() else { preWriteRelation = nil; Self.log("skipped: no window"); return .applied }
         let dm = window.avDisplayManager
         // AE#459: log before the Match Content guard so off-matching configs still emit a panel readout.
@@ -368,11 +408,13 @@ final class DisplayCriteriaController {
     }
 
     func armSwitchObservation() { if resolveWindow() != nil { observation.arm() } }
+    /// A sampler already running goes on for its new owner, and only the owner ends it by token.
     @discardableResult
     func beginPreWriteCadence() -> Int {
         preWriteCadenceToken &+= 1
-        preWriteCadence?.invalidate()
-        preWriteCadence = resolveWindow().map { let s = DisplayLinkSampler(); s.start(screen: $0.screen); return s }
+        if preWriteCadence == nil {
+            preWriteCadence = resolveWindow().map { let s = DisplayLinkSampler(); s.start(screen: $0.screen); return s }
+        }
         return preWriteCadenceToken
     }
     func endPreWriteCadence(token: Int? = nil) {
@@ -382,7 +424,8 @@ final class DisplayCriteriaController {
     func observedSwitchIsRunning() -> Bool {
         guard let window = resolveWindow() else { return false }
         let snap = observation.snapshot()
-        guard Self.recordIsFreshEvidence(recordGeneration: snap.generation, lastSpentGeneration: spentArmGeneration) else { return false }
+        guard Self.recordIsCurrentEvidence(recordGeneration: snap.generation, lastSpentGeneration: spentArmGeneration,
+                                           gateGeneration: gateGeneration) else { return false }
         if case .running = Self.observedSwitch(startedAtNanos: snap.startedAt, endedAtNanos: snap.endedAt,
                                                gateEntryNanos: DispatchTime.now().uptimeNanoseconds,
                                                switchInProgress: window.avDisplayManager.isDisplayModeSwitchInProgress) { return true }
@@ -399,7 +442,7 @@ final class DisplayCriteriaController {
 
     func waitForSwitch(startGrace: StartGrace = .full, consumesRecord: Bool = true,
                        settleCap: SettleCap = .standard, creditElapsedSinceWrite: Bool = false,
-                       isCurrent: () -> Bool = { true }) async {
+                       creditsRunningSwitch: Bool = false, isCurrent: () -> Bool = { true }) async {
         guard startGrace != .skip, let window = resolveWindow() else { return }
         let dm = window.avDisplayManager, screen = window.screen, entry = DispatchTime.now()
         guard Self.shouldWait(startGrace: startGrace, matchingEnabled: dm.isDisplayCriteriaMatchingEnabled) else {
@@ -432,6 +475,9 @@ final class DisplayCriteriaController {
                                   gateEntryNanos: entry.uptimeNanoseconds, switchInProgress: dm.isDisplayModeSwitchInProgress)
             : .none
         if consumesRecord { spentArmGeneration = gateSnapshot.generation }
+        let recordGeneration = gateSnapshot.generation
+        if freshRecord { gateGeneration = recordGeneration }
+        defer { if gateGeneration == recordGeneration { gateGeneration = nil } }
 
         switch observed {
         case .settled(let before, let measured):
@@ -445,12 +491,15 @@ final class DisplayCriteriaController {
             watch: while true {
                 switch Self.endedSwitchFlagWatch(
                     elapsedMs: Self.elapsedMs(fromNanos: watchFrom, toNanos: DispatchTime.now().uptimeNanoseconds),
-                    newStart: observation.hasNewStart(since: gateSnapshot), switchInProgress: dm.isDisplayModeSwitchInProgress) {
+                    newStart: observation.hasNewStart(since: gateSnapshot), switchInProgress: dm.isDisplayModeSwitchInProgress,
+                    panelAtRequestedRate: panelRelation().reachesRequestedRate) {
                 case .followOnStart:
                     Self.log("#1067: a follow-on switch started \(elapsed(watchEntry))ms after the gate opened on an ended one (\(suffix)); waiting for its end")
                     break watch
                 case .flagCleared:
                     Self.log("switch settled before the gate opened (\(suffix)); the in-progress flag cleared after \(elapsed())ms"); return
+                case .panelArrived:
+                    Self.log("switch settled before the gate opened (\(suffix)); the in-progress flag still reads true, but the panel runs at the requested rate after \(elapsed())ms"); return
                 case .graceSpent:
                     Self.log("#1067: switch ended before the gate opened (\(suffix)) and the in-progress flag still reads true after \(elapsed())ms with no new start; the flag is stuck, proceeding"); return
                 case nil:
@@ -526,7 +575,8 @@ final class DisplayCriteriaController {
         let cap = Self.observedEndCap(settleCap: settleCap, startRecorded: startRecorded(), armGeneration: gateSnapshot.generation,
                                       nowNanos: stage2Entry.uptimeNanoseconds, budget: observedEndBudget)
         observedEndBudget = cap.budget
-        let capMs = cap.capMs
+        // `prepareDisplay` started this switch before the gate opened, so part of the cap has already run.
+        let capMs = creditsRunningSwitch ? max(0, cap.capMs - (preGateStartMs ?? 0)) : cap.capMs
         func timing() -> String {
             let now = observation.snapshot()
             let switchMs = now.startedAt.flatMap { s in now.endedAt.flatMap { $0 >= s ? Self.elapsedMs(fromNanos: s, toNanos: $0) : nil } }
@@ -538,6 +588,9 @@ final class DisplayCriteriaController {
         while !Self.isBudgetSpent(elapsedMs: elapsed(stage2Entry), budgetMs: capMs) {
             guard await Self.gateTick(milliseconds: 50, isCurrent: isCurrent) else {
                 logAbandoned("while waiting for the end (\(timing()))"); return
+            }
+            if creditsRunningSwitch, panelArrivedInRunningSwitch {
+                Self.log("the panel is in the requested mode (\(timing())); loading beside the rest of the switch"); return
             }
             let stage2Ms = elapsed(stage2Entry), relation = panelRelation()
             cadenceHistory = Self.extendCadenceHistory(cadenceHistory, relation: relation, nowMs: stage2Ms)
@@ -638,6 +691,37 @@ final class DisplayCriteriaController {
         }
         return true
     }
+    /// Watches a switch `prepareDisplay` started, whose first second is over before the load's own gate opens. Headroom
+    /// rises for a moment early in a switch to HDR and falls again, which proves the panel engages HDR. The refresh rate
+    /// moves to the requested one at the instant the output takes the new mode, well before the switch reports its end.
+    func watchPreparedSwitch() async {
+        guard let window = resolveWindow() else { return }
+        let generation = observation.snapshot().generation
+        let cadence = DisplayLinkSampler()
+        cadence.start(screen: window.screen)
+        defer { cadence.invalidate() }
+        var arrival = PanelArrival()
+        let started = DispatchTime.now()
+        while !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: started), budgetMs: Self.preparedSwitchWatchMs) {
+            _ = observeHeadroom(window.screen)
+            let ms = Self.elapsedMs(since: started)
+            let relation = Self.panelRateRelation(
+                requestedRate: lastApplied?.effectiveRate,
+                panelNominalRate: cadence.nominalRateNow(freshWithinMs: Self.panelCadenceFreshnessMs))
+            if arrival.observe(relation, atMs: ms) {
+                arrivedGeneration = generation
+                Self.log("panel took the requested mode \(ms)ms into a prepared switch (\(relation.logDescription))")
+                return
+            }
+            guard await Self.gateTick(milliseconds: 20, isCurrent: { true }) else { return }
+        }
+    }
+    nonisolated static let preparedSwitchWatchMs = 2500
+    /// The running switch has already brought the panel to the mode its criteria ask for.
+    var panelArrivedInRunningSwitch: Bool {
+        didApply && arrivedGeneration == observation.snapshot().generation
+    }
+
     /// Deliberately bypasses `observeHeadroom` so diagnostic readouts never latch routing proof.
     private func logPanelReadout(_ phase: String, window: UIWindow) {
         let dm = window.avDisplayManager
@@ -665,7 +749,8 @@ final class DisplayCriteriaController {
     }
     #else
     @discardableResult
-    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool) -> ApplyResult {
+    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool,
+               cadenceToken: Int? = nil) -> ApplyResult {
         preWriteRelation = nil; return .applied
     }
     func armSwitchObservation() {}
@@ -675,7 +760,10 @@ final class DisplayCriteriaController {
     var criteriaHoldingDescription: String { "n/a" }
     var displayModeSwitchInProgress: Bool { false }
     func waitForSwitch(startGrace: StartGrace = .full, consumesRecord: Bool = true, settleCap: SettleCap = .standard,
-                       creditElapsedSinceWrite: Bool = false, isCurrent: () -> Bool = { true }) async {}
+                       creditElapsedSinceWrite: Bool = false, creditsRunningSwitch: Bool = false,
+                       isCurrent: () -> Bool = { true }) async {}
+    func watchPreparedSwitch() async {}
+    var panelArrivedInRunningSwitch: Bool { false }
     func measureRefreshRate(ticks: Int = 40) async -> (measured: Double, nominal: Double)? { nil }
     func hdrWriteExpectedToEngagePanel() -> Bool { false }
     func currentPanelIsHDR() -> Bool { false }

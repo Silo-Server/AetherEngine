@@ -158,6 +158,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     let throttleKbps = cli.int("--throttle-kbps"); cfg.startPosition = cli.double("--start-position")
     cfg.options.sequentialOrigin = cli.flag("--sequential-origin")
     cfg.options.maxConcurrentSourceRequests = cli.int("--max-concurrent-requests")
+    cfg.options.trailingIndexPrefetchBytes = cli.int("--trailing-index-bytes")
     cfg.options.heldSourceConnection = cli.flag("--held-connection")
     if cli.flag("--progressive-segments") { print("NOTE: --progressive-segments is the default now; --no-progressive-segments is the other arm") }
     cfg.options.progressiveSegmentDelivery = !cli.flag("--no-progressive-segments")
@@ -340,8 +341,9 @@ case "segverify":
                       forceDVWithoutDisplay: forceDV, dolbyVisionHandling: dvBase ? .baseLayerOnly : .automatic, dumpDir: dumpDir))
 case "seektest":
     let seeks = cli.int("--seeks", in: 0...1_000_000) ?? 40, gapMs = cli.int("--gap-ms") ?? 60, settle = cli.double("--settle") ?? 5.0
+    let step = cli.double("--step"), tolerance = cli.double("--tolerance", in: 0...2) ?? 0
     let throttleKbps = cli.int("--throttle-kbps"), url = cli.requireURL(subcommand: "seektest")
-    applyThrottleIfSet(throttleKbps); exit(runSeekTest(url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settle))
+    applyThrottleIfSet(throttleKbps); exit(runSeekTest(url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settle, skipStep: step, tolerance: tolerance))
 case "bgaudio":
     let fg = cli.double("--fg", in: 0...maxRunSeconds) ?? 3.0, bg = cli.double("--bg", in: 0...maxRunSeconds) ?? 6.0, lose = cli.flag("--lose-session")
     exit(runBackgroundAudio(url: cli.requireURL(subcommand: "bgaudio", usage: "aetherctl bgaudio [--fg N] [--bg N] [--lose-session] <url>"), fgSeconds: fg, bgSeconds: bg, loseSession: lose))

@@ -1147,6 +1147,12 @@ public final class AetherEngine: ObservableObject {
     // MARK: - Display + native state
 
     let displayCriteria = DisplayCriteriaController()
+    /// `prepareDisplay(for:)`: the write still being made, and whether the next load inherits one.
+    var displayPreparation: Task<Void, Never>?
+    var displayPreparedAhead = false, displayPreparationID: UInt64 = 0
+    var preparedSwitchWatch: Task<Void, Never>?
+    /// The remote HLS route learns its format from AVPlayer, long after the load took this switch over.
+    var remoteHLSInheritsPreparedDisplay = false
 
     var nativeVideoSession: HLSVideoEngine? {
         didSet {
@@ -1533,6 +1539,7 @@ public final class AetherEngine: ObservableObject {
     var softwarePathTakeoverArm: UInt64? = nil, undecodableLiveAudioStreamIndices: Set<Int32> = []
     var rerouteVerdictMemory = RerouteVerdictMemory(), ingestRerouteFailures = RerouteVerdictMemory(ttl: 30 * 60)
     var masterFallbackUsed = false, masterRefusedByDisplay = false, masterRefusalCode = 0
+    var masterReoffer = MasterReoffer.unused
     var nativeSubtitleReaderCoverageStart: Double? = nil, pendingRecoverySeekClockTarget: Double? = nil
     var damagedStretches: [DamagedStretch] = [], pendingRecoverySeekDeadlineExpired = false, pendingRecoverySeekSubtitlesReanchored = false
     var pendingSeekInitialRenderedPosition: Double = 0, pendingSeekProgressAccum: Double = 0, lastRenderedForPendingSeek: Double = 0
@@ -1618,6 +1625,13 @@ public final class AetherEngine: ObservableObject {
     @MainActor
     func fallBackToMediaPlaylist(_ rejection: DisplayRejection, expectedGeneration: UInt64) {
         guard loadGeneration == expectedGeneration else { return }
+        if let session = nativeVideoSession, MasterFallbackDecision.reoffersMasterAfterSwitch(
+            code: rejection.code, servedMasterIsHDR: session.servingMasterPlaylist && session.servedSourceIsHDR,
+            loadInFlight: loadInFlight, switchRunning: displayCriteria.observedSwitchIsRunning(), reoffer: masterReoffer) {
+            masterReoffer = .due
+            EngineLog.emitLazy("[DisplayCriteria] HDR master refused (code=\(rejection.code)) while the display was still switching; offering it once more when the switch ends", category: .engine)
+            return
+        }
         guard let host = nativeHost, let session = nativeVideoSession,
               MasterFallbackDecision.shouldFallBackToMediaPlaylist(
                   errorCode: rejection.code, servingMasterPlaylist: session.servingMasterPlaylist,
@@ -2444,6 +2458,9 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emitLazy("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
         loadedOptions.nativeRemoteHLS = true
         loadedOptions.hlsPlaylistProvenByBody = true
+        let preparedAhead = await consumeDisplayPreparation(generation: gen)
+        try checkLoadCurrent(gen)
+        remoteHLSInheritsPreparedDisplay = preparedAhead
         try await loadRemoteHLSPath(url: url, options: loadedOptions, startPosition: startPosition, gen: gen, startupGen: startupGen)
         return nil
     }
@@ -2456,6 +2473,7 @@ public final class AetherEngine: ObservableObject {
         (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
         recordStartupCheckpoint(.routed, generation: startupGen)
         if Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: true) == .clearStale {
+            discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
         }
         let audioStream = (probeOpened && resolvedInitialAudio >= 0) ? probe.stream(at: resolvedInitialAudio) : nil
@@ -2654,6 +2672,7 @@ public final class AetherEngine: ObservableObject {
         cancelTask(&nativeSubtitleReanchorTask)
         subtitleCueDiagnosticBudget = .init()
 
+        remoteHLSInheritsPreparedDisplay = false
         if options.nativeRemoteHLS {
             await awaitAudioSessionCategoryConfigured()
             try checkLoadCurrent(gen)
@@ -2668,6 +2687,9 @@ public final class AetherEngine: ObservableObject {
             if options.preferredDecodePath == .software {
                 EngineLog.emitLazy("[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode path the engine owns.", category: .engine)
             }
+            let preparedAhead = await consumeDisplayPreparation(generation: gen)
+            try checkLoadCurrent(gen)
+            remoteHLSInheritsPreparedDisplay = preparedAhead
             try await loadRemoteHLSPath(url: url, options: options, startPosition: options.isLive ? nil : startPosition,
                                         gen: gen, startupGen: startupGen)
             return nil
@@ -3018,15 +3040,18 @@ public final class AetherEngine: ObservableObject {
         switch Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: false) {
         case .applyFresh:
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
-            switch displayCriteria.apply(
+            let preparedAhead = await consumeDisplayPreparation(generation: gen)
+            try cleanupSupersededProbe(probe, gen: gen)
+            let applied = displayCriteria.apply(
                 format: effectiveFormat, frameRate: snappedRate, codecTag: codecTag,
-                omitColorExtensions: options.omitCriteriaColorExtensions
-            ) {
+                omitColorExtensions: options.omitCriteriaColorExtensions)
+            switch Self.loadCriteriaOutcome(applied, preparedAhead: preparedAhead, isHDR: effectiveFormat != .sdr) {
             case .willSwitch:
                 didSwitchPanel = true
                 if Self.preflightGateRunsBesideLoad(isLive: options.isLive) {
                     preflightGate = Task { [weak self, displayCriteria] in
-                        await displayCriteria.waitForSwitch(consumesRecord: false, isCurrent: { self?.loadGeneration == gen })
+                        await displayCriteria.waitForSwitch(
+                            consumesRecord: false, creditsRunningSwitch: preparedAhead, isCurrent: { self?.loadGeneration == gen })
                     }
                     break
                 }
@@ -3036,6 +3061,7 @@ public final class AetherEngine: ObservableObject {
             case .unchanged: criteriaUnchanged = true
             }
         case .clearStale:
+            discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
             if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation() }
         }
@@ -3061,8 +3087,10 @@ public final class AetherEngine: ObservableObject {
                 displayEligibleForHDR: observedDisplayCaps.supportsHDR,
                 panelRefusedHDRMaster: Self.panelRefusedHDRMaster)
             if Self.unprovenMasterAwaitsSwitchEnd(
+                servesHDR: effectiveFormat != .sdr,
                 routesAsHDR: routingPanelHDR, panelPresentsHDR: panelHDRAfterHandshake,
-                switchRunning: displayCriteria.observedSwitchIsRunning()
+                switchRunning: displayCriteria.observedSwitchIsRunning(),
+                panelArrived: displayCriteria.panelArrivedInRunningSwitch
             ) {
                 EngineLog.emitLazy("[DisplayCriteria] unproven HDR master waits for the running switch to end before it is served (#667)", category: .session)
                 await displayCriteria.waitForSwitch(consumesRecord: false, settleCap: .awaitObservedEnd,
@@ -3555,6 +3583,13 @@ public final class AetherEngine: ObservableObject {
                 await activateNativeAudioSession(
                     "after the play gate, held \(Int((DispatchTime.now().uptimeNanoseconds - playGateEntry.uptimeNanoseconds) / 1_000_000))ms")
                 try checkLoadCurrent(gen)
+                if masterReoffer == .due {
+                    masterReoffer = .spent
+                    if let host = nativeHost, let masterURL = nativeVideoSession?.masterPlaylistURL {
+                        host.swapItem(url: gateItemURL(masterURL), startPosition: host.mountedStartPosition,
+                                      skipInitialSeek: host.mountedStartPosition == nil)
+                    }
+                }
                 if Self.loadPerformsAutostart(options) {
                     if didSwitchPanel || airPlayServedMasterToReceiver, let session = nativeVideoSession,
                        session.servingMasterPlaylist, !options.isLive {
@@ -3739,6 +3774,21 @@ public final class AetherEngine: ObservableObject {
         await seek(to: seconds, origin: .host, exact: exact)
     }
 
+    /// Seek near `seconds`: the native route may land on a picture up to `tolerance` seconds away that needs
+    /// no decode run-up. The clock publishes where it landed. Other routes and live sessions seek as usual.
+    public func seek(to seconds: Double, tolerance: Double) async {
+        guard seconds.isFinite else {
+            EngineLog.emitLazy("[AetherEngine] seek(to:\(seconds)) ignored: not a finite position", category: .engine)
+            return
+        }
+        await seek(to: seconds, origin: .host, tolerance: Self.clampedSeekTolerance(tolerance))
+    }
+
+    nonisolated static let maximumSeekToleranceSeconds = 2.0
+    nonisolated static func clampedSeekTolerance(_ value: Double) -> Double {
+        value.isFinite ? min(max(0, value), maximumSeekToleranceSeconds) : 0
+    }
+
     nonisolated static func validateTimelineOrigin(_ options: LoadOptions, isCustomSource: Bool) throws {
         guard options.effectiveTimelineOrigin != nil else { return }
         if isCustomSource || !options.nativeRemoteHLS || options.isLive { throw AetherEngineError.timelineOriginNeedsRemoteHLS }
@@ -3783,7 +3833,9 @@ public final class AetherEngine: ObservableObject {
         }
     }
 
-    func seek(to seconds: Double, origin: SeekOrigin, exact: Bool = false, departure: Double? = nil) async {
+    func seek(
+        to seconds: Double, origin: SeekOrigin, exact: Bool = false, departure: Double? = nil, tolerance: Double = 0
+    ) async {
         let asked = departure ?? currentTime
         let departure: Double? = origin == .liveRejoin || !asked.isFinite ? nil : asked
         let eventOrigin = origin.eventOrigin
@@ -3928,7 +3980,7 @@ public final class AetherEngine: ObservableObject {
             hostReposition = await host.seek(to: clockTarget)
         } else {
             let shouldFinalize = await awaitNativeSeekWithRecovery(
-                target: target, clockTarget: clockTarget, gen: loadGen, seekGen: seekGen)
+                target: target, clockTarget: clockTarget, tolerance: tolerance, gen: loadGen, seekGen: seekGen)
             guard shouldFinalize else { return }
         }
         guard loadGeneration == loadGen, seekState.generation == seekGen else { return }
@@ -3965,7 +4017,7 @@ public final class AetherEngine: ObservableObject {
 
     /// Bounded native VOD seek wait with progress-island extensions and single producer re-anchor (worst case ~44 s).
     private func awaitNativeSeekWithRecovery(
-        target: Double, clockTarget: Double, gen: UInt64, seekGen: UInt64
+        target: Double, clockTarget: Double, tolerance: Double = 0, gen: UInt64, seekGen: UInt64
     ) async -> Bool {
         setPendingRecoverySeekTarget(clockTarget)
         refreshNativeBufferedPosition()
@@ -3978,7 +4030,8 @@ public final class AetherEngine: ObservableObject {
         var lastTargetIslandSeconds: Double? = nil
         var reanchored = false
         var postReanchorWaits = 0
-        var landed = await nativeHost?.seek(to: clockTarget, deadlineSeconds: Self.nativeSeekReconcileBudgetSeconds) ?? true
+        var landed = await nativeHost?.seek(
+            to: clockTarget, deadlineSeconds: Self.nativeSeekReconcileBudgetSeconds, tolerance: tolerance) ?? true
         while !landed {
             guard loadGeneration == gen, seekState.generation == seekGen else { return false }
             guard let host = nativeHost else {
@@ -5129,7 +5182,7 @@ public final class AetherEngine: ObservableObject {
     }
     #endif
 
-    private func resetDisplayCriteriaRespectingOthers() {
+    func resetDisplayCriteriaRespectingOthers() {
         let id = ObjectIdentifier(self)
         if SharedOutputCoordinator.shared.othersActive(besides: id) {
             let controller = displayCriteria
@@ -5201,7 +5254,7 @@ public final class AetherEngine: ObservableObject {
         cancelTask(&memoryProbeTask); cancelTask(&placementVerificationTask); cancelTask(&landingAxisTask)
         cancelTask(&liveOutageResumeWatcher); liveOutageSourceGivenUp = false
         cancelTask(&liveReloadWatchdogTask); cancelTask(&stallReengageTask); cancelTask(&itemDeathConfirmTask)
-        masterFallbackUsed = false; masterRefusedByDisplay = false; masterRefusalCode = 0
+        masterFallbackUsed = false; masterRefusedByDisplay = false; masterRefusalCode = 0; masterReoffer = .unused
         if audioTapController != nil {
             EngineLog.emitLazy("[AetherEngine] audio tap torn down with the session (a reload finishes the stream; re-install to follow the new one)", category: .engine)
         }
@@ -5266,7 +5319,10 @@ public final class AetherEngine: ObservableObject {
             if let ingest = customReader as? HLSLiveIngestReader { ingest.invalidateTransport() } else { customReader?.close() }
             customReader = nil; customFormatHint = nil; customSourceIsSeekable = false
         }
-        if resetDisplayCriteria { resetDisplayCriteriaRespectingOthers() }
+        if resetDisplayCriteria {
+            discardDisplayPreparation()
+            resetDisplayCriteriaRespectingOthers()
+        }
         resetSessionPipelineState(keepsStashedSeek: keepsStashedSeek)
     }
 }

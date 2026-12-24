@@ -94,6 +94,17 @@ extension AetherEngine {
         SourcePrewarmStore.shared.clear()
     }
 
+    /// Open connections to the server a title will stream from while the host is still resolving its URL, so the
+    /// load's first requests skip the TCP and TLS handshakes. `url` should be something the server answers cheaply
+    /// (a health check): it is asked with HEAD, without headers, and the answer is ignored.
+    public nonisolated static func preconnect(to url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        AVIOReader.preconnect(to: url)
+    }
+
+    /// Forget every header and seek index kept under `LoadOptions.sourceIdentity`.
+    public nonisolated static func discardSourceIndexes() { SourceIndexCache.shared.removeAll() }
+
     /// Delete any segment cache kept across `stop()` by `LoadOptions.retainsSessionCacheAfterStop` (AE#1095).
     public nonisolated static func discardRetainedSessionCache() {
         ParkedSegmentSessionStore.shared.discard(reason: "the host discarded it")
