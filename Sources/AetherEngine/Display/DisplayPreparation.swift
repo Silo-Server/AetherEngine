@@ -57,10 +57,11 @@ extension AetherEngine {
         let codecTag: FourCharCode? = expected.format == .dolbyVision && !presentsBaseLayer ? 0x64766831 : nil
         EngineLog.emitLazy("[DisplayCriteria] preparing \(format) at \(String(format: "%.3f", rate)) ahead of the load", category: .engine)
         // Only a rate-only write is judged by the panel's cadence before it (AE#950).
-        startDisplayPreparation(samplesCadence: format == .sdr) { [weak self] in
+        startDisplayPreparation(samplesCadence: format == .sdr) { [weak self] cadence in
             guard let self, !SharedOutputCoordinator.shared.othersActive(besides: ObjectIdentifier(self)) else { return .unchanged }
             return self.displayCriteria.apply(
-                format: format, frameRate: rate, codecTag: codecTag, omitColorExtensions: options.omitCriteriaColorExtensions)
+                format: format, frameRate: rate, codecTag: codecTag, omitColorExtensions: options.omitCriteriaColorExtensions,
+                cadenceToken: cadence)
         }
         return true
     }
@@ -68,13 +69,13 @@ extension AetherEngine {
     /// A switch an earlier call started keeps running, and this call may find nothing left to write, so
     /// `displayPreparedAhead` is only ever raised here.
     func startDisplayPreparation(
-        samplesCadence: Bool, write: @escaping @MainActor () -> DisplayCriteriaController.ApplyResult
+        samplesCadence: Bool, write: @escaping @MainActor (_ cadenceToken: Int?) -> DisplayCriteriaController.ApplyResult
     ) {
         displayPreparation?.cancel()
         displayPreparation = nil
         guard samplesCadence else {
             // An unchanged write keeps the switch, and the watch on it, that an earlier call started.
-            guard write() != .unchanged else { return }
+            guard write(nil) != .unchanged else { return }
             displayPreparationID &+= 1
             displayPreparedAhead = true
             preparedSwitchWatch?.cancel()
@@ -86,7 +87,7 @@ extension AetherEngine {
         displayPreparation = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(Self.displayPreparationSampleMs))
             guard !Task.isCancelled else { self?.displayCriteria.endPreWriteCadence(token: cadence); return }
-            if write() != .unchanged { self?.displayPreparedAhead = true }
+            if write(cadence) != .unchanged { self?.displayPreparedAhead = true }
         }
     }
 

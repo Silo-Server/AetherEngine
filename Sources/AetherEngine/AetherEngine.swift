@@ -2676,9 +2676,6 @@ public final class AetherEngine: ObservableObject {
         if options.nativeRemoteHLS {
             await awaitAudioSessionCategoryConfigured()
             try checkLoadCurrent(gen)
-            let preparedAhead = await consumeDisplayPreparation()
-            try checkLoadCurrent(gen)
-            remoteHLSInheritsPreparedDisplay = preparedAhead
             if options.preferredDecodePath == .software, case .url(let playlistURL) = source,
                case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
                    playlistURL: playlistURL, options: options, startPosition: startPosition,
@@ -2690,6 +2687,9 @@ public final class AetherEngine: ObservableObject {
             if options.preferredDecodePath == .software {
                 EngineLog.emitLazy("[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode path the engine owns.", category: .engine)
             }
+            let preparedAhead = await consumeDisplayPreparation()
+            try checkLoadCurrent(gen)
+            remoteHLSInheritsPreparedDisplay = preparedAhead
             try await loadRemoteHLSPath(url: url, options: options, startPosition: options.isLive ? nil : startPosition,
                                         gen: gen, startupGen: startupGen)
             return nil
@@ -3586,7 +3586,8 @@ public final class AetherEngine: ObservableObject {
                 if masterReoffer == .due {
                     masterReoffer = .spent
                     if let host = nativeHost, let masterURL = nativeVideoSession?.masterPlaylistURL {
-                        host.swapItem(url: gateItemURL(masterURL), startPosition: host.mountedStartPosition)
+                        host.swapItem(url: gateItemURL(masterURL), startPosition: host.mountedStartPosition,
+                                      skipInitialSeek: host.mountedStartPosition == nil)
                     }
                 }
                 if Self.loadPerformsAutostart(options) {

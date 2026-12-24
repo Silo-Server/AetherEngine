@@ -25,10 +25,10 @@ struct DisplayPreparationTests {
     @MainActor
     func secondPreparationKeepsTheFirst(samplesCadence: Bool) async throws {
         let engine = try AetherEngine()
-        engine.startDisplayPreparation(samplesCadence: samplesCadence) { .willSwitch }
+        engine.startDisplayPreparation(samplesCadence: samplesCadence) { _ in .willSwitch }
         await engine.displayPreparation?.value
         #expect(engine.displayPreparedAhead)
-        engine.startDisplayPreparation(samplesCadence: samplesCadence) { .unchanged }
+        engine.startDisplayPreparation(samplesCadence: samplesCadence) { _ in .unchanged }
         #expect(await engine.consumeDisplayPreparation())
         #expect(!engine.displayPreparedAhead)
         engine.stop()
@@ -38,10 +38,10 @@ struct DisplayPreparationTests {
     @MainActor
     func overtakenLoadLeavesTheNewerSwitch(newerSamplesCadence: Bool) async throws {
         let engine = try AetherEngine()
-        engine.startDisplayPreparation(samplesCadence: true) { .applied }
+        engine.startDisplayPreparation(samplesCadence: true) { _ in .applied }
         let overtaken = Task { @MainActor in await engine.consumeDisplayPreparation() }
         await Task.yield()
-        engine.startDisplayPreparation(samplesCadence: newerSamplesCadence) { .willSwitch }
+        engine.startDisplayPreparation(samplesCadence: newerSamplesCadence) { _ in .willSwitch }
         #expect(await !overtaken.value)
         #expect(await engine.consumeDisplayPreparation())
         engine.stop()
@@ -56,7 +56,7 @@ struct DisplayPreparationTests {
         options.audioOnly = true
         options.preferredDecodePath = .software
         options.autoplay = false
-        engine.startDisplayPreparation(samplesCadence: true) { .applied }
+        engine.startDisplayPreparation(samplesCadence: true) { _ in .applied }
         _ = try await engine.load(source: .custom(DataIOReader(data: Self.silentWAV), formatHint: "wav"), options: options)
         #expect(engine.displayPreparation == nil)
         #expect(!engine.displayPreparedAhead)

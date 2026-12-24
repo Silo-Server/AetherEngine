@@ -368,8 +368,8 @@ struct Issue281ColdStartRoundTripTests {
         let reader = AVIOReader(url: url, tailPrefetchBytes: 4 * 1024 * 1024)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
-        try await waitFor { server.requestedRanges.contains { $0.start == 0 && $0.end == size - 1 } }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // The data connection and an accepted suffix each deliver the whole file.
+        try await waitFor { reader.cumulativeBytesFetched >= 2 * size || SuffixRangeSupport.shared.denialReason(for: url) != nil }
         #expect(SuffixRangeSupport.shared.denialReason(for: url) == nil)
     }
 

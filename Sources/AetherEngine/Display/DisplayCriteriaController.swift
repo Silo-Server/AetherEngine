@@ -352,9 +352,10 @@ final class DisplayCriteriaController {
     private var attribution: CriteriaAttribution { Self.criteriaAttribution(didApply: didApply, lastCriteriaWasHDR: lastCriteriaWasHDR) }
 
     @discardableResult
-    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool) -> ApplyResult {
+    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool,
+               cadenceToken: Int? = nil) -> ApplyResult {
         lastCriteriaWasHDR = false
-        defer { endPreWriteCadence() }
+        defer { endPreWriteCadence(token: cadenceToken) }
         guard let window = resolveWindow() else { preWriteRelation = nil; Self.log("skipped: no window"); return .applied }
         let dm = window.avDisplayManager
         // AE#459: log before the Match Content guard so off-matching configs still emit a panel readout.
@@ -407,11 +408,13 @@ final class DisplayCriteriaController {
     }
 
     func armSwitchObservation() { if resolveWindow() != nil { observation.arm() } }
+    /// A sampler already running goes on for its new owner, and only the owner ends it by token.
     @discardableResult
     func beginPreWriteCadence() -> Int {
         preWriteCadenceToken &+= 1
-        preWriteCadence?.invalidate()
-        preWriteCadence = resolveWindow().map { let s = DisplayLinkSampler(); s.start(screen: $0.screen); return s }
+        if preWriteCadence == nil {
+            preWriteCadence = resolveWindow().map { let s = DisplayLinkSampler(); s.start(screen: $0.screen); return s }
+        }
         return preWriteCadenceToken
     }
     func endPreWriteCadence(token: Int? = nil) {
@@ -746,7 +749,8 @@ final class DisplayCriteriaController {
     }
     #else
     @discardableResult
-    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool) -> ApplyResult {
+    func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool,
+               cadenceToken: Int? = nil) -> ApplyResult {
         preWriteRelation = nil; return .applied
     }
     func armSwitchObservation() {}
