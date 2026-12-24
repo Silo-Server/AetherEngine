@@ -274,6 +274,9 @@ final class NativeAVPlayerHost {
         var playlistType: HLSPlaylistType? = nil
     }
 
+    /// Where a film is still on its way to start.
+    var pendingMountPosition: Double? { mountSeekPending && !isLiveSession ? mountedStartPosition : nil }
+
     func swapItem(url: URL, startPosition: Double?, skipInitialSeek: Bool = false) {
         load(url: url, startPosition: startPosition, skipInitialSeek: skipInitialSeek,
              inPlaceSwap: true, diagnosticContext: sourceDiagnosticContext, contract: sessionContract)
@@ -1355,12 +1358,20 @@ final class NativeAVPlayerHost {
         }
     }
 
+    /// What a URL filter, such as a content blocker's, answers. The request never leaves the player.
+    nonisolated static func isRefusedAddress(code: Int, domain: String) -> Bool {
+        domain == NSURLErrorDomain && code == NSURLErrorResourceUnavailable
+    }
+
     private func consumeDiagnostics(_ snapshot: ItemDiagnosticSnapshot, request: ItemDiagnosticRequest,
                                     reader: AVPlayerItemDiagnostics, sid: Int) {
         func isCurrent() -> Bool { sessionID == sid && itemDiagnostics === reader }
         func emit(_ line: String) -> Bool { guard isCurrent() else { return false }; EngineLog.emitLazy(line, category: .engine); return isCurrent() }
         for event in reader.newErrors(in: snapshot) {
             guard emit("[NativeAVPlayerHost] #\(sid) errorLog code=\(event.code) domain=\(event.domain) uri=\(event.uri ?? "-") '\(event.comment ?? "no comment")'") else { return }
+            if Self.isRefusedAddress(code: event.code, domain: event.domain) {
+                hostDelegate?.playbackHostWasRefusedAnAddress(self); guard isCurrent() else { return }
+            }
             if event.code == -15628 {
                 guard emit("[NativeAVPlayerHost] #\(sid) -15628 loader poison: surfacing as stall signal") else { return }
                 stallCount += 1; guard isCurrent() else { return }

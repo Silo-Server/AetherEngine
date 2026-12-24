@@ -202,7 +202,7 @@ final class HLSLocalServer: @unchecked Sendable {
     private let counters = OSAllocatedUnfairLock(initialState: Counters()), stateLock = NSLock(), mainVariantCond = NSCondition()
     private(set) var port: UInt16 = 0
     private var listenFd: Int32 = -1, wakePipe: WakePipe?, shouldStop = false, listenGeneration: UInt64 = 0, listenerLost = false
-    private var foregroundObserver: NSObjectProtocol?, clientFds = Set<Int32>(), tokenRegistered = false
+    private var foregroundObserver: NSObjectProtocol?, clientFds = Set<Int32>(), tokenRegistered = false, addressRound = 0
     private var cachedVODPlaylist: (segmentCount: Int, independent: Bool, data: Data)?
     private var loggedMasterPlaylist = false, loggedReducedMasterPlaylist = false, loggedMediaPlaylist = false, loggedRequestHeaders = false
     private var servedMediaBytes = false, receiverMediaRequests = 0, waitingMediaServeFds = Set<Int32>(), _iFrameRenditionWithheld = false
@@ -245,7 +245,26 @@ final class HLSLocalServer: @unchecked Sendable {
         }
     }
 
+    /// The same playlist at an address nobody has asked for yet. A URL filter on the device can refuse one segment's
+    /// address, and refuses it again on every retry. Segment addresses are relative to the playlist's, so all of
+    /// them change with it. Live playlists have ``renewedLivePlaylistURL(replacing:)``.
+    func freshAddress(for url: URL) -> URL? {
+        stateLock.withLock {
+            guard port > 0, let provider, provider.playlistType != .live, url.port == Int(port),
+                  Self.pathAfterToken(pathToken, in: url.path) != nil else { return nil }
+            addressRound += 1
+            var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            c?.path = "/\(pathToken)/r\(addressRound)/\(url.lastPathComponent)"; return c?.url
+        }
+    }
+
     // MARK: - Address, Token & Log Helpers
+    /// `path` without the round that ``freshAddress(for:)`` put in front.
+    static func pathWithoutAddressRound(_ path: String) -> String {
+        let parts = path.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, parts[0].first == "r", Int(parts[0].dropFirst()) != nil else { return path }
+        return "/" + parts[1]
+    }
     static func pathAfterToken(_ token: String, in path: String) -> String? {
         let prefix = "/" + token; guard path.hasPrefix(prefix) else { return nil }
         let rest = path.dropFirst(prefix.count); return rest.first == "/" ? String(rest) : nil
@@ -570,7 +589,7 @@ final class HLSLocalServer: @unchecked Sendable {
             emitRequestProblem("[HLSLocalServer] rejected request without a valid session token, -> 404: " + Self.escapedForLog(String(firstLine), limit: Self.maximumStrangerText), authenticated: authenticated)
             _ = send404(fd: fd, path: path, reason: "bad session token", logged: false); return false
         }
-        let route = Self.livePlaylistRoute(routePath)
+        let route = Self.livePlaylistRoute(Self.pathWithoutAddressRound(routePath))
         guard route.generation <= (provider?.livePlaylistGeneration ?? 0) else { return send404(fd: fd, path: routePath, reason: "unknown playlist generation") }
         let normalizedPath = (route.path == "/audio.m3u8") ? "/media.m3u8" : route.path
         let loggedRequest = Self.requestLineForLog(method: parts[0], routePath: routePath, query: query, version: parts.count > 2 ? parts[2] : nil)

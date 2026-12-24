@@ -1534,6 +1534,7 @@ public final class AetherEngine: ObservableObject {
 
     var itemDeathConfirmTask: Task<Void, Never>? = nil, nativeSubtitleReanchorTask: Task<Void, Never>? = nil
     var itemDeathReviveGate = ItemDeathReviveGate(maxAttempts: 3), stallReloadReviveGate = ItemDeathReviveGate(maxAttempts: 2)
+    var refusedAddressGate = ItemDeathReviveGate(maxAttempts: 5)
     var softwarePathEscalationBudget = SoftwarePathEscalation.Budget()
     var softwarePathTakeover: SoftwarePathEscalation.Takeover? = nil, softwarePathRebuild: Task<Void, Error>? = nil
     var softwarePathTakeoverArm: UInt64? = nil, undecodableLiveAudioStreamIndices: Set<Int32> = []
@@ -1834,12 +1835,15 @@ public final class AetherEngine: ObservableObject {
         preserveLivePosition: Double? = nil, replacementURL: URL? = nil
     ) {
         guard let host = nativeHost, let player = currentAVPlayer,
-              let url = replacementURL ?? (player.currentItem?.asset as? AVURLAsset)?.url else { return }
+              let oldURL = (player.currentItem?.asset as? AVURLAsset)?.url else { return }
+        let url = replacementURL ?? nativeVideoSession?.freshAddress(for: oldURL) ?? oldURL
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused, allowPausedConsumer: allowPausedConsumer
         ) else { return }
+        // Until an item reaches its start, the rendered position is that of the one before it.
+        let pendingTarget = pendingRecoverySeekClockTarget ?? host.pendingMountPosition
         let anchor = Self.recoveryAnchorPosition(
-            frozenPosition: position, pendingSeekTarget: pendingRecoverySeekClockTarget,
+            frozenPosition: position, pendingSeekTarget: pendingTarget,
             currentRendered: renderedPositionMirror.get())
         stallRecoveryWindowUntil = Date().addingTimeInterval(Self.stallRecoveryWindowSeconds)
         let policyRejoin = LiveReloadPolicy.recoveryRejoinPosition(
@@ -1858,11 +1862,11 @@ public final class AetherEngine: ObservableObject {
             return "\(String(format: "%.2f", pos))s, the place it held \(provenance)"
         } ?? "the live edge (rejoin)"
         EngineLog.emitLazy(
-            (replacementURL == nil ? "[AetherEngine] #65 nudge did not revive the consumer; reloading item at "
+            (replacementURL == nil ? "[AetherEngine] #65 reloading the consumer's item at "
                                    : "[AetherEngine] live playlist timing changed; replacing item at ")
             + (isLive ? liveTarget : "\(String(format: "%.2f", anchor))s")
-            + Self.recoveryAnchorLogSuffix(anchor: anchor, position: position, pendingSeekTarget: pendingRecoverySeekClockTarget)
-            + (replacementURL == nil ? " (same URL, same host)" : " (new playlist URL, same source and cache)"),
+            + Self.recoveryAnchorLogSuffix(anchor: anchor, position: position, pendingSeekTarget: pendingTarget)
+            + (replacementURL == nil ? (url == oldURL ? " (same URL, same host)" : " (new address, same source and cache)") : " (new playlist URL, same source and cache)"),
             category: .engine)
         var didArmPlacement = false
         if isLive, let rejoinPosition, let session = nativeVideoSession {
@@ -2666,6 +2670,7 @@ public final class AetherEngine: ObservableObject {
         stallRecoveryReasserts = 0
         itemDeathReviveGate = ItemDeathReviveGate(maxAttempts: 3)
         stallReloadReviveGate = ItemDeathReviveGate(maxAttempts: 2)
+        refusedAddressGate = ItemDeathReviveGate(maxAttempts: 5)
         softwarePathEscalationBudget = SoftwarePathEscalation.Budget()
         undecodableLiveAudioStreamIndices = Self.undecodableAudioStreamIndicesAcrossLoad(
             undecodableLiveAudioStreamIndices, sessionPreservingReload: sessionPreservingReloadInFlight)
