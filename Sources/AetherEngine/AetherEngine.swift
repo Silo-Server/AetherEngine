@@ -4482,7 +4482,9 @@ public final class AetherEngine: ObservableObject {
     func armAirPlayProgressWatchdog(gen: UInt64, position: Double) {
         cancelTask(&sessionTransient.airPlayProgressWatchdog)
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
-        let baseline = currentTime
+        // The item's own clock: `currentTime` also moves when a timeline shift is published, which happens
+        // shortly after a swap onto a fresh session and would pass for a receiver that started.
+        let baseline = nativeClockSeconds
         let receiverRequestsAtArm = nativeVideoSession?.receiverMediaRequestCount ?? 0
         sessionTransient.airPlayProgressWatchdog = Task { @MainActor [weak self] in
             let armedAt = DispatchTime.now().uptimeNanoseconds
@@ -4502,7 +4504,7 @@ public final class AetherEngine: ObservableObject {
                 let receiverRequests = self.nativeVideoSession?.receiverMediaRequestCount ?? 0
                 switch AirPlayPlaylistDecision.receiverStart(
                     elapsed: Double(now - armedAt) / 1e9,
-                    clockAdvanced: self.currentTime - baseline,
+                    clockAdvanced: self.nativeClockSeconds - baseline,
                     receiverFetchedSegment: receiverRequests > receiverRequestsAtArm,
                     pausedAgainstIntentFor: pausedSince.map { Double(now - $0) / 1e9 } ?? 0,
                     deadline: AetherEngine.airPlayProgressWatchdogSeconds
@@ -4535,7 +4537,7 @@ public final class AetherEngine: ObservableObject {
         guard airPlayActive, airPlayServedMasterToReceiver,
               let host = nativeHost, host.transportIntentIsPlaying,
               let session = nativeVideoSession, let mediaURL = session.mediaPlaylistURL else { return }
-        let advanced = currentTime - baseline
+        let advanced = nativeClockSeconds - baseline
         let receiverUID = Self.currentAirPlayReceiverUID()
         if let receiverUID, session.servedSourceIsHDR {
             airPlayReceiversRefusingHDRMaster.insert(receiverUID)

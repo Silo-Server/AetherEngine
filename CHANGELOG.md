@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Silo fork
 
+- **An AirPlay receiver that refuses the HDR master gets the fallback playlist right after a load too.**
+  The engine hands such a receiver the media playlist when it has not started in time. A timeline shift
+  published just after the swap moved the clock by up to a few seconds, which counted as a start, so the
+  fallback never came and the TV kept spinning. The start is now judged on the item's own clock.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.
 - **A Matroska index can arrive in the first round trip.** Setting `trailingIndexPrefetchBytes` asks for

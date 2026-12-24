@@ -120,7 +120,7 @@ extension AetherEngine {
     func armAirPlayTranscodeWatchdog(gen: UInt64) {
         airPlayTranscodeWatchdog?.cancel(); airPlayTranscodeWatchdog = nil
         guard airPlayActive, let codec = sessionVideoTranscodeCodec, !loadedOptions.isLive else { return }
-        var watch = AirPlayTranscodeDecision.StartWatch(position: currentTime, at: Self.monotonicSeconds())
+        var watch = AirPlayTranscodeDecision.StartWatch(position: nativeClockSeconds, at: Self.monotonicSeconds())
         airPlayTranscodeWatchdog = Task { @MainActor [weak self] in
             let armedAt = Self.monotonicSeconds()
             while true {
@@ -128,14 +128,14 @@ extension AetherEngine {
                 guard let self, !Task.isCancelled, self.loadGeneration == gen, self.airPlayActive,
                       self.sessionVideoTranscodeCodec == codec, let host = self.nativeHost else { return }
                 guard host.transportIntentIsPlaying else {
-                    watch = AirPlayTranscodeDecision.StartWatch(position: self.currentTime, at: Self.monotonicSeconds()); continue
+                    watch = AirPlayTranscodeDecision.StartWatch(position: self.nativeClockSeconds, at: Self.monotonicSeconds()); continue
                 }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
                     EngineLog.emitLazy("[AirPlay] the item failed on this side; no verdict on the \(codec.rawValue) transcode", category: .engine)
                     return
                 }
                 let now = Self.monotonicSeconds()
-                switch watch.observe(position: self.currentTime, at: now, deadline: AetherEngine.airPlayTranscodeStartSeconds) {
+                switch watch.observe(position: self.nativeClockSeconds, at: now, deadline: AetherEngine.airPlayTranscodeStartSeconds) {
                 case .keepWatching: continue
                 case .started:
                     if let uid = Self.currentAirPlayReceiverUID() { self.airPlayReceiversRefusingTranscode[uid]?.started(codec) }
