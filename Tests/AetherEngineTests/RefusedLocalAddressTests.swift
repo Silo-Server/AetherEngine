@@ -45,6 +45,16 @@ struct RefusedLocalAddressTests {
         #expect(film.freshAddress(for: try #require(URL(string: "https://example.com/master.m3u8"))) == nil)
     }
 
+    /// The engine still knows the last position of the film before this one.
+    @Test("A film refused before its first frame is asked for at its own start")
+    @MainActor func startsWhereItWasAskedTo() throws {
+        let host = NativeAVPlayerHost()
+        defer { host.tearDown() }
+        host.load(url: try #require(URL(string: "http://127.0.0.1:1/master.m3u8")), startPosition: 1_200, inPlaceSwap: true, contract: .init())
+        #expect(host.pendingMountPosition == 1_200)
+        #expect(AetherEngine.recoveryAnchorPosition(frozenPosition: 3_000, pendingSeekTarget: host.pendingMountPosition, currentRendered: 3_000) == 1_200)
+    }
+
     @Test("Only a refusal counts, not a server that is away")
     func tellsARefusalFromOtherErrors() {
         #expect(NativeAVPlayerHost.isRefusedAddress(code: -1008, domain: NSURLErrorDomain))

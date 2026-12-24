@@ -249,11 +249,13 @@ extension AetherEngine: PlaybackHostDelegate {
     }
 
     func playbackHostWasRefusedAnAddress(_ host: AnyObject) {
+        if case .error = state { return }
         guard let binding = activeBinding(for: host), case .nativeLoopback = binding.mode, !isLive,
               refusedAddressGate.admit(position: renderedPositionMirror.get()) else { return }
         // The few seconds the player still holds hide most of the swap.
         EngineLog.emitLazy("[AetherEngine] a filter on this device refused a segment's address; asking for it at another", category: .engine)
-        stallReengageTask?.cancel(); stallReengageTask = nil
+        // Both watch the item that goes.
+        stallReengageTask?.cancel(); stallReengageTask = nil; itemDeathConfirmTask?.cancel(); itemDeathConfirmTask = nil
         reloadStalledConsumerItem(position: renderedPositionMirror.get(), allowPausedConsumer: true)
     }
 

@@ -274,6 +274,9 @@ final class NativeAVPlayerHost {
         var playlistType: HLSPlaylistType? = nil
     }
 
+    /// Where a film is still on its way to start.
+    var pendingMountPosition: Double? { mountSeekPending && !isLiveSession ? mountedStartPosition : nil }
+
     func swapItem(url: URL, startPosition: Double?, skipInitialSeek: Bool = false) {
         load(url: url, startPosition: startPosition, skipInitialSeek: skipInitialSeek,
              inPlaceSwap: true, diagnosticContext: sourceDiagnosticContext, contract: sessionContract)

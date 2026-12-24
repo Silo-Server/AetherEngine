@@ -1840,8 +1840,10 @@ public final class AetherEngine: ObservableObject {
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused, allowPausedConsumer: allowPausedConsumer
         ) else { return }
+        // Until an item reaches its start, the rendered position is that of the one before it.
+        let pendingTarget = pendingRecoverySeekClockTarget ?? host.pendingMountPosition
         let anchor = Self.recoveryAnchorPosition(
-            frozenPosition: position, pendingSeekTarget: pendingRecoverySeekClockTarget,
+            frozenPosition: position, pendingSeekTarget: pendingTarget,
             currentRendered: renderedPositionMirror.get())
         stallRecoveryWindowUntil = Date().addingTimeInterval(Self.stallRecoveryWindowSeconds)
         let policyRejoin = LiveReloadPolicy.recoveryRejoinPosition(
@@ -1863,7 +1865,7 @@ public final class AetherEngine: ObservableObject {
             (replacementURL == nil ? "[AetherEngine] #65 reloading the consumer's item at "
                                    : "[AetherEngine] live playlist timing changed; replacing item at ")
             + (isLive ? liveTarget : "\(String(format: "%.2f", anchor))s")
-            + Self.recoveryAnchorLogSuffix(anchor: anchor, position: position, pendingSeekTarget: pendingRecoverySeekClockTarget)
+            + Self.recoveryAnchorLogSuffix(anchor: anchor, position: position, pendingSeekTarget: pendingTarget)
             + (replacementURL == nil ? (url == oldURL ? " (same URL, same host)" : " (new address, same source and cache)") : " (new playlist URL, same source and cache)"),
             category: .engine)
         var didArmPlacement = false
