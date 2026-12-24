@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import AetherLibavutil
 @testable import AetherEngine
@@ -45,6 +46,35 @@ struct DisplayPreparationTests {
         #expect(await engine.consumeDisplayPreparation())
         engine.stop()
     }
+
+    @Test("A load that clears the display takes a pending preparation with it")
+    @MainActor
+    func clearingLoadDropsThePreparation() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions()
+        options.audioOnly = true
+        options.preferredDecodePath = .software
+        options.autoplay = false
+        engine.startDisplayPreparation(samplesCadence: true) { .applied }
+        _ = try await engine.load(source: .custom(DataIOReader(data: Self.silentWAV), formatHint: "wav"), options: options)
+        #expect(engine.displayPreparation == nil)
+        #expect(!engine.displayPreparedAhead)
+    }
+
+    /// 0.1 s of 16-bit mono at 48 kHz.
+    private static let silentWAV: Data = {
+        let pcm = Data(count: 9600)
+        var wav = Data("RIFF".utf8)
+        func append(_ values: UInt32...) { for value in values { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } } }
+        append(UInt32(36 + pcm.count))
+        wav.append(Data("WAVEfmt ".utf8))
+        // Chunk size, PCM with one channel, sample rate, byte rate, 2-byte frames of 16 bits.
+        append(16, 1 | 1 << 16, 48_000, 96_000, 2 | 16 << 16)
+        wav.append(Data("data".utf8))
+        append(UInt32(pcm.count))
+        return wav + pcm
+    }()
 
     @Test("A wrong expectation keeps the outcome of the load's own write", arguments: [true, false])
     func wrongExpectationKeepsLoadOutcome(isHDR: Bool) {

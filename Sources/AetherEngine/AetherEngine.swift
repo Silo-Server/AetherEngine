@@ -2473,6 +2473,7 @@ public final class AetherEngine: ObservableObject {
         (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
         recordStartupCheckpoint(.routed, generation: startupGen)
         if Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: true) == .clearStale {
+            discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
         }
         let audioStream = (probeOpened && resolvedInitialAudio >= 0) ? probe.stream(at: resolvedInitialAudio) : nil
@@ -3060,6 +3061,7 @@ public final class AetherEngine: ObservableObject {
             case .unchanged: criteriaUnchanged = true
             }
         case .clearStale:
+            discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
             if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation() }
         }
