@@ -237,6 +237,10 @@ final class DisplayCriteriaController {
     nonisolated static func recordIsFreshEvidence(recordGeneration: Int, lastSpentGeneration: Int) -> Bool {
         recordGeneration != 0 && recordGeneration != lastSpentGeneration
     }
+    /// A gate spends the record it waits on as it opens, and that record's switch keeps running while it waits.
+    nonisolated static func recordIsCurrentEvidence(recordGeneration: Int, lastSpentGeneration: Int, gateGeneration: Int?) -> Bool {
+        recordGeneration == gateGeneration || recordIsFreshEvidence(recordGeneration: recordGeneration, lastSpentGeneration: lastSpentGeneration)
+    }
 
     nonisolated static func panelRateRelation(requestedRate: Float?, panelNominalRate: Double?) -> PanelRateRelation {
         guard let requested = requestedRate.map(Double.init), requested > 0, requested.isFinite,
@@ -343,6 +347,8 @@ final class DisplayCriteriaController {
     private var preWriteCadence: DisplayLinkSampler?
     private var writtenWindow: ObjectIdentifier?
     private var spentArmGeneration = 0
+    /// The record a gate is waiting on right now.
+    private var gateGeneration: Int?
     private var attribution: CriteriaAttribution { Self.criteriaAttribution(didApply: didApply, lastCriteriaWasHDR: lastCriteriaWasHDR) }
 
     @discardableResult
@@ -415,7 +421,8 @@ final class DisplayCriteriaController {
     func observedSwitchIsRunning() -> Bool {
         guard let window = resolveWindow() else { return false }
         let snap = observation.snapshot()
-        guard Self.recordIsFreshEvidence(recordGeneration: snap.generation, lastSpentGeneration: spentArmGeneration) else { return false }
+        guard Self.recordIsCurrentEvidence(recordGeneration: snap.generation, lastSpentGeneration: spentArmGeneration,
+                                           gateGeneration: gateGeneration) else { return false }
         if case .running = Self.observedSwitch(startedAtNanos: snap.startedAt, endedAtNanos: snap.endedAt,
                                                gateEntryNanos: DispatchTime.now().uptimeNanoseconds,
                                                switchInProgress: window.avDisplayManager.isDisplayModeSwitchInProgress) { return true }
@@ -465,6 +472,9 @@ final class DisplayCriteriaController {
                                   gateEntryNanos: entry.uptimeNanoseconds, switchInProgress: dm.isDisplayModeSwitchInProgress)
             : .none
         if consumesRecord { spentArmGeneration = gateSnapshot.generation }
+        let recordGeneration = gateSnapshot.generation
+        if freshRecord { gateGeneration = recordGeneration }
+        defer { if gateGeneration == recordGeneration { gateGeneration = nil } }
 
         switch observed {
         case .settled(let before, let measured):

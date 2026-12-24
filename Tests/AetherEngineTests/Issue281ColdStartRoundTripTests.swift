@@ -359,6 +359,28 @@ struct Issue281ColdStartRoundTripTests {
                 "the second open asked an origin that had already declined: \(suffixRequests.count) suffix requests")
     }
 
+    @Test("a file smaller than the suffix asked for does not end suffix requests to its origin")
+    func smallFileKeepsSuffixRequests() async throws {
+        let size: Int64 = 1024 * 1024
+        let server = try #require(ThrottledOriginServer(totalSize: size))
+        defer { server.stop() }
+        let url = URL(string: "http://127.0.0.1:\(server.port)/small.mkv")!
+        let reader = AVIOReader(url: url, tailPrefetchBytes: 4 * 1024 * 1024)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        try await waitFor { server.requestedRanges.contains { $0.start == 0 && $0.end == size - 1 } }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(SuffixRangeSupport.shared.denialReason(for: url) == nil)
+    }
+
+    @Test("connections opened ahead count against the origin, and one that limits requests gets none", arguments: [nil, 1])
+    func preconnectRespectsTheBudget(limit: Int?) throws {
+        let url = try #require(URL(string: "http://preconnect-\(limit ?? 0).invalid/movie.mkv"))
+        OriginRequestBudget.shared.setHostLimit(limit, for: url)
+        AVIOReader.preconnect(to: url)
+        #expect(OriginRequestBudget.shared.snapshot(for: url)?.peakInflight ?? 0 == (limit == nil ? 3 : 0))
+    }
+
     /// What latches, and what does not. A 200 is the server's answer and will repeat; a timeout is
     /// the network's, and a link bad enough to lose this request loses others, so it takes two
     /// before the origin is judged by it.
@@ -418,6 +440,9 @@ struct Issue281ColdStartRoundTripTests {
         #expect(AVIOReader.suffixRangeStart(response(nil, length: 100), expectedLength: 100) == nil)
         #expect(AVIOReader.suffixRangeStart(response("bytes */1000", length: 100),
                                             expectedLength: 100) == nil)
+        // RFC 9110: a file smaller than the suffix asked for is answered whole.
+        #expect(AVIOReader.suffixRangeStart(response("bytes 0-99/100", length: 100), expectedLength: 4096) == 0)
+        #expect(AVIOReader.suffixRangeStart(response("bytes 10-99/100", length: 90), expectedLength: 4096) == nil)
         // Audit DMX-8: a suffix ends on the last byte of a numeric total, or it is not a suffix.
         #expect(AVIOReader.suffixRangeStart(response("bytes 900-999/*", length: 100),
                                             expectedLength: 100) == nil)

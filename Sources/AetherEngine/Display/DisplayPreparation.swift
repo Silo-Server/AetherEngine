@@ -75,6 +75,7 @@ extension AetherEngine {
         guard samplesCadence else {
             // An unchanged write keeps the switch, and the watch on it, that an earlier call started.
             guard write() != .unchanged else { return }
+            displayPreparationID &+= 1
             displayPreparedAhead = true
             preparedSwitchWatch?.cancel()
             preparedSwitchWatch = Task { [displayCriteria] in await displayCriteria.watchPreparedSwitch() }
@@ -93,8 +94,9 @@ extension AetherEngine {
     func consumeDisplayPreparation() async -> Bool {
         let awaited = displayPreparationID
         await displayPreparation?.value
-        // One prepared meanwhile belongs to the next load, or to `stop()`.
-        if displayPreparationID == awaited { displayPreparation = nil }
+        // One prepared meanwhile, and the flag it raised, belong to the next load, or to `stop()`.
+        guard displayPreparationID == awaited else { return false }
+        displayPreparation = nil
         defer { displayPreparedAhead = false }
         return displayPreparedAhead
     }

@@ -1430,7 +1430,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         request.setValue(rangeHeader, forHTTPHeaderField: "Range")
         request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
-        final class TailState: @unchecked Sendable { var spanStart: Int64?; var rejection: (String, TailPrefetchVerdict)? }
+        final class TailState: @unchecked Sendable { var spanStart: Int64?, bodyLength = 0; var rejection: (String, TailPrefetchVerdict)? }
         let state = TailState(), lease = OriginRequestBudget.Lease(ticket), startedAt = DispatchTime.now()
         let fetch = BoundedHTTPFetch(
             limitPolicy: .clamp(length, cancelOnOvershoot: false), role: .tailPrefetch,
@@ -1449,7 +1449,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     state.rejection = ("Content-Range: \(cr) does not describe the \(length)B asked for", .declinedByOrigin)
                     return .cancel()
                 }
-                state.spanStart = start; return .allow()
+                state.spanStart = start
+                state.bodyLength = AVIOReader.contentRangeSpan(http)?.end.map { Int($0 - start + 1) } ?? length
+                return .allow()
             })
         let task = sharedSessions.chunk.session.dataTask(with: request)
         task.delegate = fetch
@@ -1476,7 +1478,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let rejection: (String, TailPrefetchVerdict)? = state.rejection
                 ?? result.error.map { ("transport: \($0.localizedDescription)", .transportFailure) }
                 ?? (state.spanStart == nil ? ("no usable response header", .declinedByOrigin)
-                    : result.data.count != length ? ("short body: \(result.data.count)B of \(length)B", .declinedByOrigin) : nil)
+                    : result.data.count != state.bodyLength ? ("short body: \(result.data.count)B of \(state.bodyLength)B", .declinedByOrigin) : nil)
             let (isCurrent, installed): (Bool, Bool) = self.winCond.withLock {
                 let current = self.tailPrefetchGeneration == effectiveGen
                 if current { self.tailPrefetchInFlight = false }
@@ -1737,9 +1739,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         min(max(requested ?? tailPrefetchBytes, tailPrefetchBytes), Int(mkvTrailingPrefetchMaxBytes))
     }
     static func suffixRangeStatusDeclinesTheForm(_ status: Int) -> Bool { status == 200 || status == 416 }
+    /// A file smaller than the suffix asked for is answered whole.
     static func suffixRangeStart(_ http: HTTPURLResponse, expectedLength: Int) -> Int64? {
         guard let value = http.value(forHTTPHeaderField: "Content-Range"), let r = ContentRange(value),
-              let total = r.total, r.end == total - 1, r.length == Int64(expectedLength) else { return nil }
+              let total = r.total, r.end == total - 1, r.length == min(Int64(expectedLength), total) else { return nil }
         return r.start
     }
     var firstDataSeconds: Double? { winCond.withLock { lastFirstDataMs > 0 ? lastFirstDataMs / 1000 : nil } }
@@ -2376,14 +2379,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private let sharedSessions = SharedSessions.current()
     /// How long opened connections are held for the load that will use them.
     private static let preconnectHoldSeconds: TimeInterval = 15
-    /// Opens the connections a cold open uses at once: the pump's, its reposition's and the tail prefetch's.
+    /// Opens the connections a cold open uses at once: the pump's, its reposition's and the tail prefetch's. An origin
+    /// that limits its requests keeps them all for the load.
     static func preconnect(to url: URL) {
-        guard !preconnectDisabled else { return }
+        let budget = OriginRequestBudget.shared
+        guard !preconnectDisabled, budget.limit(for: url) == nil, !budget.isPaced(url) else { return }
         let sessions = SharedSessions.current()
         for session in [sessions.persistent.session, sessions.persistent.session, sessions.chunk.session] {
             var request = URLRequest(engineURL: url)
             request.httpMethod = "HEAD"; request.timeoutInterval = 5
-            session.dataTask(with: request) { _, _, _ in }.resume()
+            let lease = OriginRequestBudget.Lease(budget.tryAcquire(for: url, label: "preconnect"))
+            session.dataTask(with: request) { _, _, _ in lease.release() }.resume()
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + preconnectHoldSeconds) {
             withExtendedLifetime(sessions) {}

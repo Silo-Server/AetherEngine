@@ -33,6 +33,19 @@ struct DisplayPreparationTests {
         engine.stop()
     }
 
+    @Test("A load that a newer preparation overtook leaves that switch to its own load", arguments: [true, false])
+    @MainActor
+    func overtakenLoadLeavesTheNewerSwitch(newerSamplesCadence: Bool) async throws {
+        let engine = try AetherEngine()
+        engine.startDisplayPreparation(samplesCadence: true) { .applied }
+        let overtaken = Task { @MainActor in await engine.consumeDisplayPreparation() }
+        await Task.yield()
+        engine.startDisplayPreparation(samplesCadence: newerSamplesCadence) { .willSwitch }
+        #expect(await !overtaken.value)
+        #expect(await engine.consumeDisplayPreparation())
+        engine.stop()
+    }
+
     @Test("A wrong expectation keeps the outcome of the load's own write", arguments: [true, false])
     func wrongExpectationKeepsLoadOutcome(isHDR: Bool) {
         let outcome: DisplayCriteriaController.ApplyResult = isHDR ? .willSwitch : .applied

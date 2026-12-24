@@ -69,6 +69,17 @@ struct StartDuringDisplaySwitchTests {
         #expect(!reoffers(.spent))
     }
 
+    @Test("A refusal while the play gate waits still belongs to the running switch")
+    func spentRecordCountsDuringItsGate() {
+        func current(_ record: Int, spent: Int, gate: Int?) -> Bool {
+            Controller.recordIsCurrentEvidence(recordGeneration: record, lastSpentGeneration: spent, gateGeneration: gate)
+        }
+        #expect(current(4, spent: 4, gate: 4))
+        #expect(!current(4, spent: 4, gate: nil))
+        #expect(!current(5, spent: 5, gate: 4))
+        #expect(current(5, spent: 4, gate: nil))
+    }
+
     @Test("A fast source jumps to a skip's target instead of reading up to it")
     func restartCost() {
         let fast = VideoSegmentProvider.expectedRestartCost(firstDataSeconds: 0.1, rate: 3.5)

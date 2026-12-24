@@ -2458,6 +2458,9 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emitLazy("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
         loadedOptions.nativeRemoteHLS = true
         loadedOptions.hlsPlaylistProvenByBody = true
+        let preparedAhead = await consumeDisplayPreparation()
+        try checkLoadCurrent(gen)
+        remoteHLSInheritsPreparedDisplay = preparedAhead
         try await loadRemoteHLSPath(url: url, options: loadedOptions, startPosition: startPosition, gen: gen, startupGen: startupGen)
         return nil
     }
