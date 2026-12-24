@@ -4469,6 +4469,8 @@ public final class AetherEngine: ObservableObject {
 
     private var airPlayReceiversRefusingHDRMaster: Set<String> = []
     private var airPlayReceiversAcceptingHDRMaster: Set<String> = []
+    private var airPlayReceiversOnReducedMaster: Set<String> = []
+    private var airPlayPlaylistServed = AirPlayPlaylistDecision.ReceiverPlaylist.media
 
     nonisolated static func currentAirPlayReceiverUID() -> String? {
         #if os(iOS)
@@ -4513,7 +4515,11 @@ public final class AetherEngine: ObservableObject {
                 case .started:
                     if self.nativeVideoSession?.servedSourceIsHDR == true,
                        let receiverUID = Self.currentAirPlayReceiverUID() {
-                        self.airPlayReceiversAcceptingHDRMaster.insert(receiverUID)
+                        if self.airPlayPlaylistServed == .reducedMaster {
+                            self.airPlayReceiversOnReducedMaster.insert(receiverUID)
+                        } else {
+                            self.airPlayReceiversAcceptingHDRMaster.insert(receiverUID)
+                        }
                     }
                     return
                 case .refused:
@@ -4539,9 +4545,25 @@ public final class AetherEngine: ObservableObject {
               let session = nativeVideoSession, let mediaURL = session.mediaPlaylistURL else { return }
         let advanced = nativeClockSeconds - baseline
         let receiverUID = Self.currentAirPlayReceiverUID()
+        if AirPlayPlaylistDecision.playlistAfterRefusal(
+            of: airPlayPlaylistServed, masterCarriesSupplementalCodecs: session.masterCarriesSupplementalCodecs,
+            appInBackground: isBackgrounded) == .reducedMaster,
+           let reducedURL = airPlayPlaybackURL(base: mediaURL, playlist: .reducedMaster) {
+            EngineLog.emitLazy("[AirPlay] receiver did not start in \(String(format: "%.1f", elapsed))s (clock advanced \(String(format: "%.2f", advanced))s, no segment fetched); offering the master without its Dolby Vision brand (HDR10 base, subtitle renditions kept)", category: .session)
+            noteSessionLeftPrimaryMaster(session)
+            airPlayPlaylistServed = .reducedMaster
+            holdExternalPlaybackEdgesForItemSwap()
+            host.swapItem(url: reducedURL, startPosition: loadedOptions.isLive ? nil : position,
+                          skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: loadedOptions.isLive, isRejoin: true))
+            if let ordinal = nativeSubtitleReapplyOrdinal { applyNativeSubtitleSelection(track: ordinal) }
+            host.play()
+            armAirPlayProgressWatchdog(gen: loadGeneration, position: position)
+            return
+        }
         if let receiverUID, session.servedSourceIsHDR {
             airPlayReceiversRefusingHDRMaster.insert(receiverUID)
             airPlayReceiversAcceptingHDRMaster.remove(receiverUID)
+            airPlayReceiversOnReducedMaster.remove(receiverUID)
         }
         EngineLog.emitLazy("[AirPlay] receiver did not start in \(String(format: "%.1f", elapsed))s (clock advanced \(String(format: "%.2f", advanced))s, no segment fetched); the playlist it was handed is refused, falling back to the LAN media playlist (subtitle renditions dropped\(receiverUID != nil && session.servedSourceIsHDR ? ", and this receiver is remembered as refusing HDR masters" : ""))", category: .session)
         session.markServingMediaAfterFallback()
@@ -4758,13 +4780,16 @@ public final class AetherEngine: ObservableObject {
         let playlist = AirPlayPlaylistDecision.playlistForReceiver(
             servingMasterPlaylist: session.servingMasterPlaylist, sourceIsHDR: session.servedSourceIsHDR,
             receiverRefusedHDRMaster: refusedBefore, appInBackground: isBackgrounded,
-            receiverAcceptedHDRMaster: receiverUID.map { airPlayReceiversAcceptingHDRMaster.contains($0) } ?? false)
+            receiverAcceptedHDRMaster: receiverUID.map { airPlayReceiversAcceptingHDRMaster.contains($0) } ?? false,
+            receiverTookReducedMaster: session.masterCarriesSupplementalCodecs
+                && receiverUID.map { airPlayReceiversOnReducedMaster.contains($0) } ?? false)
         let carriesRenditions = AirPlayPlaylistDecision.carriesSubtitleRenditions(playlist)
         guard let lanURL = airPlayPlaybackURL(base: url, playlist: playlist) else {
             EngineLog.emitLazy("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)
             return (url, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
+        airPlayPlaylistServed = playlist
         EngineLog.emitLazy("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) background=\(isBackgrounded) subtitle renditions \(carriesRenditions ? "carried" : "dropped"))", category: .engine)
         return (lanURL, carriesRenditions)
         #else

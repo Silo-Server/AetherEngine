@@ -6,7 +6,7 @@ import os
 
 /// Pure playlist and route-hop policy for wireless AirPlay loopback rewrites.
 enum AirPlayPlaylistDecision {
-    enum ReceiverPlaylist: Equatable { case master, media }
+    enum ReceiverPlaylist: Equatable { case master, reducedMaster, media }
     enum RouteChangeHop: Equatable { case rebuild, swapItem }
     enum ReceiverStart: Equatable { case started, refused, keepWatching }
 
@@ -14,14 +14,23 @@ enum AirPlayPlaylistDecision {
     static let startedClockAdvance: Double = 0.5
 
     static func playlistForReceiver(servingMasterPlaylist: Bool, sourceIsHDR: Bool, receiverRefusedHDRMaster: Bool = false,
-                                    appInBackground: Bool = false, receiverAcceptedHDRMaster: Bool = false) -> ReceiverPlaylist {
+                                    appInBackground: Bool = false, receiverAcceptedHDRMaster: Bool = false,
+                                    receiverTookReducedMaster: Bool = false) -> ReceiverPlaylist {
         guard servingMasterPlaylist else { return .media }
         guard sourceIsHDR else { return .master }
         if receiverRefusedHDRMaster { return .media }
+        if receiverTookReducedMaster { return .reducedMaster }
         return appInBackground && !receiverAcceptedHDRMaster ? .media : .master
     }
 
-    static func carriesSubtitleRenditions(_ playlist: ReceiverPlaylist) -> Bool { playlist == .master }
+    static func carriesSubtitleRenditions(_ playlist: ReceiverPlaylist) -> Bool { playlist != .media }
+
+    /// What a receiver gets after it refused `playlist`. A master with a Dolby Vision brand is offered once
+    /// more without it, which keeps HDR10 and the subtitle renditions; the media playlist carries neither.
+    static func playlistAfterRefusal(of playlist: ReceiverPlaylist, masterCarriesSupplementalCodecs: Bool,
+                                     appInBackground: Bool) -> ReceiverPlaylist {
+        playlist == .master && masterCarriesSupplementalCodecs && !appInBackground ? .reducedMaster : .media
+    }
     static func routeChangeNeedsReload(isRemoteHLSBypass: Bool, bypassServesLoopbackOrigin: Bool) -> Bool {
         isRemoteHLSBypass ? bypassServesLoopbackOrigin : true
     }
@@ -48,10 +57,10 @@ enum AirPlayPlaylistDecision {
     static func receiverURL(base: URL, lanIP: String, playlist: ReceiverPlaylist) -> URL? {
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
         components?.host = lanIP
-        if playlist == .media {
+        if playlist != .master {
             var parts = (components?.path ?? "").split(separator: "/", omittingEmptySubsequences: true)
             if !parts.isEmpty { parts.removeLast() }
-            components?.path = "/" + (parts + ["media.m3u8"]).joined(separator: "/")
+            components?.path = "/" + (parts + [playlist == .media ? "media.m3u8" : "master_hdr.m3u8"]).joined(separator: "/")
         }
         return components?.url
     }
