@@ -2998,7 +2998,8 @@ public final class AetherEngine: ObservableObject {
                 && !options.isLive && !options.audioOnly,
             rendersDTSX: options.rendersDTSXObjectAudio, defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
-        let resolvedInitialAudio = selectedAudio ?? probedDefaultAudioIndex
+        let firstAudio = options.startsWithFirstAudioTrack && audioSourceStreamIndex == nil ? probedAudioTracks.first.map { Int32($0.id) } : nil
+        let resolvedInitialAudio = firstAudio ?? selectedAudio ?? probedDefaultAudioIndex
         activeAudioTrackIndex = resolvedInitialAudio >= 0 ? Int(resolvedInitialAudio) : nil
         // Early AtmosDecoderPrimer start on E-AC-3 JOC / Atmos tracks (overlaps criteria, routing, and prepare).
         if !options.audioOnly {

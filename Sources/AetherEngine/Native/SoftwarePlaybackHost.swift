@@ -131,6 +131,7 @@ private final class DemuxContext: @unchecked Sendable {
     var backgroundAudioOnly: Bool { host?.backgroundAudioOnly ?? false }
     var sourceEnded: Bool { host?.sourceEnded ?? true }
     var liveHoldback: SoftwareLiveHoldback { host?.liveHoldback ?? .continuous }
+    var liveSourcePlacesStart: Bool { host?.liveSourcePlacesStart ?? false }
     var newestSourcePts: Double { host?.newestLiveSourcePts ?? .nan }
     var audioTapSink: (@Sendable (CMSampleBuffer) -> Void)? { host?.audioTapSink }
     var subtitleTapSink: (@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)? { host?.subtitleTapSink }
@@ -692,6 +693,7 @@ final class SoftwarePlaybackHost {
     nonisolated(unsafe) var liveSourceEndedAtSeam: (@Sendable () -> Bool)?
     var onLiveSourceSeam: (() -> Void)?
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
+    nonisolated(unsafe) var liveSourcePlacesStart = false
     nonisolated var liveHoldback: SoftwareLiveHoldback {
         SoftwareLiveHoldback(deliveryUnitSeconds: liveDeliveryUnit?(), edgeCushionSeconds: liveEdgeCushionSeconds)
     }
@@ -706,17 +708,18 @@ final class SoftwarePlaybackHost {
     nonisolated var bufferedSessionTime: Double {
         liveEdge.withLock { $0.sessionStartPts.isFinite && $0.newestSourcePts.isFinite ? max(0, $0.newestSourcePts - $0.sessionStartPts) : 0 }
     }
-    nonisolated fileprivate func noteLiveEdge(_ ptsSec: Double) {
+    nonisolated func noteLiveEdge(_ ptsSec: Double) {
         guard ptsSec.isFinite else { return }
         liveEdge.withLock { s in
             if s.sessionStartPts.isNaN { s.sessionStartPts = ptsSec }
             if s.newestSourcePts.isNaN || ptsSec > s.newestSourcePts { s.newestSourcePts = ptsSec }
         }
     }
-    nonisolated fileprivate func observeLiveJoin() -> SoftwareLiveJoinPolicy.Decision? {
+    nonisolated func observeLiveJoin() -> SoftwareLiveJoinPolicy.Decision? {
         let holdback = liveHoldback
         return liveEdge.withLock { s -> SoftwareLiveJoinPolicy.Decision? in
             guard s.sessionStartPts.isFinite, s.newestSourcePts.isFinite else { return nil }
+            if liveSourcePlacesStart { return .fromStart }
             return s.joinPolicy.observe(
                 firstPts: s.sessionStartPts, newestPts: s.newestSourcePts, at: ProcessInfo.processInfo.systemUptime,
                 leadSeconds: holdback.joinLeadSeconds, minimumSpanSeconds: holdback.edgeCushionSeconds)
@@ -2016,7 +2019,8 @@ final class SoftwarePlaybackHost {
                     onSourceEnded: { [weak self] in self?.sourceEnded = true },
                     subtitleStreamIndices: ctx.subtitleStreamIndices, subtitleTimeBases: ctx.subtitleTimeBases,
                     splitDisplaySetSubtitleStreamIndices: ctx.splitDisplaySetSubtitleStreamIndices,
-                    subtitleTapSink: { ctx.subtitleTapSink }, recordingTap: recordingTap, playedMedia: ctx.playedMedia)
+                    subtitleTapSink: { ctx.subtitleTapSink }, recordingTap: recordingTap, playedMedia: ctx.playedMedia,
+                    failsWhenPictureIsLost: ctx.liveSourcePlacesStart)
             }
             feedQueue.async { Self.runLiveFeederLoop(ctx: ctx, ring: ring, audioSelection: audioSelection) }
             return
@@ -2061,8 +2065,9 @@ final class SoftwarePlaybackHost {
         splitDisplaySetSubtitleStreamIndices: Set<Int32> = [],
         subtitleTapSink: @Sendable () -> ((@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)?) = { nil },
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
-        playedMedia: PlayedMediaLedger? = nil
+        playedMedia: PlayedMediaLedger? = nil, failsWhenPictureIsLost: Bool = false
     ) {
+        var pictureLoss = LivePictureLoss()
         var timelineFold = LiveTimelineFold(), loggedSeamCount = 0, lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
                                                   videoTimeBase: videoTimeBaseSeconds, audioTimeBase: audioTimeBaseSeconds)
@@ -2122,6 +2127,10 @@ final class SoftwarePlaybackHost {
                 let tbSec = isVideo ? videoTimeBaseSeconds : audioTimeBaseSeconds
                 if packet.pointee.pts != Int64.min, tbSec > 0 {
                     let ptsSec = Double(packet.pointee.pts) * tbSec
+                    if failsWhenPictureIsLost, pictureLoss.observe(pts: ptsSec, isVideo: isVideo) {
+                        EngineLog.emitLazy("[SWHost] live source goes on with sound alone: its picture changed streams or stopped", category: .swPlayback)
+                        onError("The live source lost its picture"); onSourceEnded(); return false
+                    }
                     noteEdge(ptsSec)
                     playedMedia?.record(isVideo ? .video : .audio, pts: ptsSec, bytes: Int(packet.pointee.size))
                     appendToRing(pts: ptsSec, isKeyframe: isVideo && (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0, isVideo: isVideo)
@@ -2153,7 +2162,8 @@ final class SoftwarePlaybackHost {
 
         func pumpAudio(epoch audioEpoch: UInt64) {
             let audio = audioSelection.snapshot
-            guard audio.decoder != nil, let aOut = ctx.audioOutput, audio.streamIndex >= 0 else { return }
+            let isSilent = audio.decoder == nil || audio.streamIndex < 0
+            guard let aOut = ctx.audioOutput, !isSilent || ctx.liveSourcePlacesStart else { return }
             var seq = ctx.audioLookahead.align(to: readCursor())
             func pumpIteration() -> Bool {
                 guard readCursor() >= ring.seqBounds.first, ctx.seekGeneration == feederGeneration else { return false }
@@ -2176,16 +2186,21 @@ final class SoftwarePlaybackHost {
                 guard ctx.audioLookahead.advance(from: seq, fedPTS: pkt.pts) else { return false }
                 seq += 1; return true
             }
-            while !ctx.stopRequested && ctx.feederMayRun { if !autoreleasepool(invoking: pumpIteration) { break } }
+            while !isSilent, !ctx.stopRequested, ctx.feederMayRun { if !autoreleasepool(invoking: pumpIteration) { break } }
             guard ctx.clockArmed, ctx.feederMayRun, readCursor() >= ring.seqBounds.first, ctx.seekGeneration == feederGeneration else { return }
-            let lastPTS = ctx.audioLookahead.lastFedAudioPTS, clock = aOut.currentTimeSeconds
-            let lead = lastPTS.isFinite ? lastPTS - clock : 0, newest = ctx.newestSourcePts
+            let clock = aOut.currentTimeSeconds, newest = ctx.newestSourcePts
+            let atRingEnd = (isSilent ? readCursor() : ctx.audioLookahead.current) >= ring.seqBounds.end
+            let lastPTS = ctx.liveSourcePlacesStart
+                ? AudioLookaheadPolicy.fedUntil(audio: isSilent ? .nan : ctx.audioLookahead.lastFedAudioPTS, newest: newest, clockSeconds: clock,
+                                                atRingEnd: isSilent || atRingEnd)
+                : ctx.audioLookahead.lastFedAudioPTS
+            let lead = lastPTS.isFinite ? lastPTS - clock : 0
             let ahead = newest.isFinite ? newest - clock : 0, cushion = ctx.liveHoldback.resumeCushionSeconds
             let progress = AudioLookaheadPolicy.rebufferProgress(
                 lastFedAudioPTS: lastPTS, clockSeconds: clock, bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion)
             let action = AudioLookaheadPolicy.clockAction(
                 rebuffering: rebuffering, lastFedAudioPTS: lastPTS, clockSeconds: clock,
-                atRingEnd: ctx.audioLookahead.current >= ring.seqBounds.end,
+                atRingEnd: atRingEnd,
                 sourceEnded: ctx.sourceEnded, bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion)
             ctx.applyRebufferAction(
                 action, rebuffering: &rebuffering, progress: progress, tracker: &progressTracker, audioOutput: aOut,
@@ -2193,7 +2208,7 @@ final class SoftwarePlaybackHost {
                     + (cushion.map { ", resumes at \(String(format: "%.1f", $0))s ahead" } ?? "") + ")" },
                 resumeLog: { "[SWHost] rebuffered: resuming clock (lead=\(String(format: "%.2f", lead))s ahead=\(String(format: "%.2f", ahead))s)" })
             if action == .pauseForRebuffer { resumePlacement = nil }
-            else if action == .resume { resumePlacement = SoftwareLiveJoinPolicy() }
+            else if action == .resume { resumePlacement = ctx.liveSourcePlacesStart ? nil : SoftwareLiveJoinPolicy() }
             else {
                 if var placement = resumePlacement, newest.isFinite, clock.isFinite {
                     let holdback = ctx.liveHoldback

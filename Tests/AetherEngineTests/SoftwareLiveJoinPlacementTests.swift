@@ -149,4 +149,51 @@ struct SoftwareLiveJoinPlacementTests {
         #expect(SoftwareLiveHoldback.continuous.resumeCatchUpSpanSeconds
                 == SoftwareLiveJoinPolicy.leadSeconds + SoftwareLiveJoinPolicy.minimumSkipSeconds)
     }
+
+    /// The burst is the buffer the server chose for this player: nothing of it is skipped, and nothing
+    /// is waited for.
+    @Test("a source that places the start is played from its first packet at once")
+    @MainActor func sourcePlacedStartIsTaken() {
+        let host = SoftwarePlaybackHost()
+        host.setLiveForTesting(true)
+        host.noteLiveEdge(1000)
+        host.noteLiveEdge(1012)
+        #expect(host.observeLiveJoin() == nil, "the burst is still settling")
+        host.liveSourcePlacesStart = true
+        #expect(host.observeLiveJoin() == .fromStart)
+    }
+
+    // MARK: - Sound and picture that part ways
+
+    @Test("a hole in the sound does not stop the picture that came meanwhile")
+    func soundHolePlaysOn() {
+        func action(audio: Double, newest: Double, clock: Double, rebuffering: Bool = false) -> AudioLookaheadPolicy.ClockAction {
+            AudioLookaheadPolicy.clockAction(
+                rebuffering: rebuffering,
+                lastFedAudioPTS: AudioLookaheadPolicy.fedUntil(audio: audio, newest: newest, clockSeconds: clock, atRingEnd: true),
+                clockSeconds: clock, atRingEnd: true, sourceEnded: false)
+        }
+        #expect(action(audio: 100, newest: 108, clock: 100) == .none, "8 s of picture lie ahead")
+        #expect(action(audio: 100, newest: 108, clock: 107.9) == .pauseForRebuffer, "both ran out")
+        #expect(action(audio: 100, newest: 100.4, clock: 100) == .pauseForRebuffer, "the source stopped sending")
+        #expect(action(audio: 100, newest: 110.5, clock: 108, rebuffering: true) == .resume)
+        #expect(action(audio: .nan, newest: 108, clock: 107.9) == .pauseForRebuffer, "a channel without sound")
+    }
+
+    @Test("sound that goes on without its picture is told from a hole in both")
+    func pictureLossIsNoticed() {
+        var loss = LivePictureLoss()
+        func sound(from start: Double, seconds: Double) -> Bool {
+            var lost = false
+            for i in 0..<Int(seconds / 0.03) { lost = loss.observe(pts: start + Double(i) * 0.03, isVideo: false) || lost }
+            return lost
+        }
+        #expect(!sound(from: 0, seconds: 20), "it never had one")
+        _ = loss.observe(pts: 20, isVideo: true)
+        #expect(!sound(from: 20, seconds: 2))
+        #expect(!sound(from: 60, seconds: 2), "a jump of the clock is not sound")
+        _ = loss.observe(pts: 62, isVideo: true)
+        #expect(!sound(from: 62, seconds: 4))
+        #expect(sound(from: 66, seconds: 2))
+    }
 }

@@ -1285,7 +1285,10 @@ extension AetherEngine {
         host.videoProcessingPlan = processingRebuild.plan; host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering; host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds); host.audioShaping = loadedOptions.audioShaping; host.audioBridgeMode = loadedOptions.audioBridgeMode
-        if isLive { host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds }
+        if isLive {
+            host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds
+            host.liveSourcePlacesStart = loadedOptions.liveSourcePlacesStart
+        }
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {
             host.liveDeliveryUnit = { [weak ingest] in SoftwareLiveHoldback.deliveryUnit(segmentDuration: ingest?.upstreamSegmentDurationSeconds, closedCadence: ingest?.closedLiveCadenceSeconds) }
             host.liveSourceEndedAtSeam = { [weak ingest] in ingest?.endedAtCarriageSeam ?? false }

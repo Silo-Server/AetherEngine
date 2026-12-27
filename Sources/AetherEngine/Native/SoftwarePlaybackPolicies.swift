@@ -151,6 +151,23 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
     }
 }
 
+/// A live source whose sound goes on without its picture: after a reconnect the picture can be a stream this session does not
+/// decode, and only a new load finds it.
+struct LivePictureLoss {
+    static let limitSeconds = 5.0
+    /// A longer step between two sound packets is a hole or a new clock, not sound.
+    static let longestStepSeconds = 0.5
+    private var hadPicture = false, soundAlone = 0.0, lastSound = Double.nan
+
+    mutating func observe(pts: Double, isVideo: Bool) -> Bool {
+        if isVideo { hadPicture = true; soundAlone = 0; lastSound = .nan; return false }
+        let step = pts - lastSound
+        if step > 0, step <= Self.longestStepSeconds { soundAlone += step }
+        lastSound = pts
+        return hadPicture && soundAlone >= Self.limitSeconds
+    }
+}
+
 // MARK: - Audio look-ahead & rebuffer policy (#107, AE#1025, AE#1121, AE#1168)
 
 enum AudioLookaheadPolicy {
@@ -160,6 +177,16 @@ enum AudioLookaheadPolicy {
 
     enum Verdict: Equatable { case feed, stop }
     enum ClockAction: Equatable { case none, pauseForRebuffer, resume }
+
+    /// How far a live session is fed when its sound has a hole or it has none: the picture that came meanwhile plays on, and
+    /// only a source that sends neither stops the clock.
+    static let soundHoleSeconds = 1.0
+    static func fedUntil(audio: Double, newest: Double, clockSeconds: Double, atRingEnd: Bool) -> Double {
+        guard atRingEnd, newest.isFinite else { return audio }
+        guard audio.isFinite else { return newest }
+        // Sound and picture arrive a little apart. Sound that ran out while seconds of picture lie ahead is missing.
+        return newest - Swift.max(audio, clockSeconds) > soundHoleSeconds ? newest : audio
+    }
 
     static func pauseArmOpens(wasOpen: Bool, lead: Double) -> Bool {
         wasOpen || lead >= rebufferResumeLeadSeconds || lead <= starvedLeadSeconds

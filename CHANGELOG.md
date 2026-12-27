@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Silo fork
 
+- **A live server can place the start.** With `liveSourcePlacesStart`, a raw live stream on the software path begins
+  at its first keyframe at once and keeps everything the server sent as buffer, also with a DVR window. A stall no
+  longer moves the session closer to the live edge.
+- **`startsWithFirstAudioTrack`** starts with the first audio track the container lists.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.
 - **A Matroska index can arrive in the first round trip.** Setting `trailingIndexPrefetchBytes` asks for

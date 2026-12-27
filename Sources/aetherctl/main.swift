@@ -99,6 +99,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.options.liveEdgeCushionSeconds = cli.double("--live-cushion")
     cfg.options.liveRebufferResumeSeconds = cli.double("--live-rebuffer-resume")
     cfg.options.liveJoinsAtPlaylistStart = cli.flag("--live-join-at-start")
+    cfg.options.liveSourcePlacesStart = cli.flag("--live-source-placed")
     cfg.options.dvrWindowSeconds = cli.double("--dvr-window")
     cfg.subsPick = cli.string("--subs")
     cfg.hostCalls = cli.string("--host-calls").map { $0.split(separator: ",").map(String.init) } ?? []
