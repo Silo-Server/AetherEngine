@@ -108,6 +108,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.seekPattern = cli.string("--seek-pattern").map { $0.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) } } ?? []
     cfg.seekCount = cli.int("--seek-count"); cfg.seekAfter = cli.int("--seek-after"); cfg.mallocCensus = cli.flag("--malloc-census")
     cfg.options.preferredDecodePath = cli.flag("--sw") ? .software : .automatic
+    cfg.options.softwarePathHardwareDecode = cli.flag("--sw-hardware")
     cfg.options.escalatesToSoftwarePath = !cli.flag("--no-sw-escalation")
     cfg.options.panelPresentsDolbyVision = cli.flag("--assert-dv")
 

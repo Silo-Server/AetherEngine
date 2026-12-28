@@ -1039,6 +1039,32 @@ final class SoftwarePlaybackHost {
         return SoftwareVideoDecoder()
     }
 
+    /// The decoder of a raw transport stream's HEVC, where the host asked for hardware on this path. Nil leaves it to
+    /// libavcodec: fields, Dolby Vision, parameter sets that are not complete, or a format VideoToolbox does not take.
+    private func annexBHEVCDecoder(stream: UnsafeMutablePointer<AVStream>) -> HardwareVideoDecoder? {
+        guard prefersVideoToolbox, let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_HEVC,
+              (configuredDVProfile ?? AetherEngine.dvProfile(stream: stream)) == nil,
+              codecpar.pointee.field_order == AV_FIELD_PROGRESSIVE || codecpar.pointee.field_order == AV_FIELD_UNKNOWN,
+              let bytes = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0,
+              let source = AnnexBHEVCFeed.make(
+                extradata: Array(UnsafeBufferPointer(start: bytes, count: Int(codecpar.pointee.extradata_size))),
+                width: codecpar.pointee.width, height: codecpar.pointee.height) else { return nil }
+        var described = avcodec_parameters_alloc()
+        defer { avcodec_parameters_free(&described) }
+        guard let described, avcodec_parameters_copy(described, codecpar) >= 0,
+              VideoConfigRecord.installExtradata(described, source.record),
+              VTCapabilityProbe.opensHardwareDecoder(codecpar: described) else { return nil }
+        let decoder = HardwareVideoDecoder()
+        decoder.annexBSource = source
+        decoder.onDecodeStuck = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, SoftwareReadAdmission.admitsSessionFailure(stopRequested: self.stopRequested) else { return }
+                self.publishFailure(PlaybackErrorInfo(kind: .softwarePipelineFailed, message: "Playback error: the video cannot be decoded"))
+            }
+        }
+        return decoder
+    }
+
     func upscaledFrameHandler(_ handler: @escaping DecodedFrameHandler, decoder: any VideoDecodingPipeline, frameRate: Double?) -> DecodedFrameHandler {
         frameUpscaler = nil; frameToneMapper = nil; framePipeline?.settle(); framePipeline = nil
         guard !Self.isDualLayer(decoder) else { return handler }
@@ -1153,6 +1179,9 @@ final class SoftwarePlaybackHost {
         } else if HardwareVideoDecoder.decodesAV1DolbyVision(stream: vStream) {
             videoDecoder.close(); videoDecoder = HardwareVideoDecoder()
             EngineLog.emitLazy("[SWHost] selected HardwareVideoDecoder (VT AV1, Dolby Vision 10.1 RPU attached) for codec_id=\(vCodecID)", category: .swPlayback)
+        } else if let hardware = annexBHEVCDecoder(stream: vStream) {
+            videoDecoder.close(); videoDecoder = hardware
+            EngineLog.emitLazy("[SWHost] selected HardwareVideoDecoder (VT, start codes converted) for codec_id=\(vCodecID)", category: .swPlayback)
         } else if !(videoDecoder is SoftwareVideoDecoder) {
             videoDecoder.close(); videoDecoder = SoftwareVideoDecoder()
             EngineLog.emitLazy("[SWHost] selected SoftwareVideoDecoder (libavcodec) for codec_id=\(vCodecID)", category: .swPlayback)
@@ -1221,15 +1250,18 @@ final class SoftwarePlaybackHost {
         let onFrame = upscaledFrameHandler(baseOnFrame, decoder: videoDecoder, frameRate: stagedFPS)
         Self.prepareForPlayback(videoDecoder)
 
-        if vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_VP9 {
+        if vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_VP9
+            || (videoDecoder as? HardwareVideoDecoder)?.annexBSource != nil {
             let opened = try VideoDecoderOpener.openPreferredOrFallback(
                 preferred: videoDecoder,
-                makeFallback: { () -> any VideoDecodingPipeline in let d = SoftwareVideoDecoder(); d.deinterlaceConfig = self.deinterlaceConfig; return d },
+                makeFallback: { () -> any VideoDecodingPipeline in
+                    let d = SoftwareVideoDecoder(); d.deinterlaceConfig = self.deinterlaceConfig; d.prefersVideoToolbox = self.prefersVideoToolbox; return d
+                },
                 stream: vStream, onFrame: onFrame)
             videoDecoder = opened.decoder
             renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: videoDecoder is HardwareVideoDecoder))
             if let reason = opened.preferredFailureDescription {
-                EngineLog.emitLazy("[SWHost] VP9 hardware open failed; using libavcodec: \(reason)", category: .swPlayback)
+                EngineLog.emitLazy("[SWHost] hardware open failed; using libavcodec: \(reason)", category: .swPlayback)
             }
         } else {
             try videoDecoder.open(stream: vStream, onFrame: onFrame)

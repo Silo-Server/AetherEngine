@@ -115,7 +115,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 
 ### Hardware decode for H.264 and HEVC
 
-H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, or Annex-B extradata without `LoadOptions.softwarePathHardwareDecode`), decode in `SoftwareVideoDecoder`. With the option on, HEVC with Annex-B extradata, which is every live MPEG-TS, is converted for `HardwareVideoDecoder` (`AnnexBHEVCFeed`) when it is progressive, has no Dolby Vision record and VideoToolbox takes it. The log says `[SWHost] selected HardwareVideoDecoder (VT, start codes converted)`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
 - A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
@@ -127,7 +127,7 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 - The hardware context decodes on one thread. The VideoToolbox hwaccel is not thread-safe, so libavcodec's frame threading would run it one frame at a time anyway, and each extra thread only adds a frame of delay and one more hardware surface in flight.
 - `[SWDecoder] VideoToolbox hwaccel did not open` says when the hardware context failed to open and the session runs on the CPU.
 
-The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
+The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there. Its hwaccel decodes one frame at a time and reached about 51 fps of a 2160p59.94 channel on an A12, which is why HEVC goes to `HardwareVideoDecoder` where it can.
 
 ### VideoToolbox output metadata
 

@@ -15,6 +15,13 @@ the public-API contract.
 - **A live server can place the start.** With `liveSourcePlacesStart`, a raw live stream on the software path begins
   at its first keyframe at once and keeps everything the server sent as buffer, also with a DVR window. A stall no
   longer moves the session closer to the live edge.
+- **A raw 4K HEVC channel plays at full speed with `softwarePathHardwareDecode`.** Its parameter sets come with start
+  codes, which `HardwareVideoDecoder` did not take, so every live transport stream went through libavcodec one frame at
+  a time, with a copy of each. An A12 Apple TV showed about 51 of 59.94 frames a second of 2160p and fell seconds
+  behind the sound. The stream is now converted on the way in. Closed captions and a change of parameter sets or size
+  still work, and 10-bit SDR is no longer decoded to 8 bits. Dolby Vision, interlaced and H.264 streams stay on libavcodec.
+- **The picture waits for a display switch that the host asked for.** With `displayCriteriaOwner = .host`, a switch that
+  began before the load was not seen as running, and a live start went on while the TV was still dark.
 - **`startsWithFirstAudioTrack`** starts with the first audio track the container lists.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.

@@ -22,6 +22,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         var onSessionLost: (@Sendable () -> Void)?
         var onKeyframeWhileLost: (@Sendable () -> Void)?
         var callbackFailures = 0
+        var failuresInRow = 0
+        var onDecodeStuck: (@Sendable () -> Void)?
         var callbackFailureSession: UInt64 = 0
     }
 
@@ -52,6 +54,16 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var framesDecoded: UInt64 { skipState.withLock { $0.framesDecoded } }
     var onSessionLost: (@Sendable () -> Void)? { get { skipState.withLock { $0.onSessionLost } } set { skipState.withLock { $0.onSessionLost = newValue } } }
     var onKeyframeWhileLost: (@Sendable () -> Void)? { get { skipState.withLock { $0.onKeyframeWhileLost } } set { skipState.withLock { $0.onKeyframeWhileLost = newValue } } }
+    /// Told once when nothing has decoded for `stuckFailures` frames in a row, through at least one key frame of a live channel.
+    var onDecodeStuck: (@Sendable () -> Void)? { get { skipState.withLock { $0.onDecodeStuck } } set { skipState.withLock { $0.onDecodeStuck = newValue } } }
+    static let stuckFailures = 300
+    private func noteFailure() {
+        let stuck = skipState.withLock { s -> (@Sendable () -> Void)? in
+            s.failuresInRow += 1
+            return s.failuresInRow == Self.stuckFailures ? s.onDecodeStuck : nil
+        }
+        stuck?()
+    }
     var callbackFailureCount: Int { skipState.withLock { $0.callbackFailures } }
     var feedEpoch: UInt64 { epochState.withLock { $0 } }
     func adoptFeedEpoch(_ epoch: UInt64) { epochState.withLock { $0 = epoch } }
@@ -95,6 +107,10 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var describedHDR10 = HDR10StaticMetadataSEI.Values.none
     private var sessionLost = false, awaitingKeyframe = false, droppedAwaitingKeyframe = 0
     private var decoderSpecification: NSDictionary?, pixelBufferAttributes: NSDictionary?
+    /// Set before `open` for a stream with start codes. Only the decode thread and `open` touch `annexB`; a flush asks for a restart.
+    var annexBSource: (feed: AnnexBHEVCFeed, record: [UInt8])?
+    private var annexB: AnnexBHEVCFeed?
+    private let annexBRestarts = OSAllocatedUnfairLock(initialState: false)
     private var propagatesHDRDisplayMetadata = true, refConBox: Unmanaged<RefConBox>?
 
     fileprivate final class RefConBox {
@@ -151,7 +167,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if codecpar.pointee.codec_id == AV_CODEC_ID_AV1, !Self.canDecodeAV1InHardware {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
-        let config = try VideoToolboxVideoFormat.make(stream: stream)
+        let config = try VideoToolboxVideoFormat.make(stream: stream, hevcRecord: annexBSource?.record)
+        annexB = annexBSource?.feed
         codecName = config.codecName; formatCodecType = config.codecType
         resolveStaticHDR10(codecpar: codecpar)
         describedHDR10 = staticHDR10State.withLock { $0.values }
@@ -272,6 +289,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 return false
             }
             session = fresh; beginSessionLocked(); sessionLost = false; awaitingKeyframe = true; droppedAwaitingKeyframe = 0
+            annexBRestarts.withLock { $0 = true }
             EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session rebuilt", category: .swPlayback)
             return true
         }
@@ -311,6 +329,53 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Decode, Flush & Close
 
     func decode(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64? = nil) {
+        guard annexB != nil else { return decodeSample(packet: packet, epoch: epoch) }
+        guard let data = packet.pointee.data, packet.pointee.size > 0 else { return }
+        // A packet from before a flush must not use up the restart that the flush asked for.
+        guard let restarts = sync({ () -> Bool? in
+            if let epoch, epoch != feedEpoch { return nil }
+            return annexBRestarts.withLock { let restarts = $0; $0 = false; return restarts }
+        }) else { return }
+        if restarts { annexB?.restart() }
+        if let onA53Captions {
+            let found = A53SEIParser.triplets(in: data, size: Int(packet.pointee.size), codec: .hevc, framing: .annexB)
+            for group in annexB?.takeCaptions(found, pts: packet.pointee.pts) ?? [] {
+                onA53Captions(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
+            }
+        }
+        guard case .sample(let bytes, let format)? = annexB?.take(
+            UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))) else { return }
+        if let format, !adoptHEVCFormat(format, epoch: epoch) { annexB?.formatWasRefused(); return }
+        // The packet may be kept for rewind, so its own bytes stay as they are.
+        var converted = av_packet_clone(packet)
+        defer { av_packet_free(&converted) }
+        guard let converted, AnnexBSampleConverter.replacePayload(converted, with: bytes) else { return }
+        decodeSample(packet: converted, epoch: epoch)
+    }
+
+    /// The stream goes on with other parameter sets, as at a cut to another encoder.
+    private func adoptHEVCFormat(_ format: AnnexBHEVCFeed.Format, epoch: UInt64?) -> Bool {
+        sync {
+            if let epoch, epoch != feedEpoch { return false }
+            guard let old = session, !sessionLost, let refConBox else { return false }
+            let extensions = NSMutableDictionary(dictionary: formatExtensions ?? [:])
+            extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = ["hvcC": Data(format.record)] as NSDictionary
+            // The HDR10 values were the old picture's. The key frame that brought the sets may bring its own.
+            extensions.removeObject(forKey: kCMFormatDescriptionExtension_MasteringDisplayColorVolume)
+            extensions.removeObject(forKey: kCMFormatDescriptionExtension_ContentLightLevelInfo)
+            guard replaceSessionLocked(
+                old: old, refCon: refConBox, width: format.width, height: format.height, extensions: extensions,
+                descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: format description failed (\($0))", category: .swPlayback) },
+                sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: session refused (\($0))", category: .swPlayback) }
+            ) else { return false }
+            describedHDR10 = .none
+            staticHDR10State.withLock { $0 = StaticHDR10State(keyFramesLeft: scansHDR10Plus ? HDR10StaticMetadataSEI.keyFramesToScan : 0) }
+            EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets, \(format.width)x\(format.height), session rebuilt", category: .swPlayback)
+            return true
+        }
+    }
+
+    private func decodeSample(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64?) {
         let isKey = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
         if isKey, let data = packet.pointee.data, packet.pointee.size > 0 {
             if streamCodecID == AV_CODEC_ID_VP9,
@@ -398,6 +463,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session invalidated by the system (\(decodeStatus)) at pts=\(packet.pointee.pts); dropping video until it is rebuilt", category: .swPlayback)
             onSessionLost?()
         } else if decodeStatus != noErr {
+            noteFailure()
             EngineLog.emitLazy("[HardwareVideoDecoder] decode error \(decodeStatus) at pts=\(packet.pointee.pts)", category: .swPlayback)
         }
     }
@@ -408,6 +474,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private func flush(bumpingEpoch: Bool) {
         let session = sync { () -> VTDecompressionSession? in
             if bumpingEpoch { epochState.withLock { $0 &+= 1 } }
+            annexBRestarts.withLock { $0 = true }
             return self.session
         }
         guard let session else { return }
@@ -505,7 +572,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     fileprivate func handleDecodedFrame(imageBuffer: CVImageBuffer, pts: CMTime, infoFlags: VTDecodeInfoFlags) {
         let (threshold, handler) = skipState.withLock { s -> (CMTime?, DecodedFrameHandler?) in
-            s.framesDecoded &+= 1; return (s.skipUntilPTS, s.onFrame)
+            s.framesDecoded &+= 1; s.failuresInRow = 0; return (s.skipUntilPTS, s.onFrame)
         }
         let hdr10Plus = scansHDR10Plus ? hdr10PlusState.withLock { $0.removeValue(forKey: HDR10PlusKey(pts)) } : nil
         let rpu = attachesAV1DolbyVisionRPU ? rpuTable.take(for: pts) : nil
@@ -526,6 +593,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     }
 
     func handleCallbackFailure(status: OSStatus, pts: CMTime, infoFlags: VTDecodeInfoFlags) {
+        noteFailure()
         let (count, session) = skipState.withLock { s -> (Int, UInt64) in
             s.callbackFailures += 1; return (s.callbackFailures, s.callbackFailureSession)
         }
