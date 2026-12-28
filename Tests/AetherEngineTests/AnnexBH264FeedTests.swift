@@ -21,6 +21,10 @@ struct AnnexBH264FeedTests {
         10811c19e258428748ca00000300000300000300000300000300fd81
         """])
     static let largeNext = units(["419a3b10affe384000000300001b30"])
+    /// The same without CABAC, 320x180. The second P picture refers to picture set 1, which comes right before it.
+    static let plain = units(["6764000cacb202833f3e0220000003002000000641e28549", "68cbc3cb22c0"])
+    static let plainIDR = units(["6588840bf262800199" + String(repeating: "39", count: 18) + "3" + String(repeating: "aeb", count: 110) + "c"])
+    static let plainNext = units(["419a3b017e03c6"]), otherSet = units(["6852f0f2c8b0"]), otherNext = units(["419913c219329805780f18"])
     /// Recovery point with `recovery_frame_cnt` 0, and an I slice that is no IDR: how many broadcasts begin a group.
     static let recovery: [UInt8] = [6, 6, 1, 0xC4, 0x80], intra: [UInt8] = [0x61, 0x88, 0x84, 0x55, 0x80]
 
@@ -54,13 +58,13 @@ struct AnnexBH264FeedTests {
     }
 
     @Test func onlyPicturesAbove1080pLeaveLibavcodec() {
-        func picks(_ codecID: AVCodecID, _ width: Int32, _ height: Int32) -> Bool {
+        func picks(_ codecID: AVCodecID, _ width: Int32, _ height: Int32, isLive: Bool = true) -> Bool {
             let sets = codecID == AV_CODEC_ID_H264 ? Self.small : AnnexBHEVCFeedTests.small
-            return SoftwarePlaybackHost.annexBSource(extradata: AnnexB.joined(sets), codecID: codecID, width: width, height: height) != nil
+            return SoftwarePlaybackHost.annexBSource(extradata: AnnexB.joined(sets), codecID: codecID, width: width, height: height, isLive: isLive) != nil
         }
         #expect(picks(AV_CODEC_ID_H264, 3840, 2160) && !picks(AV_CODEC_ID_H264, 1920, 1080) && !picks(AV_CODEC_ID_H264, 1920, 1088))
         #expect(picks(AV_CODEC_ID_HEVC, 3840, 2160) && picks(AV_CODEC_ID_HEVC, 1920, 1080))
-        #expect(!picks(AV_CODEC_ID_MPEG2VIDEO, 3840, 2160))
+        #expect(!picks(AV_CODEC_ID_MPEG2VIDEO, 3840, 2160) && !picks(AV_CODEC_ID_H264, 3840, 2160, isLive: false))
     }
 
     @Test func onlySlicesAndMessagesAreInTheSample() throws {
@@ -100,23 +104,33 @@ struct AnnexBH264FeedTests {
         #expect(take(&feed, Self.large + Self.largeIDR)?.format?.parameters?.width == 640, "a refused format is offered again")
     }
 
-    /// `small`'s picture set, as number 1 instead of 0: ue(1) is 010, and ue(0) is 1.
-    private static let secondPictureSet: [UInt8] = {
-        let bits = small[1].dropFirst().flatMap { byte in (0..<8).map { byte >> (7 - $0) & 1 } }
-        var moved: [UInt8] = [0, 1, 0] + bits.dropFirst()
-        while moved.count % 8 != 0 { moved.append(0) }
-        return [0x68] + stride(from: 0, to: moved.count, by: 8).map { at in moved[at..<at + 8].reduce(0) { $0 << 1 | $1 } }
-    }()
-
     @Test func pictureSetsCanComeAloneAndInAnyOrder() throws {
         var feed = try Self.made()
         #expect(take(&feed, Self.small + Self.smallIDR)?.format == nil)
-        #expect(take(&feed, [Self.secondPictureSet]) == nil, "sets without a picture are kept for the next one")
+        #expect(take(&feed, Self.otherSet) == nil, "sets without a picture are kept for the next one")
         let added = try #require(take(&feed, Self.smallNext)?.format)
         #expect(added.parameters == nil && added.record[5] & 0x1F == 1)
         #expect(added.record.count > (try #require(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small), width: 320, height: 180)).record.count))
-        #expect(take(&feed, [Self.small[0], Self.secondPictureSet, Self.small[1]] + Self.smallIDR)?.format == nil, "another order")
+        #expect(take(&feed, [Self.small[0], Self.otherSet[0], Self.small[1]] + Self.smallIDR)?.format == nil, "another order")
         #expect(take(&feed, Self.small + Self.smallIDR)?.format == nil, "one of them left out")
+    }
+
+    @Test func aSequenceSetSentAheadWaitsForItsPicture() throws {
+        var feed = try Self.made()
+        #expect(take(&feed, Self.small + Self.smallIDR) != nil)
+        // The size of `large` under the number in use: it holds from the next IDR.
+        #expect(take(&feed, [Self.large[0]]) == nil)
+        let going = try #require(take(&feed, Self.smallNext))
+        #expect(going.format == nil && !feed.waitsForKeyFrame)
+        #expect(take(&feed, Self.largeIDR)?.format?.parameters?.width == 640, "the picture set still holds")
+    }
+
+    @Test func setsWithNumbersThatDoNotExistAreLeftOut() throws {
+        var feed = try Self.made()
+        #expect(take(&feed, Self.small + Self.smallIDR) != nil)
+        // ue(256) is 00000000 1 00000001, and ue(255) is 00000000 1 00000000.
+        #expect(take(&feed, [[0x68, 0x00, 0x80, 0xC0, 0xC0]] + Self.smallNext)?.format == nil)
+        #expect(take(&feed, [[0x68, 0x00, 0x80, 0x40, 0xC0]] + Self.smallNext)?.format != nil)
     }
 
     @Test func anIDRBeforeTheStartInTimeIsAFreshStart() throws {
@@ -164,22 +178,22 @@ struct AnnexBH264FeedTests {
         parameters.pointee.codec_type = AVMEDIA_TYPE_VIDEO; parameters.pointee.codec_id = AV_CODEC_ID_H264
         parameters.pointee.width = 320; parameters.pointee.height = 180
         stream.pointee.time_base = AVRational(num: 1, den: 25)
-        #expect(VideoConfigRecord.installExtradata(parameters, AnnexB.joined(Self.small)))
+        #expect(VideoConfigRecord.installExtradata(parameters, AnnexB.joined(Self.plain)))
         let decoder = HardwareVideoDecoder(), sizes = Sizes()
-        decoder.annexBSource = try #require(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small), width: 320, height: 180))
+        decoder.annexBSource = try #require(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.plain), width: 320, height: 180))
         try decoder.open(stream: stream) { buffer, _, _ in sizes.add(CVPixelBufferGetWidth(buffer)) }
         defer { decoder.close() }
-        let pictures = [Self.small + Self.smallIDR, [Self.secondPictureSet] + Self.smallNext, Self.large + Self.largeIDR, Self.largeNext]
+        let pictures = [Self.plain + Self.plainIDR, Self.plainNext, Self.otherSet + Self.otherNext, Self.large + Self.largeIDR, Self.largeNext]
         for (i, picture) in pictures.enumerated() {
             var packet = av_packet_alloc()
             defer { av_packet_free(&packet) }
             let p = try #require(packet), data = AnnexB.joined(picture)
             try #require(av_new_packet(p, Int32(data.count)) == 0)
             data.withUnsafeBufferPointer { p.pointee.data.update(from: $0.baseAddress!, count: data.count) }
-            p.pointee.pts = Int64(i); p.pointee.dts = Int64(i); p.pointee.flags = i % 2 == 0 ? AV_PKT_FLAG_KEY : 0
+            p.pointee.pts = Int64(i); p.pointee.dts = Int64(i); p.pointee.flags = i == 0 || i == 3 ? AV_PKT_FLAG_KEY : 0
             decoder.decode(packet: p)
         }
         decoder.flush()
-        #expect(sizes.all == [320, 320, 640, 640])
+        #expect(sizes.all == [320, 320, 320, 640, 640] && decoder.callbackFailureCount == 0)
     }
 }

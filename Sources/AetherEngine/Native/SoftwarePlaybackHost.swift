@@ -1054,7 +1054,7 @@ final class SoftwarePlaybackHost {
         return SoftwareVideoDecoder()
     }
 
-    /// The decoder of a raw transport stream's HEVC, or its H.264 above 1080p, where the host asked for hardware on this path.
+    /// The decoder of a raw transport stream's HEVC, or a live one's H.264 above 1080p, where the host asked for hardware on this path.
     /// Nil leaves it to libavcodec: fields, Dolby Vision, parameter sets that are not complete, or a format VideoToolbox does not take.
     private func annexBDecoder(stream: UnsafeMutablePointer<AVStream>) -> HardwareVideoDecoder? {
         guard prefersVideoToolbox, let codecpar = stream.pointee.codecpar,
@@ -1063,7 +1063,7 @@ final class SoftwarePlaybackHost {
               let bytes = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0,
               let source = Self.annexBSource(
                 extradata: Array(UnsafeBufferPointer(start: bytes, count: Int(codecpar.pointee.extradata_size))),
-                codecID: codecpar.pointee.codec_id, width: codecpar.pointee.width, height: codecpar.pointee.height) else { return nil }
+                codecID: codecpar.pointee.codec_id, width: codecpar.pointee.width, height: codecpar.pointee.height, isLive: isLive) else { return nil }
         var described = avcodec_parameters_alloc()
         defer { avcodec_parameters_free(&described) }
         guard let described, avcodec_parameters_copy(described, codecpar) >= 0,
@@ -1080,10 +1080,11 @@ final class SoftwarePlaybackHost {
         return decoder
     }
 
-    nonisolated static func annexBSource(extradata: [UInt8], codecID: AVCodecID, width: Int32, height: Int32) -> (feed: any AnnexBFeed, record: [UInt8])? {
+    nonisolated static func annexBSource(extradata: [UInt8], codecID: AVCodecID, width: Int32, height: Int32, isLive: Bool) -> (feed: any AnnexBFeed, record: [UInt8])? {
         switch codecID {
         case AV_CODEC_ID_HEVC: AnnexBHEVCFeed.make(extradata: extradata, width: width, height: height).map { ($0.feed, $0.record) }
-        case AV_CODEC_ID_H264 where AnnexBH264Feed.isWorthIt(width: width, height: height):
+        // A recording that this decoder has to give up would come to the same place again.
+        case AV_CODEC_ID_H264 where isLive && AnnexBH264Feed.isWorthIt(width: width, height: height):
             AnnexBH264Feed.make(extradata: extradata, width: width, height: height).map { ($0.feed, $0.record) }
         default: nil
         }
