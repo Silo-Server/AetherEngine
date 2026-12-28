@@ -3001,7 +3001,7 @@ final class SoftwarePlaybackHost {
             guard EngineLog.isEnabled(category: .swPlayback) else { return }
             let message = "[SWDiag] clk=\(String(format: "%.2f", clock)) dclk=\(dclk.isFinite ? String(format: "%.2f", dclk) : "-") "
                 + "rate=\(String(format: "%.2f", self.audioOutput?.rate ?? 0)) aLead=\(lead.isFinite ? String(format: "%.2f", lead) : "-") "
-                + "aRend=\(self.audioOutput?.diagRendererState ?? "-") vLead=\(videoLead.map { String(format: "%.2f", $0) } ?? "-") "
+                + "aRend=\(self.audioOutput?.diagRendererState ?? "-") aOut=\(self.audioOutput?.diagLevel ?? "-") vLead=\(videoLead.map { String(format: "%.2f", $0) } ?? "-") "
                 + "parkedPkts=\(d.parked) rebuf=\(d.rebuffering ? "y" : "n") " + (d.sourceExhausted ? "eof=y " : "")
                 + "enq=+\(dEnq) disp=+\(dHanded) lost=\(cadence.lostBeforeLayer)(\(dLost >= 0 ? "+" : "")\(dLost)) "
                 + "skip=\(cadence.arrivalSkipped) dpts=\(spacing) layerDrop=\(dropped)(\(dDrop >= 0 ? "+" : "")\(dDrop)) "

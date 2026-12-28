@@ -22,6 +22,8 @@ the public-API contract.
   still work, and 10-bit SDR is no longer decoded to 8 bits. Dolby Vision, interlaced and H.264 streams stay on libavcodec.
 - **The picture waits for a display switch that the host asked for.** With `displayCriteriaOwner = .host`, a switch that
   began before the load was not seen as running, and a live start went on while the TV was still dark.
+- **The software path's log shows how loud the sound is.** `aOut=` in the `[SWDiag]` line tells a silent stream from
+  sound that is lost on its way to the TV.
 - **`startsWithFirstAudioTrack`** starts with the first audio track the container lists.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.

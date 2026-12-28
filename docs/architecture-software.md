@@ -658,6 +658,9 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - Per-packet generation checks, first-keyframe audio admission and the unarmed-video clock fallback still apply.
 - Sessions with a DVR or cushion feeder keep their separate route.
 - Standard `[SWDiag]` audio-lead and parked-depth reporting covers this path (AE#934).
+- `aOut=` in the same line is the loudest sample handed to the audio renderer since the last line and the renderer's
+  volume, as in `-14dB/1.00`. `silent` means the stream itself carries no sound. A level next to a silent TV means the
+  sound was lost after the renderer.
 - For both live and VOD, entering background audio-only mode retires parked video before evaluating the read gate (including a queue that was already full), and uses audio-renderer backpressure.
 
 ## Software VOD compressed packet cache
