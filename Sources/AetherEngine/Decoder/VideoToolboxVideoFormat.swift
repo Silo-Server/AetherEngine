@@ -18,13 +18,13 @@ enum VideoToolboxVideoFormat {
         }
     }
 
-    /// `hevcRecord` stands in for extradata that is not an `hvcC`.
-    static func make(stream: UnsafeMutablePointer<AVStream>, hevcRecord: [UInt8]? = nil) throws -> Configuration {
+    /// `record` stands in for extradata that is not an `hvcC` or `avcC`.
+    static func make(stream: UnsafeMutablePointer<AVStream>, record: [UInt8]? = nil) throws -> Configuration {
         guard let codecpar = stream.pointee.codecpar else { throw VideoDecoderError.noCodecParameters }
         switch codecpar.pointee.codec_id {
         case AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1:
             guard let ed = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0 else { throw VideoDecoderError.noExtradata }
-            if let hevcRecord { return hevc(record: hevcRecord, codecpar: codecpar) }
+            if let record { return hevc(record: record, codecpar: codecpar) }
             let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
             let ext = NSMutableDictionary(dictionary: [
                 kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: [isHEVC ? "hvcC" : "av1C": Data(bytes: ed, count: Int(codecpar.pointee.extradata_size))] as NSDictionary
@@ -48,6 +48,10 @@ enum VideoToolboxVideoFormat {
             addColor(codecpar: codecpar, to: ext)
             return Configuration(codecName: "VP9", codecType: kCMVideoCodecType_VP9, extensions: ext, bitDepth: Int(vp9.bitDepth))
 
+        case AV_CODEC_ID_H264:
+            guard let record else { throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue) }
+            return h264(record: record, codecpar: codecpar)
+
         default: throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
     }
@@ -61,6 +65,15 @@ enum VideoToolboxVideoFormat {
         let depth = max(Int(codecpar.pointee.bits_per_raw_sample), record.count > 17 ? 8 + Int(record[17] & 7) : 0)
         return Configuration(codecName: "HEVC", codecType: kCMVideoCodecType_HEVC, extensions: ext,
                              bitDepth: depth > 8 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8)
+    }
+
+    /// 8 bits: `AnnexBH264Feed` takes no other profile.
+    static func h264(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>) -> Configuration {
+        let ext = NSMutableDictionary(dictionary: [
+            kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: ["avcC": Data(record)] as NSDictionary
+        ])
+        addColor(codecpar: codecpar, to: ext)
+        return Configuration(codecName: "H.264", codecType: kCMVideoCodecType_H264, extensions: ext, bitDepth: 8)
     }
 
     private static func addColor(codecpar: UnsafeMutablePointer<AVCodecParameters>, to ext: NSMutableDictionary) {

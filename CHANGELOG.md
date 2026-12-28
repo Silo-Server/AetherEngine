@@ -21,7 +21,11 @@ the public-API contract.
   a time, with a copy of each. An A12 Apple TV showed about 51 of 59.94 frames a second of 2160p and fell seconds
   behind the sound. The stream is now converted on the way in. Closed captions and a change of parameter sets, size,
   depth or colour still work, and 10-bit SDR is no longer decoded to 8 bits. A picture that does not come back ends the
-  session. Dolby Vision, interlaced and H.264 streams stay on libavcodec.
+  session. Dolby Vision and interlaced streams stay on libavcodec.
+- **A raw 4K H.264 channel no longer drops pictures with `softwarePathHardwareDecode`.** An A12 Apple TV dropped 182 of
+  about 5,000 pictures of a 2160p50 channel, because libavcodec decoded them one at a time with a copy of each. They now
+  go straight to `HardwareVideoDecoder`, as HEVC does. H.264 up to 1080p, interlaced and 10-bit H.264 stay on libavcodec.
+  A stream that this route cannot show ends the session once, and decodes in libavcodec from the next load on.
 - **The picture waits for a display switch that the host asked for.** With `displayCriteriaOwner = .host`, a switch that
   began before the load was not seen as running, and a live start went on while the TV was still dark. This holds for
   both playback paths.

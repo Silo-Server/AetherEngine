@@ -15,6 +15,7 @@ enum H264SPS {
 
     static func dimensions(fromNAL nal: [UInt8]) -> (width: Int, height: Int)? { parse(fromNAL: nal).map { ($0.width, $0.height) } }
     static func frameMbsOnly(fromNAL nal: [UInt8]) -> Bool? { parse(fromNAL: nal)?.frameMbsOnly }
+    static func isProgressive8Bit420(fromNAL nal: [UInt8]) -> Bool { parse(fromNAL: nal).map { $0.frameMbsOnly && $0.is8Bit420 } ?? false }
     static func decoderSignature(fromNAL nal: [UInt8]) -> [UInt8]? { parse(fromNAL: nal)?.signature }
     static func sliceContext(fromNAL nal: [UInt8]) -> SliceContext? { parse(fromNAL: nal)?.slice }
 
@@ -30,21 +31,22 @@ enum H264SPS {
         return extradata.withUnsafeBufferPointer { extractSPSandPPS(fromAnnexB: $0)?.sps }
     }
 
-    private static func parse(fromNAL nal: [UInt8]) -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext)? {
+    private static func parse(fromNAL nal: [UInt8]) -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext, is8Bit420: Bool)? {
         guard nal.count > 1, (nal[0] & 0x1F) == 7 else { return nil }
-        return nal.withUnsafeBufferPointer { buf -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext)? in
-            RBSP.withUnescaped(buf.baseAddress! + 1, count: buf.count - 1) { rbsp -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext)? in
+        return nal.withUnsafeBufferPointer { buf -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext, is8Bit420: Bool)? in
+            RBSP.withUnescaped(buf.baseAddress! + 1, count: buf.count - 1) { rbsp -> (width: Int, height: Int, frameMbsOnly: Bool, signature: [UInt8], slice: SliceContext, is8Bit420: Bool)? in
                 var r = CoreBitReader(rbsp)
                 guard let profileIdc = r.u(8), r.skip(16), r.ue() != nil else { return nil }
                 let coreStart = r.bitPosition
 
-                var chromaFormatIdc = 1, separateColourPlane = false
+                var chromaFormatIdc = 1, separateColourPlane = false, is8Bit420 = true
                 switch profileIdc {
                 case 44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244:
                     guard let cf = r.ue() else { return nil }
                     chromaFormatIdc = cf
                     if cf == 3 { separateColourPlane = r.flag() == true }
-                    guard r.ue() != nil, r.ue() != nil else { return nil }
+                    guard let lumaDepthMinus8 = r.ue(), let chromaDepthMinus8 = r.ue() else { return nil }
+                    is8Bit420 = cf == 1 && lumaDepthMinus8 == 0 && chromaDepthMinus8 == 0
                     _ = r.flag()
                     if r.flag() == true {
                         for i in 0..<(chromaFormatIdc != 3 ? 8 : 12) where r.flag() == true { skipScalingList(&r, size: i < 6 ? 16 : 64) }
@@ -82,7 +84,7 @@ enum H264SPS {
                 while rem >= 8 { guard let byte = core.u(8) else { return nil }; signature.append(UInt8(byte)); rem -= 8 }
                 if rem > 0 { guard let tail = core.u(rem) else { return nil }; signature.append(UInt8(tail << (8 - rem))) }
                 return (width, height, frameMbsOnly, signature,
-                        SliceContext(separateColourPlane: separateColourPlane, log2MaxFrameNum: log2MaxFrameNumMinus4 + 4, frameMbsOnly: frameMbsOnly))
+                        SliceContext(separateColourPlane: separateColourPlane, log2MaxFrameNum: log2MaxFrameNumMinus4 + 4, frameMbsOnly: frameMbsOnly), is8Bit420)
             } ?? nil
         }
     }
@@ -99,14 +101,26 @@ enum H264SPS {
         return (sps != nil && pps != nil) ? (sps!, pps!) : nil
     }
 
+    struct PictureStart {
+        fileprivate(set) var isIDR = false, isIntra = false
+        /// `recovery_frame_cnt` of its recovery point: 0 is a whole picture, more a stream that refreshes a part of each.
+        fileprivate(set) var recoveryFrames: Int?
+        var isEntry: Bool { isIDR || (isIntra && recoveryFrames == 0) }
+    }
+
     /// AE#627: IDR slice or all-I/SI picture behind a recovery point SEI with `recovery_frame_cnt == 0`.
-    static func isRandomAccessEntry(fromAnnexB data: UnsafeBufferPointer<UInt8>) -> Bool {
-        guard let base = data.baseAddress else { return false }
-        var isIDR = false, recoversHere = false, sawSlice = false, allIntra = true, badSlice = false
+    static func isRandomAccessEntry(fromAnnexB data: UnsafeBufferPointer<UInt8>) -> Bool { pictureStart(fromAnnexB: data).isEntry }
+
+    static func pictureStart(fromAnnexB data: UnsafeBufferPointer<UInt8>) -> PictureStart {
+        guard let base = data.baseAddress else { return PictureStart() }
+        var picture = PictureStart(), sawSlice = false, allIntra = true
         AnnexB.forEachNALUnit(base, count: data.count) { _, range in
             let start = range.lowerBound, end = range.upperBound
             switch data[start] & 0x1F {
-            case 5: isIDR = true; return false
+            case 5:
+                // Only the header is left of it.
+                guard range.count > 1 else { return true }
+                picture.isIDR = true; return false
             case 1:
                 sawSlice = true
                 let ok = RBSP.withUnescaped(base + start + 1, count: min(end, start + 17) - (start + 1)) { head -> Bool in
@@ -115,16 +129,16 @@ enum H264SPS {
                     if t % 5 != 2 && t % 5 != 4 { allIntra = false }
                     return true
                 } ?? false
-                if !ok { badSlice = true; return false }
+                if !ok { allIntra = false; return false }
             case 6:
-                if (RBSP.withUnescaped(base + start + 1, count: end - (start + 1)) { recoveryFrameCount(seiRBSP: $0) } ?? nil) == 0 {
-                    recoversHere = true
-                }
+                let count = RBSP.withUnescaped(base + start + 1, count: end - (start + 1)) { recoveryFrameCount(seiRBSP: $0) } ?? nil
+                if let count { picture.recoveryFrames = min(count, picture.recoveryFrames ?? count) }
             default: break
             }
             return true
         }
-        return isIDR || (!badSlice && recoversHere && sawSlice && allIntra)
+        picture.isIntra = sawSlice && allIntra
+        return picture
     }
 
     static func recoveryFrameCount(seiRBSP rbsp: [UInt8]) -> Int? { rbsp.withUnsafeBufferPointer { recoveryFrameCount(seiRBSP: $0) } }

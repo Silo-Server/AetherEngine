@@ -115,7 +115,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 
 ### Hardware decode for H.264 and HEVC
 
-H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, or Annex-B extradata without `LoadOptions.softwarePathHardwareDecode`), decode in `SoftwareVideoDecoder`. With the option on, HEVC with Annex-B extradata, which is every live MPEG-TS, is converted for `HardwareVideoDecoder` (`AnnexBHEVCFeed`) when it is progressive, has no Dolby Vision record and VideoToolbox takes it. The log says `[SWHost] selected HardwareVideoDecoder (VT, start codes converted)`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, or Annex-B extradata without `LoadOptions.softwarePathHardwareDecode`), decode in `SoftwareVideoDecoder`. With the option on, HEVC with Annex-B extradata, which is every live MPEG-TS, is converted for `HardwareVideoDecoder` (`AnnexBHEVCFeed`) when it is progressive, has no Dolby Vision record and VideoToolbox takes it. Live progressive 8-bit 4:2:0 H.264 above 1080p takes the same way (`AnnexBH264Feed`). The log says `[SWHost] selected HardwareVideoDecoder (VT, start codes converted)`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
 - A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
@@ -127,13 +127,15 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 - The hardware context decodes on one thread. The VideoToolbox hwaccel is not thread-safe, so libavcodec's frame threading would run it one frame at a time anyway, and each extra thread only adds a frame of delay and one more hardware surface in flight.
 - `[SWDecoder] VideoToolbox hwaccel did not open` says when the hardware context failed to open and the session runs on the CPU.
 
-The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there. Its hwaccel decodes one frame at a time and reached about 51 fps of a 2160p59.94 channel on an A12, which is why HEVC goes to `HardwareVideoDecoder` where it can.
+The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there. Its hwaccel decodes one frame at a time and reached about 51 fps of a 2160p59.94 channel on an A12, which is why HEVC goes to `HardwareVideoDecoder` where it can. A 2160p50 H.264 channel fell behind there too: 182 pictures came too late in 103 s. At 1080p59.94 the hwaccel keeps up, so H.264 up to 1080p stays with it.
 
-**HEVC with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
+**HEVC and H.264 with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
 
-- Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out.
+- Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out. For H.264 a key frame is an IDR, or an I picture with a recovery point of 0 frames.
+- Some H.264 streams never send one: they refresh only a part of each picture, or their I pictures carry no recovery point. While the route waits for a key frame, the session ends at the first partial refresh, or with three such I pictures among 300 pictures. A cut to interlaced, 10-bit or colourless H.264 ends it too.
+- An H.264 stream that this route gave up, for whatever reason, decodes in libavcodec from the next load on. The engine knows it by its sequence parameter sets and remembers the last 64 until the app quits. Another channel with the same sets then takes libavcodec too.
 - Closed captions are put in the order the pictures are shown.
-- New parameter sets in the stream rebuild the session. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
+- New parameter sets in the stream rebuild the session. An H.264 picture parameter set alone does not: the session goes on with it. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
 - A picture that does not come back ends the session with `softwarePipelineFailed`, so the host can load again. That is after 300 pictures in a row that failed or were held back, with at least two key frames among them, or after 1,200 pictures without two key frames.
 
 ### VideoToolbox output metadata
@@ -154,7 +156,7 @@ The risk this accepts: later frames could decode from composed pixels, which wou
 
 - from the container first (`mdcv` / `clli` boxes, Matroska colour metadata, both arrive as `codecpar` side data);
 - then from the SEI in the `hvcC` (x265 writes it there), or the metadata OBUs in the `av1C`;
-- then from the first 3 key frames: the SEI for HEVC, the metadata OBUs (`HDR_MDCV`, `HDR_CLL`) for hardware AV1. This decoder opens no H.264, and VP9 has no in-band HDR10 metadata. Frames before the values are found go out without them.
+- then from the first 3 key frames: the SEI for HEVC, the metadata OBUs (`HDR_MDCV`, `HDR_CLL`) for hardware AV1. H.264 on this decoder is 8-bit SDR and is not scanned, and VP9 has no in-band HDR10 metadata. Frames before the values are found go out without them.
 
 AV1's content light level has Core Video's layout. Its mastering display does not (red first, 0.16 fixed point chromaticity, 24.8 and 18.14 fixed point luminance), so it is converted.
 

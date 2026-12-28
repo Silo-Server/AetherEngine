@@ -893,6 +893,15 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("comes back within 5 s of the other, which went on", try documentation())
     }
 
+    func testRefusedH264StreamsMatchDocumentation() throws {
+        XCTAssertEqual(AnnexBH264Feed.refusedLimit, 64)
+        XCTAssertEqual(AnnexBH264Feed.unmarkedLimit, 3)
+        XCTAssertEqual(AnnexBH264Feed.unmarkedPatience, 300)
+        let docs = try documentation()
+        assertDocumented("remembers the last 64 until the app quits", docs)
+        assertDocumented("with three such I pictures among 300 pictures", docs)
+    }
+
     func testDecodeFailureRunMatchesDocumentation() throws {
         XCTAssertEqual(DecodeFailureRun.limit, 300)
         XCTAssertEqual(DecodeFailureRun.keyFrames, 2)

@@ -21,8 +21,8 @@ struct AnnexBHEVCFeedTests {
     private static func made() throws -> AnnexBHEVCFeed { try #require(AnnexBHEVCFeed.make(extradata: annexB(small), width: 320, height: 180)).feed }
 
     /// The sample's NAL unit types and whether it brought another format; nil when it was skipped.
-    private func take(_ feed: inout AnnexBHEVCFeed, _ nals: [[UInt8]]) -> (types: [UInt8], format: AnnexBHEVCFeed.Format?)? {
-        guard case .sample(let bytes, let format) = Self.annexB(nals).withUnsafeBufferPointer({ feed.take($0) }) else { return nil }
+    private func take(_ feed: inout AnnexBHEVCFeed, _ nals: [[UInt8]]) -> (types: [UInt8], format: AnnexBFormat?)? {
+        guard case .sample(let bytes, let format) = Self.annexB(nals).withUnsafeBufferPointer({ feed.take($0, pts: .min) }) else { return nil }
         var types: [UInt8] = [], at = 0
         while at + 4 < bytes.count {
             let count = bytes[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }
@@ -63,7 +63,7 @@ struct AnnexBHEVCFeedTests {
         #expect(take(&feed, Self.small + [Self.picture(19)])?.format == nil)
         let changed = take(&feed, Self.large + [Self.picture(19)])?.format
         // The size is what is shown: 368 lines are coded.
-        let shown = try #require(changed).parameters
+        let shown = try #require(changed?.parameters)
         #expect(shown.width == 640 && shown.height == 360 && changed?.record.first == 1)
         #expect(take(&feed, Self.large + [Self.picture(19)])?.format == nil)
         #expect(take(&feed, Self.large + Self.large + [Self.picture(19)])?.format == nil, "the same sets twice are no change")
@@ -75,7 +75,7 @@ struct AnnexBHEVCFeedTests {
         #expect(take(&feed, Self.large + [Self.picture(19)])?.format != nil)
         feed.formatWasRefused()
         #expect(take(&feed, [Self.picture(1)]) == nil)
-        #expect(take(&feed, Self.large + [Self.picture(19)])?.format?.parameters.width == 640)
+        #expect(take(&feed, Self.large + [Self.picture(19)])?.format?.parameters?.width == 640)
     }
 
     @Test func leadingPicturesAreLeftOutWhereTheSequenceBegins() throws {
@@ -96,13 +96,13 @@ struct AnnexBHEVCFeedTests {
         for group in 0..<6 {
             for at in [4, 2, 1, 3] {
                 let pts = Int64(group * 4 + at)
-                shown += feed.takeCaptions(pts % 2 == 0 ? caption(UInt8(pts)) : [], pts: pts).map(\.pts)
+                shown += feed.captionOrder.take(pts % 2 == 0 ? caption(UInt8(pts)) : [], pts: pts).map(\.pts)
             }
         }
         #expect(shown == Array(stride(from: 2, through: 16, by: 2)))
-        #expect(feed.takeCaptions(caption(1), pts: .min).isEmpty)
-        #expect(feed.drainCaptions().map(\.pts) == [18, 20, 22, 24], "the end of the stream brings the rest")
+        #expect(feed.captionOrder.take(caption(1), pts: .min).isEmpty)
+        #expect(feed.captionOrder.drain().map(\.pts) == [18, 20, 22, 24], "the end of the stream brings the rest")
         feed.restart()
-        #expect(feed.takeCaptions(caption(1), pts: 1).isEmpty)
+        #expect(feed.captionOrder.take(caption(1), pts: 1).isEmpty)
     }
 }
