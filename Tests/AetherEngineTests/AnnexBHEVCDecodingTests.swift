@@ -115,17 +115,20 @@ struct AnnexBHEVCDecodingTests {
 
     @Test("parameter sets that name no colour are read as when a stream opens")
     func untaggedSets() {
-        func color(tenBit: Bool, before: AVColorTransferCharacteristic, height: Int32) -> AVColorTransferCharacteristic {
+        func color(tenBit: Bool, assumed: AVColorTransferCharacteristic?, height: Int32) -> AVColorTransferCharacteristic {
             var codecpar = avcodec_parameters_alloc()
             defer { avcodec_parameters_free(&codecpar) }
             codecpar!.pointee.width = height * 16 / 9; codecpar!.pointee.height = height
-            HardwareVideoDecoder.resolveUntaggedColor(codecpar!, tenBit: tenBit, before: ColorDescription(
-                primaries: AVCOL_PRI_BT2020, transfer: before, matrix: AVCOL_SPC_BT2020_NCL, range: AVCOL_RANGE_MPEG))
+            HardwareVideoDecoder.resolveUntaggedColor(codecpar!, tenBit: tenBit, assumedHDR: assumed.map {
+                ColorDescription(primaries: AVCOL_PRI_BT2020, transfer: $0, matrix: AVCOL_SPC_BT2020_NCL, range: AVCOL_RANGE_MPEG)
+            })
             return codecpar!.pointee.color_trc
         }
-        #expect(color(tenBit: true, before: AVCOL_TRC_SMPTE2084, height: 2160) == AVCOL_TRC_SMPTE2084)
-        #expect(color(tenBit: false, before: AVCOL_TRC_SMPTE2084, height: 1080) == AVCOL_TRC_UNSPECIFIED)
-        #expect(color(tenBit: false, before: AVCOL_TRC_BT709, height: 576) == AVCOL_TRC_SMPTE170M)
+        #expect(color(tenBit: true, assumed: AVCOL_TRC_SMPTE2084, height: 2160) == AVCOL_TRC_SMPTE2084)
+        #expect(color(tenBit: true, assumed: nil, height: 2160) == AVCOL_TRC_UNSPECIFIED, "HDR that the picture before named is not this one's")
+        #expect(color(tenBit: false, assumed: AVCOL_TRC_SMPTE2084, height: 1080) == AVCOL_TRC_UNSPECIFIED)
+        #expect(color(tenBit: false, assumed: nil, height: 576) == AVCOL_TRC_SMPTE170M)
+        #expect(AnnexBHEVCFeed.namesColor(extradata: Self.hdr))
     }
 
     #if DEBUG

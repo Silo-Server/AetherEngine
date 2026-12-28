@@ -16,6 +16,9 @@ struct LiveTimelineFold: Sendable {
 
     static let thresholdSeconds = 10.0
     static let adoptToleranceSeconds = 1.0
+    /// A stream that comes back this close to the other one, which went on, had a hole. A clock that jumped is
+    /// `thresholdSeconds` or more away.
+    static let holeToleranceSeconds = 5.0
     static let loggedSeamCap = 40
 
     private struct Track {
@@ -60,6 +63,7 @@ struct LiveTimelineFold: Sendable {
             if delta > 0 { track.interval = delta }
             return nil
         }
+        if track.offset == other.offset, abs(rawSeconds - other.previousRaw) < Self.holeToleranceSeconds { return nil }
         let estimate = track.offset + (rawSeconds - (track.previousRaw + track.interval))
         let adopted = !other.previousRaw.isNaN && abs(estimate - other.offset) < Self.adoptToleranceSeconds
         track.offset = adopted ? other.offset : estimate

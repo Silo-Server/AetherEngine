@@ -145,6 +145,12 @@ struct AnnexBHEVCFeed {
         return parameters
     }
 
+    /// False for sets that do not say what colour the picture has, or cannot be read.
+    static func namesColor(extradata: [UInt8]) -> Bool {
+        let sets = VideoConfigRecord.splitAnnexBNALs(extradata).filter { isParameterSet(type($0)) }
+        return parameters(of: sets)?.withCodecpar { ColorDescription(codecpar: $0).isNamed } ?? false
+    }
+
     /// Some broadcasters name HLG only in a message beside the picture. The demuxer looks for it when the stream opens (AE#839).
     private static func nameHiddenHLG(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, keyFrame: UnsafeBufferPointer<UInt8>) {
         guard let base = keyFrame.baseAddress, AlternativeTransferSEI.declaredTransferMayHideHLG(

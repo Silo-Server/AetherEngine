@@ -223,5 +223,7 @@ struct SoftwareLiveJoinPlacementTests {
         loss.notePicture()
         #expect(!sound(from: 362, seconds: 4, tracks: [0, -0.6, 0.01]), "tracks beside one another count once")
         #expect(sound(from: 366, seconds: 2, tracks: [0, -0.6]), "also when they arrive apart")
+        loss.notePicture()
+        #expect(!(0..<40).contains { loss.noteSound(stream: 0, pts: 400 + Double($0 % 2) / 2) }, "times that go back and forth are half a second of sound")
     }
 }

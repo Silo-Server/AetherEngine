@@ -888,6 +888,11 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("10 pictures less than 1 s apart", docs)
     }
 
+    func testTimelineHoleToleranceMatchesDocumentation() throws {
+        XCTAssertEqual(LiveTimelineFold.holeToleranceSeconds, 5)
+        assertDocumented("comes back within 5 s of the other, which went on", try documentation())
+    }
+
     func testDecodeFailureRunMatchesDocumentation() throws {
         XCTAssertEqual(DecodeFailureRun.limit, 300)
         XCTAssertEqual(DecodeFailureRun.keyFrames, 2)

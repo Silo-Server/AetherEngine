@@ -27,6 +27,8 @@ the public-API contract.
   both playback paths.
 - **The software path's log shows how loud the sound is.** `aOut=` in the `[SWDiag]` line tells a silent stream from
   sound that is lost on its way to the TV.
+- **Sound that was away for ten seconds or more comes back in time on the software path.** A live stream's hole was taken
+  for a jump of its clock, so the sound stayed behind the picture by the length of the hole.
 - **`startsWithFirstAudioTrack`** starts with the first audio track the container lists.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.

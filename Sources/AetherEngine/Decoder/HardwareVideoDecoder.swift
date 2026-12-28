@@ -124,6 +124,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// Set before `open` for a stream with start codes. Only the decode thread and `open` touch `annexB`; a flush asks for a restart.
     var annexBSource: (feed: AnnexBHEVCFeed, record: [UInt8])?
     private var annexB: AnnexBHEVCFeed?
+    /// The colour the host had assumed for a stream that names none (`untaggedVideoColor`).
+    private var assumedHDR: ColorDescription?
     private let annexBRestarts = OSAllocatedUnfairLock(initialState: false)
     private var propagatesHDRDisplayMetadata = true, refConBox: Unmanaged<RefConBox>?
 
@@ -183,6 +185,11 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         let config = try VideoToolboxVideoFormat.make(stream: stream, hevcRecord: annexBSource?.record)
         annexB = annexBSource?.feed
+        assumedHDR = nil
+        if annexB != nil, ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc), let ed = codecpar.pointee.extradata,
+           !AnnexBHEVCFeed.namesColor(extradata: Array(UnsafeBufferPointer(start: ed, count: Int(codecpar.pointee.extradata_size)))) {
+            assumedHDR = ColorDescription(codecpar: codecpar)
+        }
         codecName = config.codecName; formatCodecType = config.codecType
         resolveStaticHDR10(codecpar: codecpar)
         describedHDR10 = staticHDR10State.withLock { $0.values }
@@ -398,13 +405,11 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         onA53Captions?(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
     }
 
-    /// For sets that name no colour, as the demuxer does when a stream opens. HDR that was assumed for the picture before
-    /// (`untaggedVideoColor`) goes on, unless the new one has 8 bits.
-    static func resolveUntaggedColor(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, tenBit: Bool, before: ColorDescription) {
+    /// For sets that name no colour, as the demuxer does when a stream opens. HDR that the host assumes is for 10 bits only.
+    static func resolveUntaggedColor(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, tenBit: Bool, assumedHDR: ColorDescription?) {
         let named = ColorDescription(codecpar: codecpar)
-        guard named.primaries == AVCOL_PRI_UNSPECIFIED, named.transfer == AVCOL_TRC_UNSPECIFIED, named.matrix == AVCOL_SPC_UNSPECIFIED,
-              let color = tenBit && ColorAttachments.isHDRTransfer(before.transfer) ? before
-                : ColorDescription.standardDefinitionGuess(for: named, width: codecpar.pointee.width, height: codecpar.pointee.height) else { return }
+        guard !named.isNamed, let color = (tenBit ? assumedHDR : nil)
+                ?? ColorDescription.standardDefinitionGuess(for: named, width: codecpar.pointee.width, height: codecpar.pointee.height) else { return }
         codecpar.pointee.color_primaries = color.primaries; codecpar.pointee.color_trc = color.transfer
         codecpar.pointee.color_space = color.matrix; codecpar.pointee.color_range = color.range
     }
@@ -418,7 +423,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     }
     private func adoptHEVCFormat(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>, epoch: UInt64?) -> FormatAdoption {
         let newW = codecpar.pointee.width, newH = codecpar.pointee.height
-        Self.resolveUntaggedColor(codecpar, tenBit: record.count > 17 && record[17] & 7 > 0, before: streamColor)
+        Self.resolveUntaggedColor(codecpar, tenBit: record.count > 17 && record[17] & 7 > 0, assumedHDR: assumedHDR)
         let config = VideoToolboxVideoFormat.hevc(record: record, codecpar: codecpar)
         return sync {
             if let epoch, epoch != feedEpoch { return .stale }

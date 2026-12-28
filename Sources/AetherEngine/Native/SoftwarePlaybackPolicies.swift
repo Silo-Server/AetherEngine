@@ -174,7 +174,9 @@ struct LivePictureLoss {
         var track = tracks[stream] ?? (newest: pts, alone: 0)
         let step = pts - track.newest
         if step > 0, step <= Self.longestStepSeconds { track.alone += step }
-        track.newest = pts; tracks[stream] = track
+        // Packets can come a little out of order. A step back that is longer is a new clock.
+        if !(step <= 0 && step >= -Self.longestStepSeconds) { track.newest = pts }
+        tracks[stream] = track
         return picturesInFlow >= Self.movingPictures && track.alone >= Self.limitSeconds
     }
 }

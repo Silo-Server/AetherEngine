@@ -149,6 +149,8 @@ struct ColorDescription: Equatable {
     init(frame: UnsafePointer<AVFrame>) { let f = frame.pointee; self.init(primaries: f.color_primaries, transfer: f.color_trc, matrix: f.colorspace, range: f.color_range) }
     init(codecpar: UnsafePointer<AVCodecParameters>) { let p = codecpar.pointee; self.init(primaries: p.color_primaries, transfer: p.color_trc, matrix: p.color_space, range: p.color_range) }
 
+    var isNamed: Bool { primaries != AVCOL_PRI_UNSPECIFIED || transfer != AVCOL_TRC_UNSPECIFIED || matrix != AVCOL_SPC_UNSPECIFIED }
+
     static func resolved(bitstream b: ColorDescription, container c: ColorDescription) -> ColorDescription {
         ColorDescription(primaries: b.primaries == AVCOL_PRI_UNSPECIFIED ? c.primaries : b.primaries,
                          transfer: b.transfer == AVCOL_TRC_UNSPECIFIED ? c.transfer : b.transfer,
