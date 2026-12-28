@@ -208,7 +208,7 @@ struct SoftwareLiveJoinPlacementTests {
         func sound(from start: Double, seconds: Double, tracks: [Double] = [0]) -> Bool {
             var lost = false
             for i in 0..<Int(seconds / 0.03) {
-                for apart in tracks { lost = loss.noteSound(pts: start + Double(i) * 0.03 + apart) || lost }
+                for (stream, apart) in tracks.enumerated() { lost = loss.noteSound(stream: Int32(stream), pts: start + Double(i) * 0.03 + apart) || lost }
             }
             return lost
         }
@@ -221,7 +221,7 @@ struct SoftwareLiveJoinPlacementTests {
         #expect(!sound(from: 300, seconds: 2))
         #expect(!sound(from: 360, seconds: 2), "a jump of the clock is not sound")
         loss.notePicture()
-        #expect(!sound(from: 362, seconds: 4, tracks: [0, -0.02, 0.01]), "tracks beside one another count once")
-        #expect(sound(from: 366, seconds: 2))
+        #expect(!sound(from: 362, seconds: 4, tracks: [0, -0.6, 0.01]), "tracks beside one another count once")
+        #expect(sound(from: 366, seconds: 2, tracks: [0, -0.6]), "also when they arrive apart")
     }
 }

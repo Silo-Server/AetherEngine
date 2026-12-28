@@ -18,6 +18,8 @@ struct DecodeFailureRun {
 
     mutating func noteDecoded() { failures = 0; keyFramesTried = 0 }
     mutating func noteKeyFrame() { keyFramesTried += 1 }
+    /// A seek or a new session. Pictures that were only held back for a key frame say nothing about the ones after it.
+    mutating func noteRestart() { if keyFramesTried == 0 { failures = 0 } }
     /// True once, when the run has become too long.
     mutating func noteFailure() -> Bool {
         failures += 1
@@ -311,6 +313,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             }
             session = fresh; beginSessionLocked(); sessionLost = false; awaitingKeyframe = true; droppedAwaitingKeyframe = 0
             annexBRestarts.withLock { $0 = true }
+            skipState.withLock { $0.failures.noteRestart() }
             EngineLog.emitLazy("[HardwareVideoDecoder] AE#739 session rebuilt", category: .swPlayback)
             return true
         }
@@ -395,6 +398,17 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         onA53Captions?(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
     }
 
+    /// For sets that name no colour, as the demuxer does when a stream opens. HDR that was assumed for the picture before
+    /// (`untaggedVideoColor`) goes on, unless the new one has 8 bits.
+    static func resolveUntaggedColor(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, tenBit: Bool, before: ColorDescription) {
+        let named = ColorDescription(codecpar: codecpar)
+        guard named.primaries == AVCOL_PRI_UNSPECIFIED, named.transfer == AVCOL_TRC_UNSPECIFIED, named.matrix == AVCOL_SPC_UNSPECIFIED,
+              let color = tenBit && ColorAttachments.isHDRTransfer(before.transfer) ? before
+                : ColorDescription.standardDefinitionGuess(for: named, width: codecpar.pointee.width, height: codecpar.pointee.height) else { return }
+        codecpar.pointee.color_primaries = color.primaries; codecpar.pointee.color_trc = color.transfer
+        codecpar.pointee.color_space = color.matrix; codecpar.pointee.color_range = color.range
+    }
+
     private enum FormatAdoption { case adopted, stale, sessionLost, refused }
 
     /// The stream goes on with other parameter sets, as at a cut to another encoder. The new picture can differ in all that
@@ -404,6 +418,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     }
     private func adoptHEVCFormat(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>, epoch: UInt64?) -> FormatAdoption {
         let newW = codecpar.pointee.width, newH = codecpar.pointee.height
+        Self.resolveUntaggedColor(codecpar, tenBit: record.count > 17 && record[17] & 7 > 0, before: streamColor)
         let config = VideoToolboxVideoFormat.hevc(record: record, codecpar: codecpar)
         return sync {
             if let epoch, epoch != feedEpoch { return .stale }
@@ -418,7 +433,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: session refused (\($0))", category: .swPlayback) }
             ) else { pixelBufferAttributes = oldAttributes; return .refused }
             // The old session has given its last frame, so no callback reads these now.
-            adoptColor(codecpar)
+            adoptColor(codecpar); streamProfile = codecpar.pointee.profile; reportedPixelBufferType = 0
             pixelAspectRatio = Self.resolvePixelAspectRatio(
                 bitstream: codecpar.pointee.sample_aspect_ratio, container: AVRational(num: 0, den: 1), width: newW, height: newH)
             describedHDR10 = .none
@@ -529,6 +544,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let session = sync { () -> VTDecompressionSession? in
             if bumpingEpoch { epochState.withLock { $0 &+= 1 } }
             annexBRestarts.withLock { $0 = true }
+            skipState.withLock { $0.failures.noteRestart() }
             return self.session
         }
         guard let session else { return }

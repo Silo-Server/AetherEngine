@@ -81,6 +81,7 @@ struct AnnexBHEVCFeed {
         let sequence = Self.sequenceSets(in: sets)
         if !sequence.isEmpty, sequence != sequenceSets, let parameters = Self.parameters(of: sets),
            let record = Self.record(of: sets, width: parameters.width, height: parameters.height) {
+            parameters.withCodecpar { Self.nameHiddenHLG($0, keyFrame: data) }
             sequenceSets = sequence; format = Format(record: record, parameters: parameters)
             // The new session has none of the pictures before either.
             skipsLeading = !Self.isIDR(picture)
@@ -142,6 +143,15 @@ struct AnnexBHEVCFeed {
         guard avcodec_open2(context, codec, nil) >= 0, parameters.withCodecpar({ avcodec_parameters_from_context($0, context) }) >= 0,
               (16...8192).contains(parameters.width), (16...8192).contains(parameters.height) else { return nil }
         return parameters
+    }
+
+    /// Some broadcasters name HLG only in a message beside the picture. The demuxer looks for it when the stream opens (AE#839).
+    private static func nameHiddenHLG(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, keyFrame: UnsafeBufferPointer<UInt8>) {
+        guard let base = keyFrame.baseAddress, AlternativeTransferSEI.declaredTransferMayHideHLG(
+                codecID: AV_CODEC_ID_HEVC, primaries: codecpar.pointee.color_primaries, transfer: codecpar.pointee.color_trc),
+              AlternativeTransferSEI.preferredTransfer(in: base, size: keyFrame.count, codec: .hevc, framing: .annexB)
+                == AlternativeTransferSEI.hlgTransfer else { return }
+        codecpar.pointee.color_trc = AVCOL_TRC_ARIB_STD_B67
     }
 
     private static func annexB(_ sets: [[UInt8]]) -> [UInt8] { sets.flatMap { [0, 0, 0, 1] + $0 } }

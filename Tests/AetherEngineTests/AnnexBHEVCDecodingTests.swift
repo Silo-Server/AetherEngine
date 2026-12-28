@@ -24,6 +24,13 @@ struct AnnexBHEVCDecodingTests {
         0300000300092800000300000300000300000300000300000300000300000300de80000000010201d0097e10c61099badb80fa9d167af4
         0c55b01dd0d3620193c30022200000c9800005f4
         """)
+    /// 640x360 10-bit BT.2020 that names no HDR transfer in its parameter sets, as some HLG broadcasts do.
+    private static let bt2020 = bytes("""
+        0000000140010c01ffff02200000030090000003000003003f9598090000000142010102200000030090000003000003003fa005020169
+        365959a4932bc05a848704820000030002000003003c10000000014401c172b462400000012801af084c59358c5cf929e39b2affa1a9ac
+        23205b0bb33000000cf8a90dc806e8e74800000300000d48930f34e0000003000003001010870000030000030000030020e00000030000
+        0300000300092800000300000300000300000300000300000300000300000300de80
+        """)
     private static let sdrKeySize = 140, hdrKeySize = 200
 
     private static func bytes(_ hex: String) -> [UInt8] {
@@ -92,6 +99,35 @@ struct AnnexBHEVCDecodingTests {
         }
     }
 
+    /// AE#839, for a picture that comes later than the first.
+    @Test("a cut to HLG that only a message beside the picture names is shown as HLG", .enabled(if: hasHardware))
+    func cutToHiddenHLG() throws {
+        try opened { decoder, frames in
+            let slice = try #require(Self.bt2020.indices.dropLast(5).first { Array(Self.bt2020[$0..<$0 + 5]) == [0, 0, 1, 0x28, 1] })
+            let message: [UInt8] = [0, 0, 1, 0x4E, 0x01, 0x93, 0x01, 0x12, 0x80]
+            try decode(Array(Self.sdr.prefix(Self.sdrKeySize)), key: true, pts: 0, by: decoder)
+            try decode(Self.bt2020[..<slice] + message + Self.bt2020[slice...], key: true, pts: 1, by: decoder)
+            decoder.flush()
+            #expect(frames.all.map(\.width) == [320, 640])
+            #expect(frames.all.last?.transfer == kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
+        }
+    }
+
+    @Test("parameter sets that name no colour are read as when a stream opens")
+    func untaggedSets() {
+        func color(tenBit: Bool, before: AVColorTransferCharacteristic, height: Int32) -> AVColorTransferCharacteristic {
+            var codecpar = avcodec_parameters_alloc()
+            defer { avcodec_parameters_free(&codecpar) }
+            codecpar!.pointee.width = height * 16 / 9; codecpar!.pointee.height = height
+            HardwareVideoDecoder.resolveUntaggedColor(codecpar!, tenBit: tenBit, before: ColorDescription(
+                primaries: AVCOL_PRI_BT2020, transfer: before, matrix: AVCOL_SPC_BT2020_NCL, range: AVCOL_RANGE_MPEG))
+            return codecpar!.pointee.color_trc
+        }
+        #expect(color(tenBit: true, before: AVCOL_TRC_SMPTE2084, height: 2160) == AVCOL_TRC_SMPTE2084)
+        #expect(color(tenBit: false, before: AVCOL_TRC_SMPTE2084, height: 1080) == AVCOL_TRC_UNSPECIFIED)
+        #expect(color(tenBit: false, before: AVCOL_TRC_BT709, height: 576) == AVCOL_TRC_SMPTE170M)
+    }
+
     #if DEBUG
     /// Without the report the session is never rebuilt, and every later key frame brings the new sets again.
     @Test("other parameter sets while the session is lost still ask for the rebuild", .enabled(if: hasHardware))
@@ -150,5 +186,11 @@ struct AnnexBHEVCDecodingTests {
         #expect(fail(DecodeFailureRun.limit - 1) == 0)
         run.noteDecoded()
         #expect(fail(DecodeFailureRun.limit) == 0, "a picture in between starts the count again")
+        run = DecodeFailureRun()
+        for _ in 0..<3 { #expect(fail(DecodeFailureRun.limitWithoutKeyFrames - 1) == 0, "seeks that each wait for a key frame"); run.noteRestart() }
+        run.noteKeyFrame(); run.noteKeyFrame()
+        #expect(fail(DecodeFailureRun.limit - 1) == 0)
+        run.noteRestart()
+        #expect(fail(1) == 1, "a decoder that fails on key frames is not healed by a new session")
     }
 }

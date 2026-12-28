@@ -133,7 +133,7 @@ The option is off by default: it trades a CPU decode the device can keep up with
 
 - Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out.
 - Closed captions are put in the order the pictures are shown.
-- New parameter sets in the stream rebuild the session. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them.
+- New parameter sets in the stream rebuild the session. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
 - A picture that does not come back ends the session with `softwarePipelineFailed`, so the host can load again. That is after 300 pictures in a row that failed or were held back, with at least two key frames among them, or after 1,200 pictures without two key frames.
 
 ### VideoToolbox output metadata
@@ -625,7 +625,7 @@ After a reconnect, a live source can send packets again that the engine already 
 
 ### A start the server places
 
-With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window.
+With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. After a longer pause it goes on at the oldest keyframe the ring still has. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
 
 Two more rules apply, because such a stream comes straight from the provider:
 

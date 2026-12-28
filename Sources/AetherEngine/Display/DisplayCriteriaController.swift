@@ -491,7 +491,7 @@ final class DisplayCriteriaController {
         switch observed {
         case .settled where gateSnapshot.startIsCarried:
             // It can have been the switch before the host's, whose own is about to start.
-            gateSnapshot.startedAt = nil
+            gateSnapshot.startedAt = nil; gateSnapshot.startIsCarried = false
             Self.log("a switch from before the load ended before the gate opened; looking for one that follows it")
         case .settled(let before, let measured):
             let s = Self.timingSuffix(startSignal: .preGateObserved, stage1Ms: 0, totalMs: elapsed(), startBeforeGateMs: before, switchMs: measured)
@@ -502,10 +502,14 @@ final class DisplayCriteriaController {
             let watchEntry = DispatchTime.now(), watchFrom = gateSnapshot.endedAt ?? watchEntry.uptimeNanoseconds
             let suffix = Self.timingSuffix(startSignal: .preGateObserved, stage1Ms: 0, totalMs: 0, startBeforeGateMs: before, switchMs: measured)
             watch: while true {
-                switch Self.endedSwitchFlagWatch(
-                    elapsedMs: Self.elapsedMs(fromNanos: watchFrom, toNanos: DispatchTime.now().uptimeNanoseconds),
+                let sinceEndMs = Self.elapsedMs(fromNanos: watchFrom, toNanos: DispatchTime.now().uptimeNanoseconds)
+                let verdict = Self.endedSwitchFlagWatch(
+                    elapsedMs: sinceEndMs,
                     newStart: observation.hasNewStart(since: gateSnapshot), switchInProgress: dm.isDisplayModeSwitchInProgress,
-                    panelAtRequestedRate: panelRelation().reachesRequestedRate) {
+                    panelAtRequestedRate: panelRelation().reachesRequestedRate)
+                // The one that ended can be the switch before the host's.
+                let mayBeFollowed = gateSnapshot.startIsCarried && verdict != .followOnStart && sinceEndMs < StartGrace.brief.budgetMs
+                switch mayBeFollowed ? nil : verdict {
                 case .followOnStart:
                     Self.log("#1067: a follow-on switch started \(elapsed(watchEntry))ms after the gate opened on an ended one (\(suffix)); waiting for its end")
                     break watch

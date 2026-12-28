@@ -160,19 +160,22 @@ struct LivePictureLoss {
     /// Pictures that follow one another within a second make it a moving picture. A radio channel's still can come every
     /// ten seconds, and its sound alone is no loss.
     static let movingPictures = 10, movingStepSeconds = 1.0
-    private var picturesInFlow = 0, soundAlone = 0.0, newestSound = Double.nan
+    private var picturesInFlow = 0
+    /// By sound track, because the one that plays can be another than the first, and tracks can arrive far apart.
+    private var tracks: [Int32: (newest: Double, alone: Double)] = [:]
+    private var soundAlone: Double { tracks.values.map(\.alone).max() ?? 0 }
 
     mutating func notePicture() {
         if picturesInFlow < Self.movingPictures { picturesInFlow = soundAlone < Self.movingStepSeconds ? picturesInFlow + 1 : 1 }
-        soundAlone = 0
+        for track in tracks.keys { tracks[track]?.alone = 0 }
     }
-    /// Of any sound track: the one that plays can be another than the first. True when the picture is lost.
-    mutating func noteSound(pts: Double) -> Bool {
-        let step = pts - newestSound
-        if step > 0, step <= Self.longestStepSeconds { soundAlone += step }
-        // Tracks arrive a little apart. A step back that is longer is a new clock.
-        if !(step <= 0 && step >= -Self.longestStepSeconds) { newestSound = pts }
-        return picturesInFlow >= Self.movingPictures && soundAlone >= Self.limitSeconds
+    /// True when the picture is lost.
+    mutating func noteSound(stream: Int32, pts: Double) -> Bool {
+        var track = tracks[stream] ?? (newest: pts, alone: 0)
+        let step = pts - track.newest
+        if step > 0, step <= Self.longestStepSeconds { track.alone += step }
+        track.newest = pts; tracks[stream] = track
+        return picturesInFlow >= Self.movingPictures && track.alone >= Self.limitSeconds
     }
 }
 
