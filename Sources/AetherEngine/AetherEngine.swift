@@ -2112,6 +2112,7 @@ public final class AetherEngine: ObservableObject {
         FFmpegLogBridge.install()
         FFmpegRuntimeCheck.logOnce()
         setupLifecycleObservers()
+        displayCriteria.watchSwitches()
         SessionDirectoryLiveness.scheduleSweepAtLoad()
     }
 
@@ -3499,7 +3500,8 @@ public final class AetherEngine: ObservableObject {
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
                             formatKnown: probeOpened, effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary || options.awaitsInboundCriteriaWrite),
-                        settleCap: options.isLive ? .standard : .awaitObservedEnd,
+                        // A host that writes the criteria itself has the picture wait for the TV.
+                        settleCap: options.isLive && options.effectiveDisplayCriteriaOwner != .host ? .standard : .awaitObservedEnd,
                         creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate,
                         isCurrent: { self.loadGeneration == gen })
                 }

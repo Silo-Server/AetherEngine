@@ -278,6 +278,11 @@ final class DisplayCriteriaController {
         return next
     }
     /// Requires both start and end to settle (end alone may belong to a prior reset); `switchInProgress` may only veto.
+    /// A start without an end this long ago lost its end, or the panel never tells it.
+    nonisolated static func switchMayBeRunning(startedAtNanos: UInt64?, endedAtNanos: UInt64?, nowNanos: UInt64) -> Bool {
+        guard let started = startedAtNanos, endedAtNanos.map({ $0 < started }) ?? true else { return false }
+        return elapsedMs(fromNanos: started, toNanos: nowNanos) < observedEndCapMs
+    }
     nonisolated static func observedSwitch(startedAtNanos: UInt64?, endedAtNanos: UInt64?,
                                            gateEntryNanos: UInt64, switchInProgress: Bool) -> ObservedSwitch {
         guard let started = startedAtNanos else { return .none }
@@ -407,7 +412,10 @@ final class DisplayCriteriaController {
         return isHDR ? .willSwitch : .applied
     }
 
-    func armSwitchObservation() { if resolveWindow() != nil { observation.arm() } }
+    /// For criteria the host writes, which it does before the load. The switch can have started by then.
+    func armSwitchObservation() { if resolveWindow() != nil { observation.arm(keepingRunning: true) } }
+    /// Hears of a switch that starts before the first load.
+    func watchSwitches() { observation.watch() }
     /// A sampler already running goes on for its new owner, and only the owner ends it by token.
     @discardableResult
     func beginPreWriteCadence() -> Int {
@@ -754,6 +762,7 @@ final class DisplayCriteriaController {
         preWriteRelation = nil; return .applied
     }
     func armSwitchObservation() {}
+    func watchSwitches() {}
     @discardableResult func beginPreWriteCadence() -> Int { preWriteCadenceToken &+= 1; return preWriteCadenceToken }
     func endPreWriteCadence(token: Int? = nil) {}
     func observedSwitchIsRunning() -> Bool { false }
@@ -782,10 +791,22 @@ private final class SwitchObservation: @unchecked Sendable {
 
     private let lock = NSLock()
     private var state = Snapshot()
+    /// Of any switch, also from before the last `arm`.
+    private var latestStart: UInt64?, latestEnd: UInt64?
+    private var carriesStart = false
     private var tokens: [NSObjectProtocol] = []
     /// `object: nil` is load-bearing: tvOS posts both notifications from `AVSharedDisplayManager`, not `window.avDisplayManager`.
-    func arm() {
-        guard lock.withLock({ () -> Bool in state = Snapshot(generation: state.generation + 1); return tokens.isEmpty }) else { return }
+    func arm(keepingRunning: Bool = false) {
+        lock.withLock {
+            let running = keepingRunning && DisplayCriteriaController.switchMayBeRunning(
+                startedAtNanos: latestStart, endedAtNanos: latestEnd, nowNanos: DispatchTime.now().uptimeNanoseconds)
+            carriesStart = running
+            state = Snapshot(startedAt: running ? latestStart : nil, startCount: running ? 1 : 0, generation: state.generation + 1)
+        }
+        watch()
+    }
+    func watch() {
+        guard lock.withLock({ tokens.isEmpty }) else { return }
         let pairs: [(Notification.Name, Bool)] = [(.AVDisplayManagerModeSwitchStart, true), (.AVDisplayManagerModeSwitchEnd, false)]
         let registered = pairs.map { name, isStart in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.record(isStart: isStart) }
@@ -795,8 +816,12 @@ private final class SwitchObservation: @unchecked Sendable {
     private func record(isStart: Bool) {
         let now = DispatchTime.now().uptimeNanoseconds
         lock.withLock {
-            if isStart { state.startedAt = state.startedAt ?? now; state.startCount += 1 }
-            else { state.endedAt = now; state.endCount += 1 }
+            if isStart {
+                // The switch from before the load is over, and this is the one to wait for.
+                if carriesStart, state.endedAt != nil { state.startedAt = nil; state.endedAt = nil; carriesStart = false }
+                state.startedAt = state.startedAt ?? now; state.startCount += 1; latestStart = now
+            }
+            else { state.endedAt = now; state.endCount += 1; latestEnd = now }
         }
     }
     func snapshot() -> Snapshot { lock.withLock { state } }
