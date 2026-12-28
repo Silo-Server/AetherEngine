@@ -97,6 +97,15 @@ struct LiveTimelineFoldTests {
         }
     }
 
+    @Test("a clock that goes back beside a stream that stopped there is still a jump")
+    func aStepBackIsNeverAHole() {
+        var fold = LiveTimelineFold()
+        fold.observe(.audio, rawSeconds: 10)
+        for i in 0...600 { fold.observe(.video, rawSeconds: 10 + Double(i) / 30) }
+        #expect(fold.observe(.video, rawSeconds: 10)?.adopted == false)
+        #expect(abs(10 - fold.offsetSeconds(for: .video) - 30.03) < 0.1)
+    }
+
     @Test("jumps under the threshold are content, not seams")
     func smallJumpsAreLeftAlone() {
         var fold = LiveTimelineFold()

@@ -2405,8 +2405,9 @@ final class SoftwarePlaybackHost {
             if feedsSoundAlone(), pkt.isVideo { videoAwaitsKeyframe = true; picturesSkipped = 0 }
             if feedsSoundAlone() || videoAwaitsKeyframe {
                 // No picture paces the cursor here, so it stays behind the sound that `pumpAudio` has fed. Past it, how far the
-                // sound is fed would no longer be known, and the clock would pause for it.
-                guard !hasSound || cursor < ctx.audioLookahead.current else {
+                // sound is fed would no longer be known, and the clock would pause for it. A clock that has not started is
+                // left to the picture: the sound can be one that never decodes.
+                guard !hasSound || cursor < ctx.audioLookahead.current || (!ctx.clockArmed && !feedsSoundAlone()) else {
                     ctx.waitOnce(timeout: 0.1) { ctx.feederMayRun && ctx.seekGeneration == generation }
                     return true
                 }

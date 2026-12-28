@@ -63,7 +63,7 @@ struct LiveTimelineFold: Sendable {
             if delta > 0 { track.interval = delta }
             return nil
         }
-        if track.offset == other.offset, abs(rawSeconds - other.previousRaw) < Self.holeToleranceSeconds { return nil }
+        if delta > 0, track.offset == other.offset, abs(rawSeconds - other.previousRaw) < Self.holeToleranceSeconds { return nil }
         let estimate = track.offset + (rawSeconds - (track.previousRaw + track.interval))
         let adopted = !other.previousRaw.isNaN && abs(estimate - other.offset) < Self.adoptToleranceSeconds
         track.offset = adopted ? other.offset : estimate
