@@ -1536,13 +1536,14 @@ The dialogue WAV must carry the 440 Hz tone and none of the 220 Hz one.
 
 Verifies SW-path background audio (the iOS keepalive) headless on macOS, where the `UIApplication` background lifecycle that normally drives it does not exist. The flag and counters are exposed through DEBUG-only engine hooks, so this command is not available in a Release build.
 
-**Usage:** `aetherctl bgaudio [--fg N] [--bg N] [--lose-session] <url>`
+**Usage:** `aetherctl bgaudio [--fg N] [--bg N] [--lose-session] [--live-source-placed] <url>`
 
 | Flag | Meaning | Default |
 |---|---|---|
 | `--fg N` | Foreground seconds. | 3 |
 | `--bg N` | Background seconds. | 6 |
 | `--lose-session` | Invalidates the VideoToolbox session as an iOS screen lock does (AE#739). | off |
+| `--live-source-placed` | Loads the URL as a raw live stream with `liveSourcePlacesStart` and hardware decoding, on the software path. | off |
 
 **What it does.** Loads a software-routed source through the full engine, plays a foreground baseline, switches the SW host into background-audio-only, then returns to foreground. Each tick reports the audio clock, the SW video-frame count and the process memory footprint, and the run ends with a verdict. A healthy run shows:
 

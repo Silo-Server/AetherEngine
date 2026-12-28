@@ -411,7 +411,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard !named.isNamed, let color = (tenBit ? assumedHDR : nil)
                 ?? ColorDescription.standardDefinitionGuess(for: named, width: codecpar.pointee.width, height: codecpar.pointee.height) else { return }
         codecpar.pointee.color_primaries = color.primaries; codecpar.pointee.color_trc = color.transfer
-        codecpar.pointee.color_space = color.matrix; codecpar.pointee.color_range = color.range
+        codecpar.pointee.color_space = color.matrix
+        if named.range == AVCOL_RANGE_UNSPECIFIED { codecpar.pointee.color_range = color.range }
     }
 
     private enum FormatAdoption { case adopted, stale, sessionLost, refused }

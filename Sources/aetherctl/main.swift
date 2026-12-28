@@ -348,8 +348,8 @@ case "seektest":
     let throttleKbps = cli.int("--throttle-kbps"), url = cli.requireURL(subcommand: "seektest")
     applyThrottleIfSet(throttleKbps); exit(runSeekTest(url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settle, skipStep: step, tolerance: tolerance))
 case "bgaudio":
-    let fg = cli.double("--fg", in: 0...maxRunSeconds) ?? 3.0, bg = cli.double("--bg", in: 0...maxRunSeconds) ?? 6.0, lose = cli.flag("--lose-session")
-    exit(runBackgroundAudio(url: cli.requireURL(subcommand: "bgaudio", usage: "aetherctl bgaudio [--fg N] [--bg N] [--lose-session] <url>"), fgSeconds: fg, bgSeconds: bg, loseSession: lose))
+    let fg = cli.double("--fg", in: 0...maxRunSeconds) ?? 3.0, bg = cli.double("--bg", in: 0...maxRunSeconds) ?? 6.0, lose = cli.flag("--lose-session"), placed = cli.flag("--live-source-placed")
+    exit(runBackgroundAudio(url: cli.requireURL(subcommand: "bgaudio", usage: "aetherctl bgaudio [--fg N] [--bg N] [--lose-session] [--live-source-placed] <url>"), fgSeconds: fg, bgSeconds: bg, loseSession: lose, liveSourcePlaced: placed))
 case "smbtest":
     let reads = cli.int("--reads", in: 0...1_000_000) ?? 64
     cli.rejectStrayFlags(subcommand: "smbtest"); exit(runSMBTest(rawURL: cli.takePositional(subcommand: "smbtest", label: "<smb-url>"), reads: reads))

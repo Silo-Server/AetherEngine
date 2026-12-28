@@ -2400,17 +2400,21 @@ final class SoftwarePlaybackHost {
                 return true
             }
 
-            if ctx.feedsSoundAloneInBackground, audio.decoder != nil, audio.streamIndex >= 0 {
-                // No picture paces the cursor here, so it stays behind the sound that `pumpAudio` has fed.
-                if pkt.isVideo { videoAwaitsKeyframe = true; picturesSkipped = 0 }
-                if cursor < ctx.audioLookahead.current { advanceCursor(cursor) }
-                else { ctx.waitOnce(timeout: 0.1) { ctx.feederMayRun && ctx.feedsSoundAloneInBackground && ctx.seekGeneration == generation } }
-                return true
-            }
-            if pkt.isVideo, videoAwaitsKeyframe {
-                picturesSkipped += 1
-                // A stream that sends none is left to the decoder, which tells when nothing decodes.
-                guard pkt.isKeyframe || picturesSkipped > DecodeFailureRun.limitWithoutKeyFrames else { advanceCursor(cursor); return true }
+            let hasSound = audio.decoder != nil && audio.streamIndex >= 0
+            func feedsSoundAlone() -> Bool { hasSound && ctx.feedsSoundAloneInBackground }
+            if feedsSoundAlone(), pkt.isVideo { videoAwaitsKeyframe = true; picturesSkipped = 0 }
+            if feedsSoundAlone() || videoAwaitsKeyframe {
+                // No picture paces the cursor here, so it stays behind the sound that `pumpAudio` has fed. Past it, how far the
+                // sound is fed would no longer be known, and the clock would pause for it.
+                guard !hasSound || cursor < ctx.audioLookahead.current else {
+                    ctx.waitOnce(timeout: 0.1) { ctx.feederMayRun && ctx.seekGeneration == generation }
+                    return true
+                }
+                // A stream that sends no keyframe is left to the decoder, which tells when nothing decodes.
+                guard pkt.isVideo, !feedsSoundAlone(), pkt.isKeyframe || picturesSkipped >= DecodeFailureRun.limitWithoutKeyFrames else {
+                    if pkt.isVideo { picturesSkipped += 1 }
+                    advanceCursor(cursor); return true
+                }
                 videoAwaitsKeyframe = false
             }
 
@@ -2418,7 +2422,7 @@ final class SoftwarePlaybackHost {
                 var nextAudioPump = ProcessInfo.processInfo.systemUptime + 0.1
                 func videoGateBlocked() -> Bool {
                     !ctx.renderer.mayEnqueueVideoFrame(ptsSeconds: pkt.pts, clockSeconds: ctx.audioOutput?.currentTimeSeconds ?? .nan, clockArmed: ctx.clockArmed)
-                        && !ctx.stopRequested && ctx.feederMayRun && !ctx.feedsSoundAloneInBackground
+                        && !ctx.stopRequested && ctx.feederMayRun && !feedsSoundAlone()
                         && ctx.seekGeneration == generation && readCursor() == cursor && cursor >= ring.seqBounds.first
                 }
                 while videoGateBlocked() {
@@ -2440,7 +2444,7 @@ final class SoftwarePlaybackHost {
                 }
                 ctx.videoReadySignal.disarm()
                 if ctx.stopRequested { return false }
-                if !ctx.feederMayRun || ctx.feedsSoundAloneInBackground || ctx.seekGeneration != generation || readCursor() != cursor || cursor < ring.seqBounds.first { return true }
+                if !ctx.feederMayRun || feedsSoundAlone() || ctx.seekGeneration != generation || readCursor() != cursor || cursor < ring.seqBounds.first { return true }
             } else if cursor < ctx.audioLookahead.current { advanceCursor(cursor); return true }
 
             // Read before the checks: a seek in between flushes the decoder, which then refuses this packet.
