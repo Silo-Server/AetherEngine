@@ -271,6 +271,11 @@ public struct LoadOptions: Sendable, Equatable {
     public var liveRebufferResumeSeconds: Double? = nil
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     public var liveJoinsAtPlaylistStart: Bool = false
+    /// The server already chose where a raw live stream begins, some seconds behind live. On the software path the session starts there at once
+    /// and plays on from where it stalled, instead of settling the connect burst and moving closer to the edge.
+    public var liveSourcePlacesStart: Bool = false
+    /// Start with the first audio track the container lists, not the one that looks best. For a host whose server chose the stream by that track.
+    public var startsWithFirstAudioTrack: Bool = false
     /// Whether `play()` may move a behind-live playhead by itself.
     public var clampsLiveResumeToWindow: Bool = true
     /// AVPlayer item from the remote URL directly: no demuxer probe, no loopback.

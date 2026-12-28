@@ -86,6 +86,26 @@ struct LiveTimelineFoldTests {
         #expect(fold.offsetSeconds(for: .audio) == offset)
     }
 
+    @Test("a stream that was away and comes back beside the other one had a hole, not a new clock",
+          arguments: [LiveTimelineFold.Stream.audio, .video])
+    func aHoleIsNotASeam(away: LiveTimelineFold.Stream) {
+        for lag in [-0.7, 0, 1.5] {
+            let packets = Self.readOrder(until: 40, audioLagSeconds: lag).filter { $0.stream != away || !(8..<27).contains($0.raw) }
+            let result = Self.fold(packets)
+            #expect(result.seams.isEmpty)
+            #expect(result.audio.last.map { abs($0 - 40) < 0.1 } == true && result.video.last.map { abs($0 - 40) < 0.1 } == true)
+        }
+    }
+
+    @Test("a clock that goes back beside a stream that stopped there is still a jump")
+    func aStepBackIsNeverAHole() {
+        var fold = LiveTimelineFold()
+        fold.observe(.audio, rawSeconds: 10)
+        for i in 0...600 { fold.observe(.video, rawSeconds: 10 + Double(i) / 30) }
+        #expect(fold.observe(.video, rawSeconds: 10)?.adopted == false)
+        #expect(abs(10 - fold.offsetSeconds(for: .video) - 30.03) < 0.1)
+    }
+
     @Test("jumps under the threshold are content, not seams")
     func smallJumpsAreLeftAlone() {
         var fold = LiveTimelineFold()

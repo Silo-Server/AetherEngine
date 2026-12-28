@@ -56,14 +56,16 @@ func runAudioTap(url: URL, duration: Double, outPath: String, remote: Bool = fal
 // MARK: - bgaudio (DEBUG-only)
 
 #if DEBUG
-func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSession: Bool) -> Int32 {
+func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSession: Bool, liveSourcePlaced: Bool) -> Int32 {
     print(EngineLog.redacted("aetherctl bgaudio: \(url.absoluteString) (fg=\(fgSeconds)s bg=\(bgSeconds)s\(loseSession ? " lose-session" : ""))"))
-    if loseSession { AetherEngine.setForceSoftwarePathForTesting(true); installPrintLogHandler() }
-    defer { if loseSession { AetherEngine.setForceSoftwarePathForTesting(false) } }
+    if loseSession || liveSourcePlaced { AetherEngine.setForceSoftwarePathForTesting(true); installPrintLogHandler() }
+    defer { if loseSession || liveSourcePlaced { AetherEngine.setForceSoftwarePathForTesting(false) } }
 
     return runMainActor {
         guard let engine = makeEngine() else { return 1 }
-        do { try await engine.load(url: url) } catch { print("load failed: \(error.localizedDescription)"); return 1 }
+        var options = LoadOptions()
+        if liveSourcePlaced { options.isLive = true; options.liveSourcePlacesStart = true; options.softwarePathHardwareDecode = true }
+        do { try await engine.load(url: url, options: options) } catch { print("load failed: \(error.localizedDescription)"); return 1 }
         print("backend=\(engine.playbackBackend.rawValue) duration=\(fmt("%.1f", engine.duration))s")
         guard engine.playbackBackend == .software else {
             print("FAIL: expected backend .software, got \(engine.playbackBackend.rawValue)"); return 1
@@ -127,7 +129,7 @@ func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSess
     }
 }
 #else
-func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSession: Bool) -> Int32 {
+func runBackgroundAudio(url: URL, fgSeconds: Double, bgSeconds: Double, loseSession: Bool, liveSourcePlaced: Bool) -> Int32 {
     print("aetherctl bgaudio is a DEBUG-only harness. Rebuild in debug: swift build --product aetherctl")
     return 2
 }

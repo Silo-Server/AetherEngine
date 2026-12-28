@@ -12,6 +12,24 @@ the public-API contract.
 
 ### Silo fork
 
+- **A live server can place the start.** With `liveSourcePlacesStart`, a raw live stream on the software path begins
+  at its first keyframe at once and keeps everything the server sent as buffer, with or without a DVR window. A stall
+  no longer moves the session closer to the live edge. Missing sound does not stop the picture, and sound that goes on
+  for 5 s without its picture ends the session, so the host can load again.
+- **A raw 4K HEVC channel plays at full speed with `softwarePathHardwareDecode`.** Its parameter sets come with start
+  codes, which `HardwareVideoDecoder` did not take, so every live transport stream went through libavcodec one frame at
+  a time, with a copy of each. An A12 Apple TV showed about 51 of 59.94 frames a second of 2160p and fell seconds
+  behind the sound. The stream is now converted on the way in. Closed captions and a change of parameter sets, size,
+  depth or colour still work, and 10-bit SDR is no longer decoded to 8 bits. A picture that does not come back ends the
+  session. Dolby Vision, interlaced and H.264 streams stay on libavcodec.
+- **The picture waits for a display switch that the host asked for.** With `displayCriteriaOwner = .host`, a switch that
+  began before the load was not seen as running, and a live start went on while the TV was still dark. This holds for
+  both playback paths.
+- **The software path's log shows how loud the sound is.** `aOut=` in the `[SWDiag]` line tells a silent stream from
+  sound that is lost on its way to the TV.
+- **Sound that was away for ten seconds or more comes back in time on the software path.** A live stream's hole was taken
+  for a jump of its clock, so the sound stayed behind the picture by the length of the hole.
+- **`startsWithFirstAudioTrack`** starts with the first audio track the container lists.
 - **A title can start its display mode switch before it loads.** `prepareDisplay(for:)` takes the dynamic
   range and frame rate a host already knows, so the switch runs while the source opens instead of after.
 - **A Matroska index can arrive in the first round trip.** Setting `trailingIndexPrefetchBytes` asks for

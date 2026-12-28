@@ -277,6 +277,11 @@ final class DisplayCriteriaController {
         next.longestHeldMs = max(next.longestHeldMs, run.heldMs(atMs: nowMs))
         return next
     }
+    /// A start without an end this long ago lost its end, or the panel never tells it.
+    nonisolated static func switchMayBeRunning(startedAtNanos: UInt64?, endedAtNanos: UInt64?, nowNanos: UInt64) -> Bool {
+        guard let started = startedAtNanos, endedAtNanos.map({ $0 < started }) ?? true else { return false }
+        return elapsedMs(fromNanos: started, toNanos: nowNanos) < observedEndCapMs
+    }
     /// Requires both start and end to settle (end alone may belong to a prior reset); `switchInProgress` may only veto.
     nonisolated static func observedSwitch(startedAtNanos: UInt64?, endedAtNanos: UInt64?,
                                            gateEntryNanos: UInt64, switchInProgress: Bool) -> ObservedSwitch {
@@ -407,7 +412,11 @@ final class DisplayCriteriaController {
         return isHDR ? .willSwitch : .applied
     }
 
-    func armSwitchObservation() { if resolveWindow() != nil { observation.arm() } }
+    /// A host that writes the criteria does it before the load, so its switch can be running by then. AVKit writes later:
+    /// a switch that runs now is not its own.
+    func armSwitchObservation(hostWrites: Bool) { if resolveWindow() != nil { observation.arm(keepingRunning: hostWrites) } }
+    /// Hears of a switch that starts before the first load.
+    func watchSwitches() { observation.watch() }
     /// A sampler already running goes on for its new owner, and only the owner ends it by token.
     @discardableResult
     func beginPreWriteCadence() -> Int {
@@ -480,6 +489,10 @@ final class DisplayCriteriaController {
         defer { if gateGeneration == recordGeneration { gateGeneration = nil } }
 
         switch observed {
+        case .settled where gateSnapshot.startIsCarried:
+            // It can have been the switch before the host's, whose own is about to start.
+            gateSnapshot.startedAt = nil; gateSnapshot.startIsCarried = false
+            Self.log("a switch from before the load ended before the gate opened; looking for one that follows it")
         case .settled(let before, let measured):
             let s = Self.timingSuffix(startSignal: .preGateObserved, stage1Ms: 0, totalMs: elapsed(), startBeforeGateMs: before, switchMs: measured)
             Self.log("switch settled before the gate opened (\(s)); nothing left to wait for"); return
@@ -489,10 +502,14 @@ final class DisplayCriteriaController {
             let watchEntry = DispatchTime.now(), watchFrom = gateSnapshot.endedAt ?? watchEntry.uptimeNanoseconds
             let suffix = Self.timingSuffix(startSignal: .preGateObserved, stage1Ms: 0, totalMs: 0, startBeforeGateMs: before, switchMs: measured)
             watch: while true {
-                switch Self.endedSwitchFlagWatch(
-                    elapsedMs: Self.elapsedMs(fromNanos: watchFrom, toNanos: DispatchTime.now().uptimeNanoseconds),
+                let sinceEndMs = Self.elapsedMs(fromNanos: watchFrom, toNanos: DispatchTime.now().uptimeNanoseconds)
+                let verdict = Self.endedSwitchFlagWatch(
+                    elapsedMs: sinceEndMs,
                     newStart: observation.hasNewStart(since: gateSnapshot), switchInProgress: dm.isDisplayModeSwitchInProgress,
-                    panelAtRequestedRate: panelRelation().reachesRequestedRate) {
+                    panelAtRequestedRate: panelRelation().reachesRequestedRate)
+                // The one that ended can be the switch before the host's.
+                let mayBeFollowed = gateSnapshot.startIsCarried && verdict != .followOnStart && sinceEndMs < StartGrace.brief.budgetMs
+                switch mayBeFollowed ? nil : verdict {
                 case .followOnStart:
                     Self.log("#1067: a follow-on switch started \(elapsed(watchEntry))ms after the gate opened on an ended one (\(suffix)); waiting for its end")
                     break watch
@@ -584,7 +601,7 @@ final class DisplayCriteriaController {
                                      startBeforeGateMs: preGateStartMs, switchMs: switchMs)
         }
 
-        var cadenceHistory = PanelCadenceHistory(), reportedSwitchedReading = false
+        var cadenceHistory = PanelCadenceHistory(), reportedSwitchedReading = false, carriedEndSeenAtMs: Int?
         while !Self.isBudgetSpent(elapsedMs: elapsed(stage2Entry), budgetMs: capMs) {
             guard await Self.gateTick(milliseconds: 50, isCurrent: isCurrent) else {
                 logAbandoned("while waiting for the end (\(timing()))"); return
@@ -596,6 +613,11 @@ final class DisplayCriteriaController {
             cadenceHistory = Self.extendCadenceHistory(cadenceHistory, relation: relation, nowMs: stage2Ms)
             let heldMs = cadenceHistory.run?.heldMs(atMs: stage2Ms) ?? 0
             if observation.hasNewEnd(since: gateSnapshot) {
+                if gateSnapshot.startIsCarried, !observation.hasNewStart(since: gateSnapshot) {
+                    // The end can be that of the switch before the host's.
+                    carriedEndSeenAtMs = carriedEndSeenAtMs ?? stage2Ms
+                    if stage2Ms - (carriedEndSeenAtMs ?? stage2Ms) < StartGrace.brief.budgetMs { continue }
+                }
                 Self.log("switch settled via modeSwitchEnd (\(timing()), \(relation.logDescription))"); return
             }
             let attr = attribution
@@ -753,7 +775,8 @@ final class DisplayCriteriaController {
                cadenceToken: Int? = nil) -> ApplyResult {
         preWriteRelation = nil; return .applied
     }
-    func armSwitchObservation() {}
+    func armSwitchObservation(hostWrites: Bool) {}
+    func watchSwitches() {}
     @discardableResult func beginPreWriteCadence() -> Int { preWriteCadenceToken &+= 1; return preWriteCadenceToken }
     func endPreWriteCadence(token: Int? = nil) {}
     func observedSwitchIsRunning() -> Bool { false }
@@ -772,36 +795,61 @@ final class DisplayCriteriaController {
     #endif
 }
 
-#if os(tvOS)
-/// Lock-guarded observer for `AVDisplayManager` mode-switch notifications armed ahead of criteria writes (#339).
-private final class SwitchObservation: @unchecked Sendable {
+/// What the display's mode-switch notifications have told since the last `arm`.
+struct SwitchRecord {
     struct Snapshot {
         var startedAt: UInt64? = nil, endedAt: UInt64? = nil
         var startCount = 0, endCount = 0, generation = 0
+        /// The start is that of a switch from before the `arm`.
+        var startIsCarried = false
     }
+    private(set) var state = Snapshot()
+    /// Of any switch, also from before the last `arm`.
+    private var latestStart: UInt64?, latestEnd: UInt64?
 
+    mutating func arm(keepingRunning: Bool, now: UInt64) {
+        let running = keepingRunning && DisplayCriteriaController.switchMayBeRunning(
+            startedAtNanos: latestStart, endedAtNanos: latestEnd, nowNanos: now)
+        state = Snapshot(startedAt: running ? latestStart : nil, startCount: running ? 1 : 0,
+                         generation: state.generation + 1, startIsCarried: running)
+    }
+    mutating func note(isStart: Bool, now: UInt64) {
+        guard isStart else { state.endedAt = now; state.endCount += 1; latestEnd = now; return }
+        // The switch from before the load is over, and this is the one to wait for.
+        if state.startIsCarried, state.endedAt != nil { state.startedAt = nil; state.endedAt = nil; state.startIsCarried = false }
+        state.startedAt = state.startedAt ?? now; state.startCount += 1; latestStart = now
+    }
+    func hasNewStart(since s: Snapshot) -> Bool { state.startCount > s.startCount }
+    /// Not an end that another start has followed: `note` cleared it.
+    func hasNewEnd(since s: Snapshot) -> Bool { state.endCount > s.endCount && state.endedAt != nil }
+}
+
+#if os(tvOS)
+/// Lock-guarded observer for `AVDisplayManager` mode-switch notifications armed ahead of criteria writes (#339).
+private final class SwitchObservation: @unchecked Sendable {
     private let lock = NSLock()
-    private var state = Snapshot()
+    private var record = SwitchRecord()
     private var tokens: [NSObjectProtocol] = []
     /// `object: nil` is load-bearing: tvOS posts both notifications from `AVSharedDisplayManager`, not `window.avDisplayManager`.
-    func arm() {
-        guard lock.withLock({ () -> Bool in state = Snapshot(generation: state.generation + 1); return tokens.isEmpty }) else { return }
+    func arm(keepingRunning: Bool = false) {
+        lock.withLock { record.arm(keepingRunning: keepingRunning, now: DispatchTime.now().uptimeNanoseconds) }
+        watch()
+    }
+    func watch() {
+        guard lock.withLock({ tokens.isEmpty }) else { return }
         let pairs: [(Notification.Name, Bool)] = [(.AVDisplayManagerModeSwitchStart, true), (.AVDisplayManagerModeSwitchEnd, false)]
         let registered = pairs.map { name, isStart in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.record(isStart: isStart) }
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.note(isStart: isStart) }
         }
         lock.withLock { tokens = registered }
     }
-    private func record(isStart: Bool) {
+    private func note(isStart: Bool) {
         let now = DispatchTime.now().uptimeNanoseconds
-        lock.withLock {
-            if isStart { state.startedAt = state.startedAt ?? now; state.startCount += 1 }
-            else { state.endedAt = now; state.endCount += 1 }
-        }
+        lock.withLock { record.note(isStart: isStart, now: now) }
     }
-    func snapshot() -> Snapshot { lock.withLock { state } }
-    func hasNewStart(since s: Snapshot) -> Bool { lock.withLock { state.startCount > s.startCount } }
-    func hasNewEnd(since s: Snapshot) -> Bool { lock.withLock { state.endCount > s.endCount } }
+    func snapshot() -> SwitchRecord.Snapshot { lock.withLock { record.state } }
+    func hasNewStart(since s: SwitchRecord.Snapshot) -> Bool { lock.withLock { record.hasNewStart(since: s) } }
+    func hasNewEnd(since s: SwitchRecord.Snapshot) -> Bool { lock.withLock { record.hasNewEnd(since: s) } }
     deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
 }
 

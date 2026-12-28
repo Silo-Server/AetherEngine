@@ -99,6 +99,8 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.options.liveEdgeCushionSeconds = cli.double("--live-cushion")
     cfg.options.liveRebufferResumeSeconds = cli.double("--live-rebuffer-resume")
     cfg.options.liveJoinsAtPlaylistStart = cli.flag("--live-join-at-start")
+    cfg.options.liveSourcePlacesStart = cli.flag("--live-source-placed")
+    cfg.options.startsWithFirstAudioTrack = cli.flag("--first-audio")
     cfg.options.dvrWindowSeconds = cli.double("--dvr-window")
     cfg.subsPick = cli.string("--subs")
     cfg.hostCalls = cli.string("--host-calls").map { $0.split(separator: ",").map(String.init) } ?? []
@@ -107,6 +109,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.seekPattern = cli.string("--seek-pattern").map { $0.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) } } ?? []
     cfg.seekCount = cli.int("--seek-count"); cfg.seekAfter = cli.int("--seek-after"); cfg.mallocCensus = cli.flag("--malloc-census")
     cfg.options.preferredDecodePath = cli.flag("--sw") ? .software : .automatic
+    cfg.options.softwarePathHardwareDecode = cli.flag("--sw-hardware")
     cfg.options.escalatesToSoftwarePath = !cli.flag("--no-sw-escalation")
     cfg.options.panelPresentsDolbyVision = cli.flag("--assert-dv")
 
@@ -345,8 +348,8 @@ case "seektest":
     let throttleKbps = cli.int("--throttle-kbps"), url = cli.requireURL(subcommand: "seektest")
     applyThrottleIfSet(throttleKbps); exit(runSeekTest(url: url, seeks: seeks, gapMs: gapMs, settleSeconds: settle, skipStep: step, tolerance: tolerance))
 case "bgaudio":
-    let fg = cli.double("--fg", in: 0...maxRunSeconds) ?? 3.0, bg = cli.double("--bg", in: 0...maxRunSeconds) ?? 6.0, lose = cli.flag("--lose-session")
-    exit(runBackgroundAudio(url: cli.requireURL(subcommand: "bgaudio", usage: "aetherctl bgaudio [--fg N] [--bg N] [--lose-session] <url>"), fgSeconds: fg, bgSeconds: bg, loseSession: lose))
+    let fg = cli.double("--fg", in: 0...maxRunSeconds) ?? 3.0, bg = cli.double("--bg", in: 0...maxRunSeconds) ?? 6.0, lose = cli.flag("--lose-session"), placed = cli.flag("--live-source-placed")
+    exit(runBackgroundAudio(url: cli.requireURL(subcommand: "bgaudio", usage: "aetherctl bgaudio [--fg N] [--bg N] [--lose-session] [--live-source-placed] <url>"), fgSeconds: fg, bgSeconds: bg, loseSession: lose, liveSourcePlaced: placed))
 case "smbtest":
     let reads = cli.int("--reads", in: 0...1_000_000) ?? 64
     cli.rejectStrayFlags(subcommand: "smbtest"); exit(runSMBTest(rawURL: cli.takePositional(subcommand: "smbtest", label: "<smb-url>"), reads: reads))

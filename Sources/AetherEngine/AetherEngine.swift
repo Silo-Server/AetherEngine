@@ -2112,6 +2112,7 @@ public final class AetherEngine: ObservableObject {
         FFmpegLogBridge.install()
         FFmpegRuntimeCheck.logOnce()
         setupLifecycleObservers()
+        displayCriteria.watchSwitches()
         SessionDirectoryLiveness.scheduleSweepAtLoad()
     }
 
@@ -2735,7 +2736,9 @@ public final class AetherEngine: ObservableObject {
             let subtitleTracks = probe.subtitleTrackInfos()
             let defaultAudio = probe.audioStreamIndex
             let selectedAudioCandidate = Self.selectAudioIndex(
-                tracks: audioTracks, override: audioSourceStreamIndex,
+                tracks: audioTracks,
+                override: Self.startingAudioOverride(
+                    named: audioSourceStreamIndex, startsWithFirst: options.startsWithFirstAudioTrack, tracks: audioTracks),
                 preferredLanguages: options.preferredAudioLanguages,
                 prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
                     && !options.isLive && !options.audioOnly,
@@ -2992,7 +2995,9 @@ public final class AetherEngine: ObservableObject {
         attempt.probe = sourceProbe
 
         let selectedAudio = Self.selectAudioIndex(
-            tracks: probedAudioTracks, override: audioSourceStreamIndex,
+            tracks: probedAudioTracks,
+            override: Self.startingAudioOverride(
+                named: audioSourceStreamIndex, startsWithFirst: options.startsWithFirstAudioTrack, tracks: probedAudioTracks),
             preferredLanguages: options.preferredAudioLanguages,
             prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
                 && !options.isLive && !options.audioOnly,
@@ -3068,7 +3073,7 @@ public final class AetherEngine: ObservableObject {
         case .clearStale:
             discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
-            if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation() }
+            if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation(hostWrites: options.effectiveDisplayCriteriaOwner == .host) }
         }
 
         // 2.5 Post-handshake panel-mode snapshot (AE#348, AE#459, AE#667).
@@ -3498,7 +3503,7 @@ public final class AetherEngine: ObservableObject {
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
                             formatKnown: probeOpened, effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary || options.awaitsInboundCriteriaWrite),
-                        settleCap: options.isLive ? .standard : .awaitObservedEnd,
+                        settleCap: options.playGateSettleCap,
                         creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate,
                         isCurrent: { self.loadGeneration == gen })
                 }
@@ -3580,7 +3585,7 @@ public final class AetherEngine: ObservableObject {
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
                             formatKnown: probeOpened, effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary),
-                        settleCap: options.isLive ? .standard : .awaitObservedEnd,
+                        settleCap: options.playGateSettleCap,
                         creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate,
                         isCurrent: { self.loadGeneration == gen })
                 }

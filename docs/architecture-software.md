@@ -115,7 +115,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 
 ### Hardware decode for H.264 and HEVC
 
-H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, or Annex-B extradata without `LoadOptions.softwarePathHardwareDecode`), decode in `SoftwareVideoDecoder`. With the option on, HEVC with Annex-B extradata, which is every live MPEG-TS, is converted for `HardwareVideoDecoder` (`AnnexBHEVCFeed`) when it is progressive, has no Dolby Vision record and VideoToolbox takes it. The log says `[SWHost] selected HardwareVideoDecoder (VT, start codes converted)`. The usual decoder is libavcodec on the CPU. For progressive 8-bit 4:2:0 H.264 with upscaling or picture processing, the engine tries VideoToolbox automatically. Software deinterlacing, inverse telecine and decomb disable this automatic choice. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
 - A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
@@ -127,7 +127,14 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 - The hardware context decodes on one thread. The VideoToolbox hwaccel is not thread-safe, so libavcodec's frame threading would run it one frame at a time anyway, and each extra thread only adds a frame of delay and one more hardware surface in flight.
 - `[SWDecoder] VideoToolbox hwaccel did not open` says when the hardware context failed to open and the session runs on the CPU.
 
-The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
+The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there. Its hwaccel decodes one frame at a time and reached about 51 fps of a 2160p59.94 channel on an A12, which is why HEVC goes to `HardwareVideoDecoder` where it can.
+
+**HEVC with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
+
+- Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out.
+- Closed captions are put in the order the pictures are shown.
+- New parameter sets in the stream rebuild the session. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
+- A picture that does not come back ends the session with `softwarePipelineFailed`, so the host can load again. That is after 300 pictures in a row that failed or were held back, with at least two key frames among them, or after 1,200 pictures without two key frames.
 
 ### VideoToolbox output metadata
 
@@ -599,6 +606,7 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 - A jump is a step of 10 s or more between two packets of the same stream. The stream's offset moves by the jump, minus one packet's spacing.
 - **Video and audio each find their own jumps** (AE#1053). An MPEG-TS splice does not move both streams at the same byte, so a fold keyed on video alone put the audio packets read between the two seams a whole jump off the clock. On a +347 s spike that left AC-3 queued 347 s ahead of the clock and the session silent until a retune.
 - When the second stream reaches a jump the first one already crossed, it takes over that stream's offset exactly, so a splice keeps the two in sync to the tick. The test is closeness: its own estimate within 1 s of the other stream's offset.
+- **A hole is not a jump.** When one stream is away for 10 s or more and comes back within 5 s of the other, which went on, its offset stays. Taken for a jump, its sound would be late by the whole hole.
 - Each jump logs one `[SWHost] PTS discontinuity #n (reader|demux, video|audio)` line, capped at 40 per session. `(adopted from the other stream)` marks the second stream of a splice.
 - The live read-ahead measures its reservoir on raw timestamps, upstream of the fold. A distance past any fill it could have built (forward window + 10 s) counts as a jump, not as a full reservoir, so a spike no longer parks the producer. The VOD cache keeps the old reading, because a cached seek back legitimately leaves more stored than the window.
 
@@ -615,6 +623,15 @@ After a reconnect, a live source can send packets again that the engine already 
 **Settling tail.** After paired verification, exact matching packets that the demuxer releases late stay suppressed until each track has advanced past the backward-discontinuity threshold. This tail never discards different compressed bytes just because their timestamps repeat.
 
 **DVR cursor recovery.** During a DVR cursor recovery, acquisition waits before appending another packet, so it cannot evict the target while decoders and clocks are being repositioned. Memory and disk retention caps stay in force.
+
+### A start the server places
+
+With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. After a longer pause it goes on at the oldest keyframe the ring still has. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
+
+Two more rules apply, because such a stream comes straight from the provider:
+
+- **Missing sound does not stop the picture.** The clock normally pauses when the sound runs out. When more than 1 s of picture has come since the last sound packet, the sound is missing, and the clock follows the picture instead. This also covers a channel without sound and a sound track that sends nothing at the start. A source that sends neither still pauses the clock.
+- **Sound without its picture ends the session.** After a reconnect the picture can be a stream this session does not decode. When 5 s of sound come without a picture, the session fails with `liveSourceUnavailable`, and a new load finds the picture. The rule needs a moving picture first (10 pictures less than 1 s apart), so a radio channel with a still picture plays on. Like a read failure, it ends the session when the source is read, not when playback gets there.
 
 ### Software Live without DVR
 
@@ -656,8 +673,11 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - If read-ahead setup is unavailable, playback keeps the direct loop.
 - Replay filtering runs before recording and decode, with its existing admission and quarantine limits.
 - Per-packet generation checks, first-keyframe audio admission and the unarmed-video clock fallback still apply.
-- Sessions with a DVR or cushion feeder keep their separate route.
+- Sessions with a DVR or cushion feeder, or with `liveSourcePlacesStart`, keep their separate route.
 - Standard `[SWDiag]` audio-lead and parked-depth reporting covers this path (AE#934).
+- `aOut=` in the same line is the loudest sample handed to the audio renderer since the last line and the renderer's
+  volume, as in `-14dB/1.00`. `silent` means the stream itself carries no sound. A level next to a silent TV means the
+  sound was lost after the renderer.
 - For both live and VOD, entering background audio-only mode retires parked video before evaluating the read gate (including a queue that was already full), and uses audio-renderer backpressure.
 
 ## Software VOD compressed packet cache

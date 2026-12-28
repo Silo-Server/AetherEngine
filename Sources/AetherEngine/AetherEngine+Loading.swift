@@ -1285,7 +1285,10 @@ extension AetherEngine {
         host.videoProcessingPlan = processingRebuild.plan; host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering; host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds); host.audioShaping = loadedOptions.audioShaping; host.audioBridgeMode = loadedOptions.audioBridgeMode
-        if isLive { host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds }
+        if isLive {
+            host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds
+            host.liveSourcePlacesStart = loadedOptions.liveSourcePlacesStart
+        }
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {
             host.liveDeliveryUnit = { [weak ingest] in SoftwareLiveHoldback.deliveryUnit(segmentDuration: ingest?.upstreamSegmentDurationSeconds, closedCadence: ingest?.closedLiveCadenceSeconds) }
             host.liveSourceEndedAtSeam = { [weak ingest] in ingest?.endedAtCarriageSeam ?? false }
@@ -1709,7 +1712,7 @@ extension AetherEngine {
         preservedVideoTranscode: VideoTranscodeCodec?, keepsMediaRoute: Bool, preservedVideoCodec: AVCodecID,
         reopenedRequiresDeinterlaceWarmup: Bool, resumesPlaying: Bool, loadStart: DispatchTime, generation gen: UInt64
     ) async throws {
-        if !loadedOptions.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation() }
+        if !loadedOptions.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation(hostWrites: loadedOptions.effectiveDisplayCriteriaOwner == .host) }
         let reloadRoutingPanelHDR = Self.reloadRoutesAsHDRPanel(
             hostAsserts: loadedOptions.panelIsInHDRMode, criteriaReadoutAtLoad: sessionPanelHDRReadout,
             attemptWhenUnproven: loadedOptions.attemptsHDRMasterOnUnprovenPanel, displayEligibleForHDR: sessionDisplayEligibleForHDR, panelRefusedHDRMaster: Self.panelRefusedHDRMaster)
@@ -1756,7 +1759,7 @@ extension AetherEngine {
             await displayCriteria.waitForSwitch(
                 startGrace: Self.playGateGrace(criteriaUnchanged: false, criteriaWrittenBeforeLoad: !loadedOptions.awaitsInboundCriteriaWrite,
                                                formatKnown: true, effectiveFormat: videoFormat, noWriterExpected: loadedOptions.sharedOutputRole == .secondary),
-                settleCap: loadedOptions.isLive ? .standard : .awaitObservedEnd, isCurrent: { self.loadGeneration == gen })
+                settleCap: loadedOptions.playGateSettleCap, isCurrent: { self.loadGeneration == gen })
         }
         try checkLoadCurrent(gen)
         await activateNativeAudioSession("reload, after the play gate, held \(elapsedMs(since: playGateEntry))ms")

@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import QuartzCore
+import Accelerate
 
 /// Audio output via `AVSampleBufferAudioRenderer` + `AVSampleBufferRenderSynchronizer` (master clock).
 final class AudioOutput: @unchecked Sendable {
@@ -22,6 +23,7 @@ final class AudioOutput: @unchecked Sendable {
     private var playbackEnabled = true, _clockCommandRevision: UInt64 = 0, _epoch: UInt64 = 0, commandedRate: Float = 0
     private var presentationOffset: CMTime = .zero, loggedOffsetInEffect = false, automaticFlushObserver: NSObjectProtocol?
     private var _automaticFlushCount = 0, shiftedTimebase: CMTimebase?, _loggedRendererError = false
+    private var _peak: Float?, _measuresPeak = false
 
     private var _videoPrerollSatisfied: (@Sendable (Double) -> Bool?)?, _videoPrerollProgress: (@Sendable () -> UInt64)?
     private var _onPrerollTransition: (@Sendable (PrerollTransition) -> Void)?
@@ -61,6 +63,33 @@ final class AudioOutput: @unchecked Sendable {
         let status = renderer.status == .rendering ? "rendering" : renderer.status == .failed ? "failed" : renderer.status == .unknown ? "unknown" : "?"
         let error = (renderer.error as NSError?).map { "\($0.domain)/\($0.code)" } ?? "-"
         return "\(status)/\(renderer.hasSufficientMediaDataForReliablePlaybackStart ? "y" : "n")/\(error)"
+    }
+
+    /// Loudest sample enqueued since the last call. Tells silence in the stream from sound that is lost after the
+    /// renderer. Measuring starts with the first call. Nil: nothing measured, or not float PCM.
+    func takePeak() -> Float? { lock.withLock { defer { _peak = nil; _measuresPeak = true }; return _peak } }
+
+    var diagLevel: String {
+        let level = takePeak().map { $0 > 0 ? String(format: "%.0fdB", 20 * log10($0)) : "silent" } ?? "-"
+        return level + "/" + (renderer.isMuted ? "muted" : String(format: "%.2f", renderer.volume))
+    }
+
+    static func peak(of sampleBuffer: CMSampleBuffer) -> Float? {
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0, asbd.mBitsPerChannel == 32,
+              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        let total = CMBlockBufferGetDataLength(block)
+        var peak: Float = 0, offset = 0
+        while offset < total {
+            var length = 0, bytes: UnsafeMutablePointer<CChar>?
+            guard CMBlockBufferGetDataPointer(block, atOffset: offset, lengthAtOffsetOut: &length, totalLengthOut: nil, dataPointerOut: &bytes) == noErr,
+                  let bytes, length >= 4, Int(bitPattern: bytes) % 4 == 0 else { return nil }
+            var part: Float = 0
+            bytes.withMemoryRebound(to: Float.self, capacity: length / 4) { vDSP_maxmgv($0, 1, &part, vDSP_Length(length / 4)) }
+            peak = max(peak, part); offset += length
+        }
+        return total > 0 ? peak : nil
     }
 
     static let sessionOutputLatency: @Sendable () -> Double = {
@@ -175,6 +204,7 @@ final class AudioOutput: @unchecked Sendable {
                 let source = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
                 offsetLine = "[AudioOutput] AE#464 audio delay: " + String(format: "%+.0f ms (%.3fs -> %.3fs)", offset.seconds * 1000, source, source + offset.seconds)
             }
+            if _measuresPeak, let peak = Self.peak(of: sampleBuffer) { _peak = max(_peak ?? 0, peak) }
             renderer.enqueue(delivered)
             #if DEBUG
             afterRendererEnqueueForTesting?()

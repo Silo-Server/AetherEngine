@@ -241,4 +241,21 @@ struct AudioLanguageSelectionTests {
         #expect(AetherEngine.selectAudioIndex(tracks: tracks, override: nil, preferredLanguages: [],
                                               prefersObjectAudio: true, defaultIndex: 1) == nil)
     }
+
+    // MARK: - startsWithFirstAudioTrack
+
+    /// The pick itself has to be the first track: without one, the loader takes the track that looks best.
+    @Test("the first listed track is picked when the host asks for it, and a named one still wins")
+    func firstListedTrack() {
+        let tracks = [audio(4, "eng", codec: "mp2"), audio(7, "eng", codec: "ac3"), audio(9, "ger", codec: "ac3")]
+        func pick(named: Int32? = nil, first: Bool) -> Int32? {
+            AetherEngine.selectAudioIndex(
+                tracks: tracks, override: AetherEngine.startingAudioOverride(named: named, startsWithFirst: first, tracks: tracks),
+                preferredLanguages: ["de"], defaultIndex: 7)
+        }
+        #expect(pick(first: true) == 4)
+        #expect(pick(named: 7, first: true) == 7)
+        #expect(pick(first: false) == 9)
+        #expect(AetherEngine.startingAudioOverride(named: nil, startsWithFirst: true, tracks: []) == nil)
+    }
 }
