@@ -13,6 +13,8 @@ import AetherLibavutil
 struct AnnexBH264FeedTests {
     // x264 High, a grey IDR and a P picture each, at 320x180 and 640x360.
     static let small = units(["6764000cacb202833f3e02d4040405000003000100000300320f142a48", "68ebc3cb22c0"])
+    /// Both sets with number 1.
+    static let numberOne = units(["6764000c4b36505067e7c044000003000400000300c83c50a658", "684abe3cb22c"])
     static let smallIDR = units(["6588840bfffef6aefcdc54a970eacbdd9a8f97424b97ec4183eb4000629d081faf77cdbbc8a8063c0000ab87958682434a711d5d"])
     static let smallNext = units(["419a3b10affe3840003d20"])
     static let large = units(["6764001eacb201405ff2e02d4040405000000300100000030320f162e480", "68ebc3cb22c0"])
@@ -152,14 +154,16 @@ struct AnnexBH264FeedTests {
 
     @Test func aStreamThatOnlyRefreshesPartsGoesToLibavcodecTheNextTime() throws {
         // Its own sequence set (another level), so that no other test meets it.
-        var own = Self.small
+        var own = Self.numberOne
         own[0][3] = 0x0D
         let extradata = AnnexB.joined(own)
         var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
-        #expect(take(&feed, Self.smallNext) == nil)
+        #expect(take(&feed, Self.otherNext) == nil)
         // recovery_frame_cnt 11: ue(11) is 0001100.
-        #expect(isUnsupported(&feed, [[6, 6, 1, 0x18, 0x80]] + Self.smallNext))
+        #expect(isUnsupported(&feed, [[6, 6, 1, 0x18, 0x80]] + Self.otherNext))
         #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) == nil)
+        #expect(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small + own), width: 320, height: 180) == nil, "behind another set")
+        #expect(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small + Self.numberOne), width: 320, height: 180) != nil)
         #expect(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small), width: 320, height: 180) != nil)
     }
 

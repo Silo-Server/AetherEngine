@@ -55,8 +55,10 @@ struct AnnexBH264Feed: AnnexBFeed {
         guard VideoConfigRecord.isAnnexB(extradata) else { return nil }
         var sent = Sets()
         sent.merge(VideoConfigRecord.splitAnnexBNALs(extradata).filter { isParameterSet(type($0)) })
-        guard let first = sent.picture.keys.min(), let sets = sent.used(by: first), let sequence = sets.sequence.values.first,
-              isPlain(sequence), !gradual.withLock({ $0.contains(sequence) }),
+        // Any of them can be the one the pictures use. One that this decoder gives up must not bring the next load back here.
+        let sequences = Array(sent.sequence.values)
+        guard let first = sent.picture.keys.min(), let sets = sent.used(by: first), sequences.allSatisfy(isPlain),
+              gradual.withLock({ $0.isDisjoint(with: sequences) }),
               let record = record(of: sets, width: width, height: height) else { return nil }
         return (Self(sets: sent, active: sets), record)
     }
