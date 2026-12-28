@@ -24,14 +24,13 @@ enum VideoToolboxVideoFormat {
         switch codecpar.pointee.codec_id {
         case AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1:
             guard let ed = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0 else { throw VideoDecoderError.noExtradata }
+            if let hevcRecord { return hevc(record: hevcRecord, codecpar: codecpar) }
             let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
             let ext = NSMutableDictionary(dictionary: [
-                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: [isHEVC ? "hvcC" : "av1C": hevcRecord.map { Data($0) } ?? Data(bytes: ed, count: Int(codecpar.pointee.extradata_size))] as NSDictionary
+                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: [isHEVC ? "hvcC" : "av1C": Data(bytes: ed, count: Int(codecpar.pointee.extradata_size))] as NSDictionary
             ])
             addColor(codecpar: codecpar, to: ext)
-            // The demuxer of a transport stream leaves bits_per_raw_sample at 0. The record says it (bitDepthLumaMinus8).
-            let recordDepth = hevcRecord.map { $0.count > 17 ? 8 + Int($0[17] & 7) : 0 } ?? 0
-            let depth = max(Int(codecpar.pointee.bits_per_raw_sample), recordDepth) > 8 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8
+            let depth = codecpar.pointee.bits_per_raw_sample > 8 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8
             return Configuration(codecName: isHEVC ? "HEVC" : "AV1", codecType: isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_AV1, extensions: ext, bitDepth: depth)
 
         case AV_CODEC_ID_VP9:
@@ -51,6 +50,17 @@ enum VideoToolboxVideoFormat {
 
         default: throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
+    }
+
+    /// The demuxer of a transport stream leaves `bits_per_raw_sample` at 0. The record says the depth (bitDepthLumaMinus8).
+    static func hevc(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>) -> Configuration {
+        let ext = NSMutableDictionary(dictionary: [
+            kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: ["hvcC": Data(record)] as NSDictionary
+        ])
+        addColor(codecpar: codecpar, to: ext)
+        let depth = max(Int(codecpar.pointee.bits_per_raw_sample), record.count > 17 ? 8 + Int(record[17] & 7) : 0)
+        return Configuration(codecName: "HEVC", codecType: kCMVideoCodecType_HEVC, extensions: ext,
+                             bitDepth: depth > 8 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8)
     }
 
     private static func addColor(codecpar: UnsafeMutablePointer<AVCodecParameters>, to ext: NSMutableDictionary) {

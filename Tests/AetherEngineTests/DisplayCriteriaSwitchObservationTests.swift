@@ -263,4 +263,55 @@ struct DisplayCriteriaSettleCapTests {
         #expect(DisplayCriteriaController.observedEndCapMs > 3600)
         #expect(DisplayCriteriaController.observedEndCapMs <= 6000)
     }
+
+    // MARK: - A switch from before the load
+
+    private static let second: UInt64 = 1_000_000_000
+
+    @Test func aSwitchThatBeganBeforeTheLoadMayStillRun() {
+        func running(_ start: UInt64?, _ end: UInt64?) -> Bool {
+            DisplayCriteriaController.switchMayBeRunning(startedAtNanos: start, endedAtNanos: end, nowNanos: 100 * Self.second)
+        }
+        #expect(running(99 * Self.second, nil) && running(99 * Self.second, 90 * Self.second))
+        #expect(!running(nil, nil) && !running(98 * Self.second, 99 * Self.second) && !running(80 * Self.second, nil))
+    }
+
+    @Test("the host's running switch is kept, and AVKit's load does not take it for its own")
+    func onlyTheHostsSwitchIsKept() {
+        var record = SwitchRecord()
+        record.note(isStart: true, now: 10 * Self.second)
+        record.arm(keepingRunning: false, now: 11 * Self.second)
+        #expect(record.state.startedAt == nil && record.state.startCount == 0 && !record.state.startIsCarried)
+        record.arm(keepingRunning: true, now: 11 * Self.second)
+        #expect(record.state.startedAt == 10 * Self.second && record.state.startIsCarried)
+    }
+
+    @Test("a switch that follows the one from before the load is the one waited for")
+    func aFollowingSwitchTakesOver() {
+        var record = SwitchRecord()
+        record.note(isStart: true, now: 10 * Self.second)
+        record.arm(keepingRunning: true, now: 11 * Self.second)
+        let gate = record.state
+        record.note(isStart: false, now: 12 * Self.second)
+        #expect(record.hasNewEnd(since: gate) && !record.hasNewStart(since: gate))
+        // Both between two looks of the gate: the end that came is not the end of the switch that runs.
+        record.note(isStart: true, now: 12 * Self.second + 1)
+        #expect(!record.hasNewEnd(since: gate) && record.hasNewStart(since: gate))
+        #expect(record.state.startedAt == 12 * Self.second + 1 && !record.state.startIsCarried)
+        record.note(isStart: false, now: 14 * Self.second)
+        #expect(record.hasNewEnd(since: gate))
+    }
+
+    @Test("a live start waits for the end of a switch only when the host asked for it")
+    func liveSettleCap() {
+        var options = LoadOptions()
+        options.isLive = true
+        #expect(options.playGateSettleCap == .standard)
+        options.displayCriteriaOwner = .avKit
+        #expect(options.playGateSettleCap == .standard)
+        options.displayCriteriaOwner = .host
+        #expect(options.playGateSettleCap == .awaitObservedEnd)
+        options = LoadOptions()
+        #expect(options.playGateSettleCap == .awaitObservedEnd)
+    }
 }

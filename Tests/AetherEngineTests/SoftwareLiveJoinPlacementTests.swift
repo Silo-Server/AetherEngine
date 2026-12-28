@@ -167,33 +167,61 @@ struct SoftwareLiveJoinPlacementTests {
 
     @Test("a hole in the sound does not stop the picture that came meanwhile")
     func soundHolePlaysOn() {
-        func action(audio: Double, newest: Double, clock: Double, rebuffering: Bool = false) -> AudioLookaheadPolicy.ClockAction {
+        /// `lastSound`: the newest media when the last sound came.
+        func action(audio: Double, newest: Double, lastSound: Double?, clock: Double, rebuffering: Bool = false) -> AudioLookaheadPolicy.ClockAction {
             AudioLookaheadPolicy.clockAction(
                 rebuffering: rebuffering,
-                lastFedAudioPTS: AudioLookaheadPolicy.fedUntil(audio: audio, newest: newest, clockSeconds: clock, atRingEnd: true),
+                lastFedAudioPTS: AudioLookaheadPolicy.fedUntil(audio: audio, newest: newest, newestAtLastSound: lastSound, atRingEnd: true),
                 clockSeconds: clock, atRingEnd: true, sourceEnded: false)
         }
-        #expect(action(audio: 100, newest: 108, clock: 100) == .none, "8 s of picture lie ahead")
-        #expect(action(audio: 100, newest: 108, clock: 107.9) == .pauseForRebuffer, "both ran out")
-        #expect(action(audio: 100, newest: 100.4, clock: 100) == .pauseForRebuffer, "the source stopped sending")
-        #expect(action(audio: 100, newest: 110.5, clock: 108, rebuffering: true) == .resume)
-        #expect(action(audio: .nan, newest: 108, clock: 107.9) == .pauseForRebuffer, "a channel without sound")
+        #expect(action(audio: 100, newest: 108, lastSound: 100, clock: 100) == .none, "8 s of picture lie ahead")
+        #expect(action(audio: 100, newest: 108, lastSound: 100, clock: 107.5) == .none, "until the picture has run out too")
+        #expect(action(audio: 100, newest: 108, lastSound: 100, clock: 107.9) == .pauseForRebuffer, "both ran out")
+        #expect(action(audio: 100, newest: 100.4, lastSound: 100, clock: 100) == .pauseForRebuffer, "the source stopped sending")
+        #expect(action(audio: 100, newest: 102.5, lastSound: 102.4, clock: 100) == .pauseForRebuffer,
+                "a stream that sends its picture early has stopped too: its sound is late, not missing")
+        #expect(action(audio: 100, newest: 110.5, lastSound: 100, clock: 108, rebuffering: true) == .resume)
+        #expect(action(audio: .nan, newest: 108, lastSound: nil, clock: 100) == .none, "a channel without sound")
+        #expect(action(audio: .nan, newest: 108, lastSound: nil, clock: 107.9) == .pauseForRebuffer, "a channel without sound")
     }
 
-    @Test("sound that goes on without its picture is told from a hole in both")
+    @Test("the host knows for each sound track how much came after its last packet")
+    @MainActor func newestAtLastSoundIsPerTrack() {
+        let host = SoftwarePlaybackHost()
+        host.noteLiveEdge(10)
+        host.noteLiveSound(stream: 1)
+        host.noteLiveEdge(14)
+        host.noteLiveSound(stream: 2)
+        #expect(host.newestAtLastSound(stream: 1) == 10 && host.newestAtLastSound(stream: 2) == 14)
+        #expect(host.newestAtLastSound(stream: 3) == 10, "a track that sent nothing is missing since the start")
+    }
+
+    @Test("with no lead to wait for, the first keyframe is taken as soon as it is there")
+    func alignmentWithoutALeadIsImmediate() {
+        #expect(SoftwareLiveJoinPolicy.alignment(cursorSeq: 0, keyframe: (seq: 3, pts: 100), wantedLead: nil,
+                                                 newestPts: 100, waited: 0, sourceEnded: false) == .snap)
+    }
+
+    @Test("sound that goes on without its picture is told from a hole in both, and from a still picture")
     func pictureLossIsNoticed() {
         var loss = LivePictureLoss()
-        func sound(from start: Double, seconds: Double) -> Bool {
+        func sound(from start: Double, seconds: Double, tracks: [Double] = [0]) -> Bool {
             var lost = false
-            for i in 0..<Int(seconds / 0.03) { lost = loss.observe(pts: start + Double(i) * 0.03, isVideo: false) || lost }
+            for i in 0..<Int(seconds / 0.03) {
+                for apart in tracks { lost = loss.noteSound(pts: start + Double(i) * 0.03 + apart) || lost }
+            }
             return lost
         }
         #expect(!sound(from: 0, seconds: 20), "it never had one")
-        _ = loss.observe(pts: 20, isVideo: true)
-        #expect(!sound(from: 20, seconds: 2))
-        #expect(!sound(from: 60, seconds: 2), "a jump of the clock is not sound")
-        _ = loss.observe(pts: 62, isVideo: true)
-        #expect(!sound(from: 62, seconds: 4))
-        #expect(sound(from: 66, seconds: 2))
+        for at in 0..<20 {
+            loss.notePicture()
+            #expect(!sound(from: 20 + Double(at) * 10, seconds: 10), "a radio channel's still, every ten seconds")
+        }
+        for _ in 0..<LivePictureLoss.movingPictures { loss.notePicture() }
+        #expect(!sound(from: 300, seconds: 2))
+        #expect(!sound(from: 360, seconds: 2), "a jump of the clock is not sound")
+        loss.notePicture()
+        #expect(!sound(from: 362, seconds: 4, tracks: [0, -0.02, 0.01]), "tracks beside one another count once")
+        #expect(sound(from: 366, seconds: 2))
     }
 }

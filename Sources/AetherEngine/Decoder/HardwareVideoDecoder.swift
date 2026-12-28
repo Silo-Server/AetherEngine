@@ -8,6 +8,25 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
+/// Tells a picture that does not come back from one that a key frame will heal.
+struct DecodeFailureRun {
+    /// Failures in a row, with this many key frames among them.
+    static let limit = 300, keyFrames = 2
+    /// Without the key frames: a stream that never sends one. 20 s at 60 frames a second.
+    static let limitWithoutKeyFrames = 1200
+    private var failures = 0, keyFramesTried = 0, told = false
+
+    mutating func noteDecoded() { failures = 0; keyFramesTried = 0 }
+    mutating func noteKeyFrame() { keyFramesTried += 1 }
+    /// True once, when the run has become too long.
+    mutating func noteFailure() -> Bool {
+        failures += 1
+        guard !told, failures >= (keyFramesTried >= Self.keyFrames ? Self.limit : Self.limitWithoutKeyFrames) else { return false }
+        told = true
+        return true
+    }
+}
+
 /// VTDecompressionSession-backed HEVC / VP9 / AV1-DV hardware decoder for `SoftwarePlaybackHost`.
 final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private struct HDR10PlusKey: Hashable, Sendable {
@@ -22,7 +41,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         var onSessionLost: (@Sendable () -> Void)?
         var onKeyframeWhileLost: (@Sendable () -> Void)?
         var callbackFailures = 0
-        var failuresInRow = 0
+        var failures = DecodeFailureRun()
         var onDecodeStuck: (@Sendable () -> Void)?
         var callbackFailureSession: UInt64 = 0
     }
@@ -54,16 +73,9 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var framesDecoded: UInt64 { skipState.withLock { $0.framesDecoded } }
     var onSessionLost: (@Sendable () -> Void)? { get { skipState.withLock { $0.onSessionLost } } set { skipState.withLock { $0.onSessionLost = newValue } } }
     var onKeyframeWhileLost: (@Sendable () -> Void)? { get { skipState.withLock { $0.onKeyframeWhileLost } } set { skipState.withLock { $0.onKeyframeWhileLost = newValue } } }
-    /// Told once when nothing has decoded for `stuckFailures` frames in a row, through at least one key frame of a live channel.
+    /// Told once when the picture does not come back. See `DecodeFailureRun`.
     var onDecodeStuck: (@Sendable () -> Void)? { get { skipState.withLock { $0.onDecodeStuck } } set { skipState.withLock { $0.onDecodeStuck = newValue } } }
-    static let stuckFailures = 300
-    private func noteFailure() {
-        let stuck = skipState.withLock { s -> (@Sendable () -> Void)? in
-            s.failuresInRow += 1
-            return s.failuresInRow == Self.stuckFailures ? s.onDecodeStuck : nil
-        }
-        stuck?()
-    }
+    private func noteFailure() { skipState.withLock { $0.failures.noteFailure() ? $0.onDecodeStuck : nil }?() }
     var callbackFailureCount: Int { skipState.withLock { $0.callbackFailures } }
     var feedEpoch: UInt64 { epochState.withLock { $0 } }
     func adoptFeedEpoch(_ epoch: UInt64) { epochState.withLock { $0 = epoch } }
@@ -193,18 +205,12 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         formatDescription = formatDesc
 
         let use10Bit = config.bitDepth > 8
-        streamColor = ColorDescription(codecpar: codecpar); streamCodecID = codecpar.pointee.codec_id; streamProfile = codecpar.pointee.profile
-        scansHDR10Plus = appliesOutputMetadata && codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
+        streamCodecID = codecpar.pointee.codec_id; streamProfile = codecpar.pointee.profile
+        adoptColor(codecpar)
         hdr10PlusFraming = .lengthPrefixed(size: NALUnitChain.lengthPrefixSize(
             codecID: streamCodecID, extradata: codecpar.pointee.extradata, extradataSize: Int(codecpar.pointee.extradata_size)) ?? 4)
-        colorPrimaries = ColorAttachments.primaries(codecpar.pointee.color_primaries)
-        colorTransfer = ColorAttachments.transfer(codecpar.pointee.color_trc)
-        colorMatrix = ColorAttachments.matrix(codecpar.pointee.color_space)
         decoderSpecification = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true]
-        pixelBufferAttributes = [
-            kCVPixelBufferPixelFormatTypeKey: use10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferIOSurfacePropertiesKey: NSDictionary(), kCVPixelBufferMetalCompatibilityKey: true,
-        ]
+        pixelBufferAttributes = Self.outputAttributes(tenBit: use10Bit)
 
         let unmanaged = Unmanaged.passRetained(RefConBox(self))
         let createdStatus: OSStatus = sync {
@@ -220,6 +226,21 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                            + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
                            + "\(use10Bit ? "10-bit" : "8-bit") transfer=\(codecpar.pointee.color_trc.rawValue)", category: .swPlayback)
         }
+    }
+
+    private static func outputAttributes(tenBit: Bool) -> NSDictionary {
+        [
+            kCVPixelBufferPixelFormatTypeKey: tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey: NSDictionary(), kCVPixelBufferMetalCompatibilityKey: true,
+        ]
+    }
+
+    private func adoptColor(_ codecpar: UnsafeMutablePointer<AVCodecParameters>) {
+        streamColor = ColorDescription(codecpar: codecpar)
+        scansHDR10Plus = appliesOutputMetadata && codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
+        colorPrimaries = ColorAttachments.primaries(codecpar.pointee.color_primaries)
+        colorTransfer = ColorAttachments.transfer(codecpar.pointee.color_trc)
+        colorMatrix = ColorAttachments.matrix(codecpar.pointee.color_space)
     }
 
     func open(parameterSets: [[UInt8]], timeBase: AVRational, onFrame: @escaping DecodedFrameHandler) throws {
@@ -337,15 +358,28 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             return annexBRestarts.withLock { let restarts = $0; $0 = false; return restarts }
         }) else { return }
         if restarts { annexB?.restart() }
-        if let onA53Captions {
-            let found = A53SEIParser.triplets(in: data, size: Int(packet.pointee.size), codec: .hevc, framing: .annexB)
-            for group in annexB?.takeCaptions(found, pts: packet.pointee.pts) ?? [] {
-                onA53Captions(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
+        guard case .sample(let bytes, let format)? = annexB?.take(
+            UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))) else {
+            // Pictures held back for a key frame are not shown either.
+            if annexB?.waitsForKeyFrame == true, !isSessionLost { noteFailure() }
+            return
+        }
+        if let format {
+            let adoption = adoptHEVCFormat(format, epoch: epoch)
+            if adoption != .adopted { annexB?.formatWasRefused() }
+            switch adoption {
+            case .adopted: break
+            case .stale: return
+            // The rebuild is tried again at a key frame, and this is one that does not reach the check below.
+            case .sessionLost: onKeyframeWhileLost?(); return
+            case .refused: skipState.withLock { $0.failures.noteKeyFrame() }; noteFailure(); return
             }
         }
-        guard case .sample(let bytes, let format)? = annexB?.take(
-            UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))) else { return }
-        if let format, !adoptHEVCFormat(format, epoch: epoch) { annexB?.formatWasRefused(); return }
+        // Not those of a picture that was left out.
+        if onA53Captions != nil {
+            let found = A53SEIParser.triplets(in: data, size: Int(packet.pointee.size), codec: .hevc, framing: .annexB)
+            for group in annexB?.takeCaptions(found, pts: packet.pointee.pts) ?? [] { emitCaptions(group) }
+        }
         // The packet may be kept for rewind, so its own bytes stay as they are.
         var converted = av_packet_clone(packet)
         defer { av_packet_free(&converted) }
@@ -353,25 +387,44 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         decodeSample(packet: converted, epoch: epoch)
     }
 
-    /// The stream goes on with other parameter sets, as at a cut to another encoder.
-    private func adoptHEVCFormat(_ format: AnnexBHEVCFeed.Format, epoch: UInt64?) -> Bool {
-        sync {
-            if let epoch, epoch != feedEpoch { return false }
-            guard let old = session, !sessionLost, let refConBox else { return false }
-            let extensions = NSMutableDictionary(dictionary: formatExtensions ?? [:])
-            extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = ["hvcC": Data(format.record)] as NSDictionary
+    /// The captions of the last pictures. On the decode thread.
+    func drainForEndOfStream() {
+        for group in annexB?.drainCaptions() ?? [] { emitCaptions(group) }
+    }
+    private func emitCaptions(_ group: AnnexBHEVCFeed.Captions) {
+        onA53Captions?(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
+    }
+
+    private enum FormatAdoption { case adopted, stale, sessionLost, refused }
+
+    /// The stream goes on with other parameter sets, as at a cut to another encoder. The new picture can differ in all that
+    /// `open` took from the old one: size, depth, colour and pixel aspect.
+    private func adoptHEVCFormat(_ format: AnnexBHEVCFeed.Format, epoch: UInt64?) -> FormatAdoption {
+        format.parameters.withCodecpar { adoptHEVCFormat(record: format.record, codecpar: $0, epoch: epoch) }
+    }
+    private func adoptHEVCFormat(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>, epoch: UInt64?) -> FormatAdoption {
+        let newW = codecpar.pointee.width, newH = codecpar.pointee.height
+        let config = VideoToolboxVideoFormat.hevc(record: record, codecpar: codecpar)
+        return sync {
+            if let epoch, epoch != feedEpoch { return .stale }
+            guard !sessionLost else { return .sessionLost }
+            guard let old = session, let refConBox else { return .stale }
+            let oldAttributes = pixelBufferAttributes
+            pixelBufferAttributes = Self.outputAttributes(tenBit: config.bitDepth > 8)
             // The HDR10 values were the old picture's. The key frame that brought the sets may bring its own.
-            extensions.removeObject(forKey: kCMFormatDescriptionExtension_MasteringDisplayColorVolume)
-            extensions.removeObject(forKey: kCMFormatDescriptionExtension_ContentLightLevelInfo)
             guard replaceSessionLocked(
-                old: old, refCon: refConBox, width: format.width, height: format.height, extensions: extensions,
+                old: old, refCon: refConBox, width: newW, height: newH, extensions: config.extensions,
                 descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: format description failed (\($0))", category: .swPlayback) },
                 sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: session refused (\($0))", category: .swPlayback) }
-            ) else { return false }
+            ) else { pixelBufferAttributes = oldAttributes; return .refused }
+            // The old session has given its last frame, so no callback reads these now.
+            adoptColor(codecpar)
+            pixelAspectRatio = Self.resolvePixelAspectRatio(
+                bitstream: codecpar.pointee.sample_aspect_ratio, container: AVRational(num: 0, den: 1), width: newW, height: newH)
             describedHDR10 = .none
             staticHDR10State.withLock { $0 = StaticHDR10State(keyFramesLeft: scansHDR10Plus ? HDR10StaticMetadataSEI.keyFramesToScan : 0) }
-            EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets, \(format.width)x\(format.height), session rebuilt", category: .swPlayback)
-            return true
+            EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets, \(newW)x\(newH) \(config.bitDepth)-bit transfer=\(codecpar.pointee.color_trc.rawValue), session rebuilt", category: .swPlayback)
+            return .adopted
         }
     }
 
@@ -437,6 +490,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 guard isKey else { droppedAwaitingKeyframe += 1; return nil }
                 awaitingKeyframe = false; rec = droppedAwaitingKeyframe
             }
+            if isKey { skipState.withLock { $0.failures.noteKeyFrame() } }
             if let hdr10Plus {
                 hdr10PlusState.withLock {
                     if $0.count >= Self.hdr10PlusPendingLimit { $0.removeAll() }
@@ -572,7 +626,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     fileprivate func handleDecodedFrame(imageBuffer: CVImageBuffer, pts: CMTime, infoFlags: VTDecodeInfoFlags) {
         let (threshold, handler) = skipState.withLock { s -> (CMTime?, DecodedFrameHandler?) in
-            s.framesDecoded &+= 1; s.failuresInRow = 0; return (s.skipUntilPTS, s.onFrame)
+            s.framesDecoded &+= 1; s.failures.noteDecoded(); return (s.skipUntilPTS, s.onFrame)
         }
         let hdr10Plus = scansHDR10Plus ? hdr10PlusState.withLock { $0.removeValue(forKey: HDR10PlusKey(pts)) } : nil
         let rpu = attachesAV1DolbyVisionRPU ? rpuTable.take(for: pts) : nil

@@ -565,6 +565,8 @@ final class SoftwarePlaybackHost {
 
     private struct LiveEdgeState: Sendable {
         var sessionStartPts = Double.nan, newestSourcePts = Double.nan, joinPolicy = SoftwareLiveJoinPolicy()
+        /// By audio stream: `newestSourcePts` when its last packet came.
+        var newestAtLastSound: [Int32: Double] = [:]
     }
     private let liveEdge = OSAllocatedUnfairLock(initialState: LiveEdgeState())
 
@@ -714,6 +716,13 @@ final class SoftwarePlaybackHost {
             if s.sessionStartPts.isNaN { s.sessionStartPts = ptsSec }
             if s.newestSourcePts.isNaN || ptsSec > s.newestSourcePts { s.newestSourcePts = ptsSec }
         }
+    }
+    nonisolated func noteLiveSound(stream: Int32) {
+        liveEdge.withLock { s in if s.newestSourcePts.isFinite { s.newestAtLastSound[stream] = s.newestSourcePts } }
+    }
+    /// The start of the session for a stream that has sent nothing.
+    nonisolated func newestAtLastSound(stream: Int32) -> Double {
+        liveEdge.withLock { $0.newestAtLastSound[stream] ?? $0.sessionStartPts }
     }
     nonisolated func observeLiveJoin() -> SoftwareLiveJoinPolicy.Decision? {
         let holdback = liveHoldback
@@ -1134,6 +1143,9 @@ final class SoftwarePlaybackHost {
             _ = prepareLiveDVR(windowSeconds: window, retention: dvrRetention, requestedBytes: liveDVRByteBudget)
         } else if isLive, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
             dvrRingHoldsCushionOnly = prepareLiveDVR(windowSeconds: cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds, retention: nil) != nil
+        } else if isLive, liveSourcePlacesStart {
+            // The ring is what keeps all that the server sent, and its loops know the rules for lost sound and picture.
+            dvrRingHoldsCushionOnly = prepareLiveDVR(windowSeconds: LiveWindowSizing.liveOnlyFloorSeconds, retention: nil) != nil
         }
 
         let resolvedAudioIdx = Self.resolveAudioStreamIndex(
@@ -1959,7 +1971,7 @@ final class SoftwarePlaybackHost {
         _ pkt: PacketRingBuffer.Packet, videoDecoder: any VideoDecodingPipeline, audioDecoder: (any SoftwareAudioProducing)?,
         audioOutput: AudioOutput?, videoStreamIndex: Int32, audioStreamIndex: Int32,
         videoTimeBaseSeconds: Double, audioTimeBaseSeconds: Double,
-        audioTapSink: (@Sendable (CMSampleBuffer) -> Void)?, audioEpoch: UInt64,
+        audioTapSink: (@Sendable (CMSampleBuffer) -> Void)?, audioEpoch: UInt64, videoEpoch: UInt64? = nil,
         noteDecodeGeneration: @Sendable () -> Void
     ) -> Bool {
         let tbSec = pkt.isVideo ? videoTimeBaseSeconds : audioTimeBaseSeconds
@@ -1972,7 +1984,7 @@ final class SoftwarePlaybackHost {
         p.pointee.dts = p.pointee.pts
         p.pointee.flags = pkt.isKeyframe ? AV_PKT_FLAG_KEY : 0
         p.pointee.stream_index = pkt.isVideo ? videoStreamIndex : audioStreamIndex
-        if pkt.isVideo { noteDecodeGeneration(); videoDecoder.decode(packet: p, epoch: nil); return false }
+        if pkt.isVideo { noteDecodeGeneration(); videoDecoder.decode(packet: p, epoch: videoEpoch); return false }
         guard let aDec = audioDecoder, let aOut = audioOutput else { return false }
         var enqueued = false
         for buf in aDec.decode(packet: p) {
@@ -2045,7 +2057,7 @@ final class SoftwarePlaybackHost {
                     demuxer: dem, videoStreamIndex: ctx.videoStreamIndex, audioStreamIndex: ctx.audioStreamIndex,
                     condition: ctx.condition, ring: ring, videoTimeBaseSeconds: ctx.videoTimeBaseSeconds,
                     audioTimeBaseSeconds: ctx.audioTimeBaseSeconds, alternateAudioStreams: alternateAudio,
-                    noteEdge: { ctx.noteEdge($0) },
+                    noteEdge: { ctx.noteEdge($0) }, noteSound: { [weak self] in self?.noteLiveSound(stream: $0) },
                     readerMayAdvance: { [weak self] in self.map { !$0.dvrRecoveryPending && !$0.seekWindowOpen } ?? false },
                     stopRequested: { ctx.stopRequested }, onError: { ctx.onError($0, generation: ctx.seekGeneration) },
                     onSourceEnded: { [weak self] in self?.sourceEnded = true },
@@ -2091,6 +2103,7 @@ final class SoftwarePlaybackHost {
         demuxer: Demuxer, videoStreamIndex: Int32, audioStreamIndex: Int32, condition: NSCondition,
         ring: PacketRingBuffer, videoTimeBaseSeconds: Double, audioTimeBaseSeconds: Double,
         alternateAudioStreams: [Int32: Double] = [:], noteEdge: @Sendable (Double) -> Void,
+        noteSound: @Sendable (Int32) -> Void = { _ in },
         readerMayAdvance: @Sendable () -> Bool = { true }, stopRequested: @Sendable () -> Bool,
         onError: @Sendable (String) -> Void, onSourceEnded: @Sendable () -> Void,
         subtitleStreamIndices: Set<Int32> = [], subtitleTimeBases: [Int32: AVRational] = [:],
@@ -2153,16 +2166,22 @@ final class SoftwarePlaybackHost {
                                  bytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
                 condition.lock(); condition.broadcast(); condition.unlock()
             }
+            if failsWhenPictureIsLost {
+                // A picture without a time is still a picture.
+                if isVideo { pictureLoss.notePicture() }
+                else if isAudio || altTB != nil, packet.pointee.pts != Int64.min,
+                        pictureLoss.noteSound(pts: Double(packet.pointee.pts) * (altTB ?? audioTimeBaseSeconds)) {
+                    EngineLog.emitLazy("[SWHost] live source goes on with sound alone: its picture changed streams or stopped", category: .swPlayback)
+                    onError("The live source lost its picture"); onSourceEnded(); return false
+                }
+            }
+            if altTB != nil || isAudio, packet.pointee.pts != Int64.min { noteSound(streamIdx) }
             if let tbSec = altTB {
                 if packet.pointee.pts != Int64.min { appendToRing(pts: Double(packet.pointee.pts) * tbSec, isKeyframe: false, isVideo: false) }
             } else if isVideo || isAudio {
                 let tbSec = isVideo ? videoTimeBaseSeconds : audioTimeBaseSeconds
                 if packet.pointee.pts != Int64.min, tbSec > 0 {
                     let ptsSec = Double(packet.pointee.pts) * tbSec
-                    if failsWhenPictureIsLost, pictureLoss.observe(pts: ptsSec, isVideo: isVideo) {
-                        EngineLog.emitLazy("[SWHost] live source goes on with sound alone: its picture changed streams or stopped", category: .swPlayback)
-                        onError("The live source lost its picture"); onSourceEnded(); return false
-                    }
                     noteEdge(ptsSec)
                     playedMedia?.record(isVideo ? .video : .audio, pts: ptsSec, bytes: Int(packet.pointee.size))
                     appendToRing(pts: ptsSec, isKeyframe: isVideo && (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0, isVideo: isVideo)
@@ -2185,11 +2204,21 @@ final class SoftwarePlaybackHost {
         func readCursor() -> Int { ctx.host?.readFeedCursor() ?? 0 }
         func advanceCursor(_ old: Int) { ctx.host?.advanceFeedCursor(from: old) }
         func placeCursor(_ seq: Int, _ gen: UInt64) -> Bool { ctx.host?.placeFeedCursor(seq, ifGeneration: gen) ?? false }
-        func feedPacket(_ pkt: PacketRingBuffer.Packet, audio: LiveAudioSelection.Snapshot, epoch: UInt64) -> Bool {
+        func feedPacket(_ pkt: PacketRingBuffer.Packet, audio: LiveAudioSelection.Snapshot, epoch: UInt64, videoEpoch: UInt64? = nil) -> Bool {
             feedRingPacket(pkt, videoDecoder: ctx.videoDecoder, audioDecoder: audio.decoder, audioOutput: ctx.audioOutput,
                            videoStreamIndex: ctx.videoStreamIndex, audioStreamIndex: audio.streamIndex,
                            videoTimeBaseSeconds: ctx.videoTimeBaseSeconds, audioTimeBaseSeconds: audio.timeBaseSeconds,
-                           audioTapSink: ctx.audioTapSink, audioEpoch: epoch, noteDecodeGeneration: { ctx.noteDecodeGeneration() })
+                           audioTapSink: ctx.audioTapSink, audioEpoch: epoch, videoEpoch: videoEpoch, noteDecodeGeneration: { ctx.noteDecodeGeneration() })
+        }
+        /// Nil: the session has no sound to wait for.
+        func newestAtLastSound(_ audio: LiveAudioSelection.Snapshot) -> Double? {
+            audio.decoder == nil || audio.streamIndex < 0 ? nil : ctx.host?.newestAtLastSound(stream: audio.streamIndex)
+        }
+        /// How far the session is fed: by its sound, and where the source places the start also by a picture whose sound is missing.
+        func fedUntil(_ audio: LiveAudioSelection.Snapshot, atRingEnd: Bool) -> Double {
+            let fed = ctx.audioLookahead.lastFedAudioPTS
+            guard ctx.liveSourcePlacesStart else { return fed }
+            return AudioLookaheadPolicy.fedUntil(audio: fed, newest: ctx.newestSourcePts, newestAtLastSound: newestAtLastSound(audio), atRingEnd: atRingEnd)
         }
 
         func pumpAudio(epoch audioEpoch: UInt64) {
@@ -2222,10 +2251,7 @@ final class SoftwarePlaybackHost {
             guard ctx.clockArmed, ctx.feederMayRun, readCursor() >= ring.seqBounds.first, ctx.seekGeneration == feederGeneration else { return }
             let clock = aOut.currentTimeSeconds, newest = ctx.newestSourcePts
             let atRingEnd = (isSilent ? readCursor() : ctx.audioLookahead.current) >= ring.seqBounds.end
-            let lastPTS = ctx.liveSourcePlacesStart
-                ? AudioLookaheadPolicy.fedUntil(audio: isSilent ? .nan : ctx.audioLookahead.lastFedAudioPTS, newest: newest, clockSeconds: clock,
-                                                atRingEnd: isSilent || atRingEnd)
-                : ctx.audioLookahead.lastFedAudioPTS
+            let lastPTS = fedUntil(audio, atRingEnd: isSilent || atRingEnd)
             let lead = lastPTS.isFinite ? lastPTS - clock : 0
             let ahead = newest.isFinite ? newest - clock : 0, cushion = ctx.liveHoldback.resumeCushionSeconds
             let progress = AudioLookaheadPolicy.rebufferProgress(
@@ -2296,7 +2322,9 @@ final class SoftwarePlaybackHost {
                 }
                 if !liveJoinPending {
                     liveJoinAlignSince = ProcessInfo.processInfo.systemUptime
-                    liveJoinAlignLead = SoftwareLiveJoinPolicy.alignmentLead(cursorPts: ring.pts(atSeq: readCursor()), newestPts: ctx.newestSourcePts)
+                    // Without a lead to wait for, the first keyframe is taken as soon as it is here.
+                    liveJoinAlignLead = ctx.liveSourcePlacesStart ? nil
+                        : SoftwareLiveJoinPolicy.alignmentLead(cursorPts: ring.pts(atSeq: readCursor()), newestPts: ctx.newestSourcePts)
                 }
             }
             if let since = liveJoinAlignSince {
@@ -2350,7 +2378,7 @@ final class SoftwarePlaybackHost {
                 var edgeWait: TimeInterval?
                 if ctx.clockArmed, !rebuffering, let aOut = ctx.audioOutput {
                     if aOut.rate > 0 {
-                        let lastPTS = ctx.audioLookahead.lastFedAudioPTS, clock = aOut.currentTimeSeconds
+                        let lastPTS = fedUntil(audio, atRingEnd: true), clock = aOut.currentTimeSeconds
                         if lastPTS.isFinite, clock.isFinite {
                             edgeWait = min(max((lastPTS - clock - AudioLookaheadPolicy.underrunPauseLeadSeconds) / Double(aOut.rate), 0.05), 0.5)
                         }
@@ -2373,8 +2401,11 @@ final class SoftwarePlaybackHost {
                 }
                 while videoGateBlocked() {
                     autoreleasepool {
-                        ctx.armStuckClock(isPlaying: ctx.feederMayRun, audioArmingStillPossible: preArmPacketsFed < AudioLookaheadPolicy.preArmPacketBudget) { aOut in
-                            EngineLog.emitLazy("[SWHost] clock unarmed at the video gate: the look-ahead pump spent its pre-arm budget (\(preArmPacketsFed) packets) without a decoded buffer; anchoring on video at \(String(format: "%.3f", pkt.pts))s", category: .swPlayback)
+                        // Sound that does not come at all must not hold a picture that does.
+                        let soundIsMissing = ctx.liveSourcePlacesStart && ctx.audioLookahead.current >= ring.seqBounds.end
+                            && AudioLookaheadPolicy.soundIsMissing(newest: ctx.newestSourcePts, newestAtLastSound: newestAtLastSound(audio))
+                        ctx.armStuckClock(isPlaying: ctx.feederMayRun, audioArmingStillPossible: !soundIsMissing && preArmPacketsFed < AudioLookaheadPolicy.preArmPacketBudget) { aOut in
+                            EngineLog.emitLazy("[SWHost] clock unarmed at the video gate: no decoded sound after \(preArmPacketsFed) packets; anchoring on video at \(String(format: "%.3f", pkt.pts))s", category: .swPlayback)
                             aOut.seekClock(to: CMTime(seconds: pkt.pts, preferredTimescale: 90000), rate: ctx.currentRate)
                             ctx.markClockArmed()
                         }
@@ -2391,7 +2422,10 @@ final class SoftwarePlaybackHost {
                 if !ctx.feederMayRun || ctx.seekGeneration != generation || readCursor() != cursor || cursor < ring.seqBounds.first { return true }
             } else if cursor < ctx.audioLookahead.current { advanceCursor(cursor); return true }
 
-            let produced = feedPacket(pkt, audio: audio, epoch: audioEpoch)
+            // Read before the checks: a seek in between flushes the decoder, which then refuses this packet.
+            let videoEpoch = ctx.videoDecoder.feedEpoch
+            guard ctx.seekGeneration == generation, readCursor() == cursor else { return true }
+            let produced = feedPacket(pkt, audio: audio, epoch: audioEpoch, videoEpoch: videoEpoch)
             if !ctx.clockArmed, let aOut = ctx.audioOutput, (audio.decoder == nil ? pkt.isVideo : produced) {
                 aOut.seekClock(to: CMTime(seconds: pkt.pts, preferredTimescale: 90000), rate: ctx.currentRate)
                 ctx.markClockArmed()

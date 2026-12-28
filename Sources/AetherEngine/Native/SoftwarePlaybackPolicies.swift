@@ -157,14 +157,22 @@ struct LivePictureLoss {
     static let limitSeconds = 5.0
     /// A longer step between two sound packets is a hole or a new clock, not sound.
     static let longestStepSeconds = 0.5
-    private var hadPicture = false, soundAlone = 0.0, lastSound = Double.nan
+    /// Pictures that follow one another within a second make it a moving picture. A radio channel's still can come every
+    /// ten seconds, and its sound alone is no loss.
+    static let movingPictures = 10, movingStepSeconds = 1.0
+    private var picturesInFlow = 0, soundAlone = 0.0, newestSound = Double.nan
 
-    mutating func observe(pts: Double, isVideo: Bool) -> Bool {
-        if isVideo { hadPicture = true; soundAlone = 0; lastSound = .nan; return false }
-        let step = pts - lastSound
+    mutating func notePicture() {
+        if picturesInFlow < Self.movingPictures { picturesInFlow = soundAlone < Self.movingStepSeconds ? picturesInFlow + 1 : 1 }
+        soundAlone = 0
+    }
+    /// Of any sound track: the one that plays can be another than the first. True when the picture is lost.
+    mutating func noteSound(pts: Double) -> Bool {
+        let step = pts - newestSound
         if step > 0, step <= Self.longestStepSeconds { soundAlone += step }
-        lastSound = pts
-        return hadPicture && soundAlone >= Self.limitSeconds
+        // Tracks arrive a little apart. A step back that is longer is a new clock.
+        if !(step <= 0 && step >= -Self.longestStepSeconds) { newestSound = pts }
+        return picturesInFlow >= Self.movingPictures && soundAlone >= Self.limitSeconds
     }
 }
 
@@ -181,11 +189,16 @@ enum AudioLookaheadPolicy {
     /// How far a live session is fed when its sound has a hole or it has none: the picture that came meanwhile plays on, and
     /// only a source that sends neither stops the clock.
     static let soundHoleSeconds = 1.0
-    static func fedUntil(audio: Double, newest: Double, clockSeconds: Double, atRingEnd: Bool) -> Double {
-        guard atRingEnd, newest.isFinite else { return audio }
-        guard audio.isFinite else { return newest }
-        // Sound and picture arrive a little apart. Sound that ran out while seconds of picture lie ahead is missing.
-        return newest - Swift.max(audio, clockSeconds) > soundHoleSeconds ? newest : audio
+    /// `newestAtLastSound` is the newest media at the time the last sound came. A stream can send its picture seconds ahead of
+    /// its sound, so how far the picture is ahead does not tell late sound from missing sound. Picture that came since does.
+    static func fedUntil(audio: Double, newest: Double, newestAtLastSound: Double?, atRingEnd: Bool) -> Double {
+        guard atRingEnd, soundIsMissing(newest: newest, newestAtLastSound: newestAtLastSound) else { return audio }
+        return audio.isFinite ? Swift.max(audio, newest) : newest
+    }
+    /// Nil `newestAtLastSound`: the session has no sound.
+    static func soundIsMissing(newest: Double, newestAtLastSound: Double?) -> Bool {
+        guard newest.isFinite else { return false }
+        return newestAtLastSound.map { newest - $0 > soundHoleSeconds } ?? true
     }
 
     static func pauseArmOpens(wasOpen: Bool, lead: Double) -> Bool {

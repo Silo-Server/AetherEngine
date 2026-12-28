@@ -14,6 +14,10 @@ extension LoadOptions {
         displayCriteriaOwner != .engine ? displayCriteriaOwner : (suppressDisplayCriteria ? .avKit : .engine)
     }
 
+    /// A live start does not wait long for the TV, unless the host asked for the switch itself: then the picture waits for it.
+    var playGateSettleCap: DisplayCriteriaController.SettleCap {
+        isLive && effectiveDisplayCriteriaOwner != .host ? .standard : .awaitObservedEnd
+    }
     var engineWritesDisplayCriteria: Bool { effectiveDisplayCriteriaOwner == .engine }
     var awaitsInboundCriteriaWrite: Bool { effectiveDisplayCriteriaOwner == .avKit }
     var creditsElapsedLoadTimeAgainstBriefPlayGate: Bool { engineWritesDisplayCriteria && !awaitsInboundCriteriaWrite }

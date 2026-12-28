@@ -39,12 +39,6 @@ struct AnnexBHEVCFeedTests {
         #expect(AnnexBHEVCFeed.make(extradata: made.record, width: 320, height: 180) == nil)
     }
 
-    @Test func theSizeIsWhatIsShown() {
-        let small = AnnexBHEVCFeed.pictureSize(sps: Self.small[1]), large = AnnexBHEVCFeed.pictureSize(sps: Self.large[1])
-        #expect(small?.width == 320 && small?.height == 180)
-        #expect(large?.width == 640 && large?.height == 360)
-    }
-
     @Test func aStreamJoinedAnywhereBeginsAtAKeyFrame() throws {
         var feed = try Self.made()
         #expect(take(&feed, [Self.picture(1)]) == nil)
@@ -68,8 +62,11 @@ struct AnnexBHEVCFeedTests {
         var feed = try Self.made()
         #expect(take(&feed, Self.small + [Self.picture(19)])?.format == nil)
         let changed = take(&feed, Self.large + [Self.picture(19)])?.format
-        #expect(changed?.width == 640 && changed?.height == 360 && changed?.record.first == 1)
+        // The size is what is shown: 368 lines are coded.
+        let shown = try #require(changed).parameters
+        #expect(shown.width == 640 && shown.height == 360 && changed?.record.first == 1)
         #expect(take(&feed, Self.large + [Self.picture(19)])?.format == nil)
+        #expect(take(&feed, Self.large + Self.large + [Self.picture(19)])?.format == nil, "the same sets twice are no change")
     }
 
     /// A session that was lost, or refuses the format, must not leave the stream without it.
@@ -78,7 +75,7 @@ struct AnnexBHEVCFeedTests {
         #expect(take(&feed, Self.large + [Self.picture(19)])?.format != nil)
         feed.formatWasRefused()
         #expect(take(&feed, [Self.picture(1)]) == nil)
-        #expect(take(&feed, Self.large + [Self.picture(19)])?.format?.width == 640)
+        #expect(take(&feed, Self.large + [Self.picture(19)])?.format?.parameters.width == 640)
     }
 
     @Test func leadingPicturesAreLeftOutWhereTheSequenceBegins() throws {
@@ -104,16 +101,8 @@ struct AnnexBHEVCFeedTests {
         }
         #expect(shown == Array(stride(from: 2, through: 16, by: 2)))
         #expect(feed.takeCaptions(caption(1), pts: .min).isEmpty)
+        #expect(feed.drainCaptions().map(\.pts) == [18, 20, 22, 24], "the end of the stream brings the rest")
         feed.restart()
         #expect(feed.takeCaptions(caption(1), pts: 1).isEmpty)
-    }
-
-    @Test func aSwitchOfTheTVThatBeganBeforeTheLoadIsWaitedFor() {
-        let second: UInt64 = 1_000_000_000
-        func running(_ start: UInt64?, _ end: UInt64?) -> Bool {
-            DisplayCriteriaController.switchMayBeRunning(startedAtNanos: start, endedAtNanos: end, nowNanos: 100 * second)
-        }
-        #expect(running(99 * second, nil) && running(99 * second, 90 * second))
-        #expect(!running(nil, nil) && !running(98 * second, 99 * second) && !running(80 * second, nil))
     }
 }

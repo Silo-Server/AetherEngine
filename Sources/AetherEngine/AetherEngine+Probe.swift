@@ -386,6 +386,11 @@ extension AetherEngine {
 
     // MARK: - Audio & subtitle track selection (#72, #73)
 
+    /// The track a load starts with before any preference is asked: the one named, or the first when the host wants that.
+    nonisolated static func startingAudioOverride(named: Int32?, startsWithFirst: Bool, tracks: [TrackInfo]) -> Int32? {
+        named ?? (startsWithFirst ? tracks.first.map { Int32($0.id) } : nil)
+    }
+
     nonisolated static func selectAudioIndex(
         tracks: [TrackInfo], override: Int32?, preferredLanguages: [String],
         prefersObjectAudio: Bool = false, rendersDTSX: Bool = true, defaultIndex: Int32 = -1

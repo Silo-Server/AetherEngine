@@ -601,7 +601,8 @@ Other lines `play` prints:
 | `--standard-join`, `--fast-zap`, `--live-cushion SECONDS` | Live join profile and cushion. See [Shared flags](#shared-flags). | `.fastZap`, engine default |
 | `--live-start-immediately` / `--no-live-start-immediately` | `LoadOptions.liveJoinStartsImmediately` (AE#440). | on |
 | `--live-rebuffer-resume SECONDS` | `LoadOptions.liveRebufferResumeSeconds` (AE#1168): the engine ends a mid-stream live rebuffer at this depth. | off (AVPlayer decides) |
-| `--live-source-placed` | `LoadOptions.liveSourcePlacesStart`: starts at the stream's first keyframe and keeps the connect burst as buffer. Pair with `--sw --dvr-window N`. | off |
+| `--live-source-placed` | `LoadOptions.liveSourcePlacesStart`: starts at the stream's first keyframe and keeps the connect burst as buffer. Pair with `--sw`. | off |
+| `--first-audio` | `LoadOptions.startsWithFirstAudioTrack`: plays the first audio track the container lists. | off |
 | `--sw-hardware` | `LoadOptions.softwarePathHardwareDecode`: H.264 and HEVC use VideoToolbox on the software path. Pair with `--sw`. | off |
 | `--live-join-at-start` | `LoadOptions.liveJoinsAtPlaylistStart` (AE#1090): joins at the oldest listed segment. Pair with [`hlsfixture --recording-backlog`](#a-recording-in-progress---recording-backlog). | off |
 | `--header "Name: Value"` | `LoadOptions.httpHeaders`, repeatable. | none |

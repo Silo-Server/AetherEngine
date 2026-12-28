@@ -13,7 +13,16 @@ struct AnnexBHEVCFeed {
         case sample([UInt8], format: Format?)
     }
 
-    struct Format: Equatable { let record: [UInt8], width: Int32, height: Int32 }
+    struct Format { let record: [UInt8], parameters: Parameters }
+
+    final class Parameters {
+        private let codecpar: UnsafeMutablePointer<AVCodecParameters> = avcodec_parameters_alloc()
+        var width: Int32 { withCodecpar { $0.pointee.width } }
+        var height: Int32 { withCodecpar { $0.pointee.height } }
+        /// The pointer lives as long as this object, which Swift may release right after its last use.
+        func withCodecpar<T>(_ body: (UnsafeMutablePointer<AVCodecParameters>) -> T) -> T { withExtendedLifetime(self) { body(codecpar) } }
+        deinit { var p: UnsafeMutablePointer<AVCodecParameters>? = codecpar; avcodec_parameters_free(&p) }
+    }
 
     typealias Captions = (triplets: [CCDataParser.CCTriplet], pts: Int64)
 
@@ -29,7 +38,7 @@ struct AnnexBHEVCFeed {
     static func make(extradata: [UInt8], width: Int32, height: Int32) -> (feed: Self, record: [UInt8])? {
         let sets = VideoConfigRecord.splitAnnexBNALs(extradata).filter { isParameterSet(type($0)) }
         guard let record = record(of: sets, width: width, height: height) else { return nil }
-        return (Self(sequenceSets: sets.filter { type($0) == spsType }), record)
+        return (Self(sequenceSets: sequenceSets(in: sets)), record)
     }
 
     private init(sequenceSets: [[UInt8]]) { self.sequenceSets = sequenceSets }
@@ -39,6 +48,9 @@ struct AnnexBHEVCFeed {
         needsKeyFrame = true; skipsLeading = false; sequenceEnded = false
         captions.removeAll(keepingCapacity: true)
     }
+
+    /// Everything is held back until a key frame comes. A stream that never sends one shows nothing.
+    var waitsForKeyFrame: Bool { needsKeyFrame }
 
     /// The decoder did not take the last format, so the parameter sets are to be offered again.
     mutating func formatWasRefused() { sequenceSets = []; needsKeyFrame = true }
@@ -65,10 +77,11 @@ struct AnnexBHEVCFeed {
         }
 
         var format: Format?
-        let sequence = sets.filter { Self.type($0) == Self.spsType }
-        if let first = sequence.first, sequence != sequenceSets, let size = Self.pictureSize(sps: first),
-           let record = Self.record(of: sets, width: size.width, height: size.height) {
-            sequenceSets = sequence; format = Format(record: record, width: size.width, height: size.height)
+        // Some encoders send the same set twice in one picture.
+        let sequence = Self.sequenceSets(in: sets)
+        if !sequence.isEmpty, sequence != sequenceSets, let parameters = Self.parameters(of: sets),
+           let record = Self.record(of: sets, width: parameters.width, height: parameters.height) {
+            sequenceSets = sequence; format = Format(record: record, parameters: parameters)
             // The new session has none of the pictures before either.
             skipsLeading = !Self.isIDR(picture)
         }
@@ -93,10 +106,19 @@ struct AnnexBHEVCFeed {
         return first.triplets.isEmpty ? [] : [first]
     }
 
+    /// The last pictures', which no later picture pushes out.
+    mutating func drainCaptions() -> [Captions] {
+        defer { captions.removeAll(keepingCapacity: true) }
+        return captions.filter { !$0.triplets.isEmpty }
+    }
+
     // MARK: - NAL unit types (H.265 table 7-1)
 
     private static let spsType: UInt8 = 33
     private static func type(_ nal: [UInt8]) -> UInt8 { nal.isEmpty ? 63 : (nal[0] >> 1) & 0x3F }
+    private static func sequenceSets(in sets: [[UInt8]]) -> [[UInt8]] {
+        sets.filter { type($0) == spsType }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
     private static func isParameterSet(_ type: UInt8) -> Bool { (32...34).contains(type) }
     private static func isKeyFrame(_ type: UInt8) -> Bool { (16...23).contains(type) }
     private static func breaksLink(_ type: UInt8) -> Bool { (16...18).contains(type) }
@@ -106,27 +128,26 @@ struct AnnexBHEVCFeed {
     /// Slices, parameter sets and SEI. Delimiters, filler and Dolby Vision's units (62, 63) are left out.
     private static func belongsInSample(_ type: UInt8) -> Bool { type <= 34 || type == 39 || type == 40 }
 
-    /// The size shown, without what the conformance window cuts off. For 4:2:0, which is all `HardwareVideoDecoder` takes here.
-    static func pictureSize(sps: [UInt8]) -> (width: Int32, height: Int32)? {
-        guard sps.count > 2 else { return nil }
-        return sps.withUnsafeBufferPointer { nal in
-            RBSP.withUnescaped(nal.baseAddress! + 2, count: min(nal.count, 256) - 2) { rbsp -> (width: Int32, height: Int32)? in
-                var r = BitReader(rbsp)
-                guard r.skipHEVCProfileTierLevel(), r.ue() != nil, r.ue() == 1,
-                      let codedWidth = r.ue(), let codedHeight = r.ue(), let window = r.flag() else { return nil }
-                var width = codedWidth, height = codedHeight
-                if window {
-                    guard let left = r.ue(), let right = r.ue(), let top = r.ue(), let bottom = r.ue() else { return nil }
-                    width -= 2 * (left + right); height -= 2 * (top + bottom)
-                }
-                guard (16...8192).contains(width), (16...8192).contains(height) else { return nil }
-                return (Int32(width), Int32(height))
-            } ?? nil
-        }
+    /// What the parameter sets say of the picture (size, colour, aspect), read by libavcodec as it did before for these streams.
+    private static func parameters(of sets: [[UInt8]]) -> Parameters? {
+        guard let codec = avcodec_find_decoder(AV_CODEC_ID_HEVC) else { return nil }
+        var context = avcodec_alloc_context3(codec)
+        defer { avcodec_free_context(&context) }
+        let bytes = annexB(sets), padding = Int(AV_INPUT_BUFFER_PADDING_SIZE)
+        guard let context, let extradata = av_mallocz(bytes.count + padding)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        bytes.withUnsafeBufferPointer { extradata.update(from: $0.baseAddress!, count: bytes.count) }
+        context.pointee.extradata = extradata; context.pointee.extradata_size = Int32(bytes.count)
+        context.pointee.thread_count = 1
+        let parameters = Parameters()
+        guard avcodec_open2(context, codec, nil) >= 0, parameters.withCodecpar({ avcodec_parameters_from_context($0, context) }) >= 0,
+              (16...8192).contains(parameters.width), (16...8192).contains(parameters.height) else { return nil }
+        return parameters
     }
+
+    private static func annexB(_ sets: [[UInt8]]) -> [UInt8] { sets.flatMap { [0, 0, 0, 1] + $0 } }
 
     private static func record(of sets: [[UInt8]], width: Int32, height: Int32) -> [UInt8]? {
         guard Set(sets.map(type)).count == 3 else { return nil }
-        return VideoConfigRecord.fromAnnexB(sets.flatMap { [0, 0, 0, 1] + $0 }, codecID: AV_CODEC_ID_HEVC, width: width, height: height)
+        return VideoConfigRecord.fromAnnexB(annexB(sets), codecID: AV_CODEC_ID_HEVC, width: width, height: height)
     }
 }

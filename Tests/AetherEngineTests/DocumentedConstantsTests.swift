@@ -875,6 +875,28 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("waits up to 0.5 s for that frame", try documentation())
     }
 
+    func testLiveSourcePlacedStartRulesMatchDocumentation() throws {
+        XCTAssertEqual(LiveWindowSizing.liveOnlyFloorSeconds, 60)
+        XCTAssertEqual(AudioLookaheadPolicy.soundHoleSeconds, 1)
+        XCTAssertEqual(LivePictureLoss.limitSeconds, 5)
+        XCTAssertEqual(LivePictureLoss.movingPictures, 10)
+        XCTAssertEqual(LivePictureLoss.movingStepSeconds, 1)
+        let docs = try documentation()
+        assertDocumented("it uses a ring of 60 s that publishes no window", docs)
+        assertDocumented("When more than 1 s of picture has come since the last sound packet", docs)
+        assertDocumented("When 5 s of sound come without a picture", docs)
+        assertDocumented("10 pictures less than 1 s apart", docs)
+    }
+
+    func testDecodeFailureRunMatchesDocumentation() throws {
+        XCTAssertEqual(DecodeFailureRun.limit, 300)
+        XCTAssertEqual(DecodeFailureRun.keyFrames, 2)
+        XCTAssertEqual(DecodeFailureRun.limitWithoutKeyFrames, 1200)
+        let docs = try documentation()
+        assertDocumented("after 300 pictures in a row that failed or were held back, with at least two key frames among them", docs)
+        assertDocumented("after 1,200 pictures without two key frames", docs)
+    }
+
     func testLayerJoinRepairRunMatchesDocumentation() throws {
         XCTAssertEqual(DolbyVisionLayerJoin<Int>.agreeingRunForRepair, 16)
         assertDocumented("once sixteen units agreed", try felDocument())

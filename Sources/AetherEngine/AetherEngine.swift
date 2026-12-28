@@ -2736,7 +2736,9 @@ public final class AetherEngine: ObservableObject {
             let subtitleTracks = probe.subtitleTrackInfos()
             let defaultAudio = probe.audioStreamIndex
             let selectedAudioCandidate = Self.selectAudioIndex(
-                tracks: audioTracks, override: audioSourceStreamIndex,
+                tracks: audioTracks,
+                override: Self.startingAudioOverride(
+                    named: audioSourceStreamIndex, startsWithFirst: options.startsWithFirstAudioTrack, tracks: audioTracks),
                 preferredLanguages: options.preferredAudioLanguages,
                 prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
                     && !options.isLive && !options.audioOnly,
@@ -2993,14 +2995,15 @@ public final class AetherEngine: ObservableObject {
         attempt.probe = sourceProbe
 
         let selectedAudio = Self.selectAudioIndex(
-            tracks: probedAudioTracks, override: audioSourceStreamIndex,
+            tracks: probedAudioTracks,
+            override: Self.startingAudioOverride(
+                named: audioSourceStreamIndex, startsWithFirst: options.startsWithFirstAudioTrack, tracks: probedAudioTracks),
             preferredLanguages: options.preferredAudioLanguages,
             prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
                 && !options.isLive && !options.audioOnly,
             rendersDTSX: options.rendersDTSXObjectAudio, defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
-        let firstAudio = options.startsWithFirstAudioTrack && audioSourceStreamIndex == nil ? probedAudioTracks.first.map { Int32($0.id) } : nil
-        let resolvedInitialAudio = firstAudio ?? selectedAudio ?? probedDefaultAudioIndex
+        let resolvedInitialAudio = selectedAudio ?? probedDefaultAudioIndex
         activeAudioTrackIndex = resolvedInitialAudio >= 0 ? Int(resolvedInitialAudio) : nil
         // Early AtmosDecoderPrimer start on E-AC-3 JOC / Atmos tracks (overlaps criteria, routing, and prepare).
         if !options.audioOnly {
@@ -3070,7 +3073,7 @@ public final class AetherEngine: ObservableObject {
         case .clearStale:
             discardDisplayPreparation()
             resetDisplayCriteriaRespectingOthers()
-            if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation() }
+            if !options.engineWritesDisplayCriteria { displayCriteria.armSwitchObservation(hostWrites: options.effectiveDisplayCriteriaOwner == .host) }
         }
 
         // 2.5 Post-handshake panel-mode snapshot (AE#348, AE#459, AE#667).
@@ -3500,8 +3503,7 @@ public final class AetherEngine: ObservableObject {
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
                             formatKnown: probeOpened, effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary || options.awaitsInboundCriteriaWrite),
-                        // A host that writes the criteria itself has the picture wait for the TV.
-                        settleCap: options.isLive && options.effectiveDisplayCriteriaOwner != .host ? .standard : .awaitObservedEnd,
+                        settleCap: options.playGateSettleCap,
                         creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate,
                         isCurrent: { self.loadGeneration == gen })
                 }
@@ -3583,7 +3585,7 @@ public final class AetherEngine: ObservableObject {
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
                             formatKnown: probeOpened, effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary),
-                        settleCap: options.isLive ? .standard : .awaitObservedEnd,
+                        settleCap: options.playGateSettleCap,
                         creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate,
                         isCurrent: { self.loadGeneration == gen })
                 }

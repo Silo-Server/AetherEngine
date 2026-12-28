@@ -129,6 +129,13 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 
 The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there. Its hwaccel decodes one frame at a time and reached about 51 fps of a 2160p59.94 channel on an A12, which is why HEVC goes to `HardwareVideoDecoder` where it can.
 
+**HEVC with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
+
+- Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out.
+- Closed captions are put in the order the pictures are shown.
+- New parameter sets in the stream rebuild the session. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them.
+- A picture that does not come back ends the session with `softwarePipelineFailed`, so the host can load again. That is after 300 pictures in a row that failed or were held back, with at least two key frames among them, or after 1,200 pictures without two key frames.
+
 ### VideoToolbox output metadata
 
 A VideoToolbox decode callback can keep its output image buffer as a reference picture for later frames. So the engine must not change that buffer carelessly when it fixes colour or pixel-aspect attachments. The hardware video decoder passes the callback's `imageBufferModifiable` flag into `VideoToolboxOutputMetadataNormalizer`, which decides:
@@ -616,6 +623,15 @@ After a reconnect, a live source can send packets again that the engine already 
 
 **DVR cursor recovery.** During a DVR cursor recovery, acquisition waits before appending another packet, so it cannot evict the target while decoders and clocks are being repositioned. Memory and disk retention caps stay in force.
 
+### A start the server places
+
+With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window.
+
+Two more rules apply, because such a stream comes straight from the provider:
+
+- **Missing sound does not stop the picture.** The clock normally pauses when the sound runs out. When more than 1 s of picture has come since the last sound packet, the sound is missing, and the clock follows the picture instead. This also covers a channel without sound and a sound track that sends nothing at the start. A source that sends neither still pauses the clock.
+- **Sound without its picture ends the session.** After a reconnect the picture can be a stream this session does not decode. When 5 s of sound come without a picture, the session fails with `liveSourceUnavailable`, and a new load finds the picture. The rule needs a moving picture first (10 pictures less than 1 s apart), so a radio channel with a still picture plays on. Like a read failure, it ends the session when the source is read, not when playback gets there.
+
 ### Software Live without DVR
 
 Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on the existing Demuxer connection.
@@ -656,7 +672,7 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - If read-ahead setup is unavailable, playback keeps the direct loop.
 - Replay filtering runs before recording and decode, with its existing admission and quarantine limits.
 - Per-packet generation checks, first-keyframe audio admission and the unarmed-video clock fallback still apply.
-- Sessions with a DVR or cushion feeder keep their separate route.
+- Sessions with a DVR or cushion feeder, or with `liveSourcePlacesStart`, keep their separate route.
 - Standard `[SWDiag]` audio-lead and parked-depth reporting covers this path (AE#934).
 - `aOut=` in the same line is the loudest sample handed to the audio renderer since the last line and the renderer's
   volume, as in `-14dB/1.00`. `silent` means the stream itself carries no sound. A level next to a silent TV means the
