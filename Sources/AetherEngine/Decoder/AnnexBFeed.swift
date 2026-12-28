@@ -14,6 +14,8 @@ protocol AnnexBFeed {
     mutating func formatWasRefused()
     /// `pts` is when the picture is shown, `Int64.min` when that is not known.
     mutating func take(_ data: UnsafeBufferPointer<UInt8>, pts: Int64) -> AnnexBStep
+    /// Asked for when a stream opens, and called when the decoder gives that stream up. The next load of it then takes libavcodec.
+    var refusal: (@Sendable () -> Void)? { get }
 }
 
 enum AnnexBStep {
@@ -21,7 +23,7 @@ enum AnnexBStep {
     case skip
     /// `format` is set when the parameter sets changed, and describes this sample and the ones after it.
     case sample([UInt8], format: AnnexBFormat?)
-    /// The stream needs libavcodec. The session ends, and the next load takes that way.
+    /// The stream needs libavcodec. The session ends, and `refusal` sends the next load there.
     case unsupported
 }
 

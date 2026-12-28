@@ -40,12 +40,28 @@ struct AnnexBH264Feed: AnnexBFeed {
     /// More than a picture has in front of it, for a clock that jumps back right there.
     private static let leadingLimit = 16
     private var leadingSkipped = 0
+    /// I pictures with nothing that says decoding can begin there. libavcodec begins at one all the same. One alone can be
+    /// a scene cut in a stream that does mark its key frames.
+    static let unmarkedLimit = 3
+    private var unmarked = 0
     var captionOrder = CaptionOrder()
 
-    /// Sequence sets of streams that refresh a part of each picture and never send a whole one to begin with. Only
-    /// libavcodec can join those, so the next load of one goes there. A live address is new each time, so the sets have to
-    /// tell the stream. Another channel with the same ones then only decodes as it did before.
-    private static let gradual = OSAllocatedUnfairLock(initialState: Set<[UInt8]>())
+    /// Sequence sets of streams that this decoder gave up, the newest last. The next load of one goes to libavcodec, or it
+    /// would come back here and end again. A live address is new each time, so the sets have to tell the stream. Another
+    /// channel with the same ones then only decodes as it did before.
+    private static let refused = OSAllocatedUnfairLock(initialState: [[UInt8]]())
+    static let refusedLimit = 64
+    private static func refuse(_ sequences: [[UInt8]]) {
+        refused.withLock {
+            $0.removeAll(where: sequences.contains)
+            $0 = Array(($0 + sequences).suffix(refusedLimit))
+        }
+    }
+    /// All that the stream opened with, also when a later cut is the reason: it opens with the same ones again.
+    var refusal: (@Sendable () -> Void)? {
+        let opened = Array(sets.sequence.values)
+        return { Self.refuse(opened) }
+    }
 
     /// libavcodec keeps up with 1080p.
     static func isWorthIt(width: Int32, height: Int32) -> Bool { Int(width) * Int(height) > 1920 * 1088 }
@@ -58,12 +74,12 @@ struct AnnexBH264Feed: AnnexBFeed {
         // Any of them can be the one the pictures use. One that this decoder gives up must not bring the next load back here.
         let sequences = Array(sent.sequence.values)
         guard let first = sent.picture.keys.min(), let sets = sent.used(by: first), sequences.allSatisfy(isPlain),
-              gradual.withLock({ $0.isDisjoint(with: sequences) }),
+              refused.withLock({ !$0.contains(where: sequences.contains) }),
               let record = record(of: sets, width: width, height: height) else { return nil }
         return (Self(sets: sent, active: sets), record)
     }
 
-    mutating func restart() { needsKeyFrame = true; beganAt = nil; captionOrder.clear() }
+    mutating func restart() { needsKeyFrame = true; beganAt = nil; unmarked = 0; captionOrder.clear() }
     var waitsForKeyFrame: Bool { needsKeyFrame }
     mutating func formatWasRefused() { active = Sets(); needsKeyFrame = true }
 
@@ -82,12 +98,19 @@ struct AnnexBH264Feed: AnnexBFeed {
         if !found.isEmpty { sets.merge(found) }
         guard let pictureSet else { return .skip }
         guard let used = sets.used(by: pictureSet), let sequence = used.sequence.values.first else { needsKeyFrame = true; return .skip }
-        let isEntry = isIDR || ((needsKeyFrame || used.sequence != active.sequence) && H264SPS.isRandomAccessEntry(fromAnnexB: data))
-        if isEntry || needsKeyFrame { guard Self.isPlain(sequence) else { return .unsupported } }
+        let begins = !isIDR && (needsKeyFrame || beganAt != nil || used.sequence != active.sequence) ? H264SPS.pictureStart(fromAnnexB: data) : nil
+        let isEntry = isIDR || begins?.isEntry == true
+        // The picture that these sets came with was lost, or the stream was cut to one that this decoder cannot begin.
+        // Without either of the two, they were only sent ahead.
+        if used.sequence != active.sequence, !isEntry, active.picture[pictureSet] == nil || begins?.recoveryFrames != nil { needsKeyFrame = true }
+        // What follows is held back until the session has ended.
+        if isEntry || needsKeyFrame { guard Self.isPlain(sequence) else { needsKeyFrame = true; return .unsupported } }
         if needsKeyFrame {
             guard isEntry else {
-                guard H264SPS.beginsGradualRefresh(fromAnnexB: data) else { return .skip }
-                Self.gradual.withLock { _ = $0.insert(sequence) }
+                if begins?.isIntra == true, begins?.recoveryFrames == nil { unmarked += 1 }
+                guard begins?.recoveryFrames ?? 0 > 0 || unmarked >= Self.unmarkedLimit else { return .skip }
+                // It can be another one than the stream opened with.
+                Self.refuse([sequence])
                 return .unsupported
             }
             needsKeyFrame = false; begin(isIDR: isIDR, pts: pts)
@@ -95,8 +118,16 @@ struct AnnexBH264Feed: AnnexBFeed {
             beganAt = nil
         } else if let start = beganAt, pts != .min {
             // Only the pictures right after it in the stream are shown before it.
-            if pts < start, leadingSkipped < Self.leadingLimit { leadingSkipped += 1; return .skip }
-            beganAt = nil
+            if pts >= start {
+                beganAt = nil
+            } else if isEntry {
+                begin(isIDR: false, pts: pts)
+            } else {
+                leadingSkipped += 1
+                // The clock jumped back. The pictures from here on refer to the ones that were left out.
+                if leadingSkipped > Self.leadingLimit { needsKeyFrame = true; beganAt = nil }
+                return .skip
+            }
         }
         let sample = AnnexB.lengthPrefixed(units, of: data)
         // A sequence set can be sent ahead. It holds from a picture that needs none before it.
@@ -114,7 +145,7 @@ struct AnnexBH264Feed: AnnexBFeed {
         return .sample(sample, format: AnnexBFormat(record: record, parameters: parameters))
     }
 
-    private mutating func begin(isIDR: Bool, pts: Int64) { leadingSkipped = 0; beganAt = isIDR || pts == .min ? nil : pts }
+    private mutating func begin(isIDR: Bool, pts: Int64) { leadingSkipped = 0; unmarked = 0; beganAt = isIDR || pts == .min ? nil : pts }
 
     // MARK: - NAL unit types (H.264 table 7-1)
 
@@ -129,9 +160,9 @@ struct AnnexBH264Feed: AnnexBFeed {
         return bits.ue()
     }
 
-    /// Frames only, and a profile that has nothing but 8-bit 4:2:0: Baseline, Main, Extended or High.
+    /// Frames only, in 8-bit 4:2:0: Baseline, Main or High. High can also be without colour.
     private static func isPlain(_ sps: [UInt8]) -> Bool {
-        sps.count > 3 && [66, 77, 88, 100].contains(sps[1]) && H264SPS.frameMbsOnly(fromNAL: sps) == true
+        sps.count > 3 && [66, 77, 100].contains(sps[1]) && H264SPS.isProgressive8Bit420(fromNAL: sps)
     }
 
     private static func record(of sets: Sets, width: Int32, height: Int32) -> [UInt8]? {

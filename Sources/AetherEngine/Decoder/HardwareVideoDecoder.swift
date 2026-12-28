@@ -79,7 +79,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var onKeyframeWhileLost: (@Sendable () -> Void)? { get { skipState.withLock { $0.onKeyframeWhileLost } } set { skipState.withLock { $0.onKeyframeWhileLost = newValue } } }
     /// Told once when the picture does not come back. See `DecodeFailureRun`.
     var onDecodeStuck: (@Sendable () -> Void)? { get { skipState.withLock { $0.onDecodeStuck } } set { skipState.withLock { $0.onDecodeStuck = newValue } } }
-    private func noteFailure() { skipState.withLock { $0.failures.noteFailure() ? $0.onDecodeStuck : nil }?() }
+    private func noteFailure() { if skipState.withLock({ $0.failures.noteFailure() }) { tellStuck() } }
+    private func tellStuck() { annexBRefusal?(); onDecodeStuck?() }
     var callbackFailureCount: Int { skipState.withLock { $0.callbackFailures } }
     var feedEpoch: UInt64 { epochState.withLock { $0 } }
     func adoptFeedEpoch(_ epoch: UInt64) { epochState.withLock { $0 = epoch } }
@@ -126,6 +127,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// Set before `open` for a stream with start codes. Only the decode thread and `open` touch `annexB`; a flush asks for a restart.
     var annexBSource: (feed: any AnnexBFeed, record: [UInt8])?
     private var annexB: (any AnnexBFeed)?
+    /// Set in `open` only, before there is a session whose callbacks read it.
+    private var annexBRefusal: (@Sendable () -> Void)?
     /// The colour the host had assumed for a stream that names none (`untaggedVideoColor`).
     private var assumedHDR: ColorDescription?
     private let annexBRestarts = OSAllocatedUnfairLock(initialState: false)
@@ -186,7 +189,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
         let config = try VideoToolboxVideoFormat.make(stream: stream, record: annexBSource?.record)
-        annexB = annexBSource?.feed
+        annexB = annexBSource?.feed; annexBRefusal = annexB?.refusal
         assumedHDR = nil
         if annexB is AnnexBHEVCFeed, ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc), let ed = codecpar.pointee.extradata,
            !AnnexBHEVCFeed.namesColor(extradata: Array(UnsafeBufferPointer(start: ed, count: Int(codecpar.pointee.extradata_size)))) {
@@ -372,7 +375,9 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if restarts { annexB?.restart() }
         let step = annexB?.take(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)), pts: packet.pointee.pts)
         if case .unsupported? = step {
-            skipState.withLock { $0.failures.giveUp() ? $0.onDecodeStuck : nil }?()
+            // A seek during `take` has left that place in the stream.
+            let isCurrent = sync { (epoch == nil || epoch == feedEpoch) && skipState.withLock { $0.failures.giveUp() } }
+            if isCurrent { tellStuck() }
             return
         }
         guard case .sample(let bytes, let format)? = step else {

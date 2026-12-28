@@ -132,7 +132,8 @@ The option is off by default: it trades a CPU decode the device can keep up with
 **HEVC and H.264 with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
 
 - Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out. For H.264 a key frame is an IDR, or an I picture with a recovery point of 0 frames.
-- An H.264 stream that only refreshes a part of each picture never sends one. The session ends, and the next load of that stream decodes in libavcodec. The same goes for a cut to interlaced or 10-bit H.264.
+- Some H.264 streams never send one: they refresh only a part of each picture, or their I pictures carry no recovery point. The session ends at the first partial refresh, or at the third such I picture. A cut to interlaced, 10-bit or colourless H.264 ends it too.
+- An H.264 stream that this route gave up, for whatever reason, decodes in libavcodec from the next load on. The engine knows it by its sequence parameter sets and remembers the last 64 until the app quits. Another channel with the same sets then takes libavcodec too.
 - Closed captions are put in the order the pictures are shown.
 - New parameter sets in the stream rebuild the session. An H.264 picture parameter set alone does not: the session goes on with it. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
 - A picture that does not come back ends the session with `softwarePipelineFailed`, so the host can load again. That is after 300 pictures in a row that failed or were held back, with at least two key frames among them, or after 1,200 pictures without two key frames.

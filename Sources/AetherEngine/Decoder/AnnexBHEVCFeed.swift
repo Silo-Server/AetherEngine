@@ -25,6 +25,8 @@ struct AnnexBHEVCFeed: AnnexBFeed {
     }
 
     var waitsForKeyFrame: Bool { needsKeyFrame }
+    /// Nil: libavcodec is too slow for the streams this is for.
+    var refusal: (@Sendable () -> Void)? { nil }
 
     mutating func formatWasRefused() { sequenceSets = []; needsKeyFrame = true }
 

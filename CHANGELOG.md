@@ -25,6 +25,7 @@ the public-API contract.
 - **A raw 4K H.264 channel no longer drops pictures with `softwarePathHardwareDecode`.** An A12 Apple TV dropped 182 of
   about 5,000 pictures of a 2160p50 channel, because libavcodec decoded them one at a time with a copy of each. They now
   go straight to `HardwareVideoDecoder`, as HEVC does. H.264 up to 1080p, interlaced and 10-bit H.264 stay on libavcodec.
+  A stream that this route cannot show ends the session once, and decodes in libavcodec from the next load on.
 - **The picture waits for a display switch that the host asked for.** With `displayCriteriaOwner = .host`, a switch that
   began before the load was not seen as running, and a live start went on while the TV was still dark. This holds for
   both playback paths.

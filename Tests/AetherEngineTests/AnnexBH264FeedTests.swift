@@ -3,13 +3,14 @@ import CoreMedia
 import CoreVideo
 import Testing
 import VideoToolbox
+import os
 import AetherLibavcodec
 import AetherLibavformat
 import AetherLibavutil
 @testable import AetherEngine
 
 /// A raw live channel's 2160p H.264 decoded through libavcodec's hwaccel fell behind on an A12 Apple TV.
-@Suite("Annex-B H.264 feeds the hardware decoder")
+@Suite("Annex-B H.264 feeds the hardware decoder", .timeLimit(.minutes(3)))
 struct AnnexBH264FeedTests {
     // x264 High, a grey IDR and a P picture each, at 320x180 and 640x360.
     static let small = units(["6764000cacb202833f3e02d4040405000003000100000300320f142a48", "68ebc3cb22c0"])
@@ -92,7 +93,8 @@ struct AnnexBH264FeedTests {
     @Test func aClockThatJumpsBackAfterTheJoinDoesNotHoldThePicture() throws {
         var feed = try Self.made()
         #expect(take(&feed, [Self.recovery, Self.intra], pts: 9_000_000) != nil)
-        #expect((0..<40).filter { take(&feed, Self.smallNext, pts: $0) != nil }.first == 16)
+        #expect((0..<40).allSatisfy { take(&feed, Self.smallNext, pts: $0) == nil } && feed.waitsForKeyFrame, "they refer to the ones left out")
+        #expect(take(&feed, [Self.recovery, Self.intra], pts: 40) != nil && take(&feed, Self.smallNext, pts: 41) != nil)
     }
 
     @Test func otherParameterSetsAreAnotherFormatOnce() throws {
@@ -139,6 +141,24 @@ struct AnnexBH264FeedTests {
         var feed = try Self.made()
         #expect(take(&feed, [Self.recovery, Self.intra], pts: 450_000) != nil)
         #expect(take(&feed, Self.smallIDR, pts: 360_000) != nil && take(&feed, Self.smallNext, pts: 361_800) != nil)
+        feed.restart()
+        #expect(take(&feed, [Self.recovery, Self.intra], pts: 450_000) != nil)
+        #expect(take(&feed, [Self.recovery, Self.intra], pts: 360_000) != nil, "an I picture that says so is one too")
+        #expect(take(&feed, Self.smallNext, pts: 358_200) == nil && take(&feed, Self.smallNext, pts: 361_800) != nil)
+    }
+
+    @Test func aPictureWhoseSetsTheDecoderNeverGotIsHeldBack() throws {
+        var feed = try Self.made()
+        #expect(take(&feed, Self.small + Self.smallIDR) != nil)
+        // Picture set 1 with sequence set 1. The key frame that they came with was lost.
+        #expect(take(&feed, Self.numberOne) == nil)
+        #expect(take(&feed, Self.otherNext) == nil && feed.waitsForKeyFrame)
+        #expect(take(&feed, Self.smallIDR) != nil)
+    }
+
+    @Test func aCutOffIDRIsNoKeyFrame() throws {
+        var feed = try Self.made()
+        #expect(take(&feed, [[0x65]] + Self.smallNext) == nil && feed.waitsForKeyFrame)
     }
 
     private func isUnsupported(_ feed: inout AnnexBH264Feed, _ nals: [[UInt8]]) -> Bool {
@@ -150,12 +170,49 @@ struct AnnexBH264FeedTests {
         #expect(take(&feed, Self.small + Self.smallIDR) != nil)
         tenBit[0][1] = 110
         #expect(isUnsupported(&feed, tenBit + Self.largeIDR))
+        #expect(take(&feed, Self.largeNext) == nil, "nothing more goes to the old session")
+    }
+
+    @Test func highWithoutColourStaysOnLibavcodec() throws {
+        // The same set with chroma_format_idc 0: ue(1) is 010 and ue(0) is 1, so all behind it moves by two bits.
+        let set = Self.small[0], head = 4
+        var bits = set[head...].flatMap { byte in (0..<8).map { byte >> (7 - $0) & 1 } }
+        #expect(bits[0] == 1 && Array(bits[1...3]) == [0, 1, 0], "sequence set 0, 4:2:0")
+        bits.replaceSubrange(1...3, with: [1])
+        bits += [0, 0]
+        let grey = Array(set[..<head]) + stride(from: 0, to: bits.count, by: 8).map { at in bits[at..<at + 8].reduce(0) { $0 << 1 | $1 } }
+        #expect(H264SPS.isProgressive8Bit420(fromNAL: set) && !H264SPS.isProgressive8Bit420(fromNAL: grey))
+        #expect(H264SPS.frameMbsOnly(fromNAL: grey) == true)
+    }
+
+    /// Its own sequence set, by its level, so that no other test meets it.
+    private static func sets(level: UInt8, _ sets: [[UInt8]] = small) -> [[UInt8]] {
+        var own = sets
+        own[0][3] = level
+        return own
+    }
+
+    @Test func aStreamThatMarksNoKeyFramesGoesToLibavcodecTheNextTime() throws {
+        let extradata = AnnexB.joined(Self.sets(level: 0x0E))
+        var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
+        for _ in 0..<2 { #expect(take(&feed, [Self.intra]) == nil && take(&feed, Self.smallNext) == nil) }
+        #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) != nil)
+        #expect(isUnsupported(&feed, [Self.intra]))
+        #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) == nil)
+    }
+
+    @Test func aStreamThatWasGivenUpGoesToLibavcodecTheNextTime() throws {
+        let extradata = AnnexB.joined(Self.sets(level: 0x14))
+        var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
+        let refusal = try #require(feed.refusal)
+        // It opens with the first sets again, also when it was given up after a cut.
+        #expect(take(&feed, Self.large + Self.largeIDR) != nil)
+        refusal()
+        #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) == nil)
     }
 
     @Test func aStreamThatOnlyRefreshesPartsGoesToLibavcodecTheNextTime() throws {
-        // Its own sequence set (another level), so that no other test meets it.
-        var own = Self.numberOne
-        own[0][3] = 0x0D
+        let own = Self.sets(level: 0x0D, Self.numberOne)
         let extradata = AnnexB.joined(own)
         var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
         #expect(take(&feed, Self.otherNext) == nil)
@@ -167,6 +224,34 @@ struct AnnexBH264FeedTests {
         #expect(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.small), width: 320, height: 180) != nil)
     }
 
+    /// Opens a decoder for 320x180 with `sets`, gives it the pictures, and hands it to `body` before it closes.
+    private func decode(_ pictures: [[[UInt8]]], keys: Set<Int>, sets: [[UInt8]], onFrame: @escaping DecodedFrameHandler = { _, _, _ in },
+                        prepare: (HardwareVideoDecoder) -> Void = { _ in }, body: (HardwareVideoDecoder) throws -> Void) throws {
+        let context = try #require(avformat_alloc_context())
+        defer { avformat_free_context(context) }
+        let stream = try #require(avformat_new_stream(context, nil)), parameters = try #require(stream.pointee.codecpar)
+        parameters.pointee.codec_type = AVMEDIA_TYPE_VIDEO; parameters.pointee.codec_id = AV_CODEC_ID_H264
+        parameters.pointee.width = 320; parameters.pointee.height = 180
+        stream.pointee.time_base = AVRational(num: 1, den: 25)
+        #expect(VideoConfigRecord.installExtradata(parameters, AnnexB.joined(sets)))
+        let decoder = HardwareVideoDecoder()
+        decoder.annexBSource = try #require(AnnexBH264Feed.make(extradata: AnnexB.joined(sets), width: 320, height: 180))
+        prepare(decoder)
+        try decoder.open(stream: stream, onFrame: onFrame)
+        defer { decoder.close() }
+        for (i, picture) in pictures.enumerated() {
+            var packet = av_packet_alloc()
+            defer { av_packet_free(&packet) }
+            let p = try #require(packet), data = AnnexB.joined(picture)
+            try #require(av_new_packet(p, Int32(data.count)) == 0)
+            data.withUnsafeBufferPointer { p.pointee.data.update(from: $0.baseAddress!, count: data.count) }
+            p.pointee.pts = Int64(i); p.pointee.dts = Int64(i); p.pointee.flags = keys.contains(i) ? AV_PKT_FLAG_KEY : 0
+            decoder.decode(packet: p)
+        }
+        decoder.flush()
+        try body(decoder)
+    }
+
     static let hasHardware = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
 
     @Test("the decoder shows the pictures, and those of another size after a cut", .enabled(if: hasHardware))
@@ -176,28 +261,22 @@ struct AnnexBH264FeedTests {
             func add(_ width: Int) { lock.withLock { list.append(width) } }
             var all: [Int] { lock.withLock { list } }
         }
-        let context = try #require(avformat_alloc_context())
-        defer { avformat_free_context(context) }
-        let stream = try #require(avformat_new_stream(context, nil)), parameters = try #require(stream.pointee.codecpar)
-        parameters.pointee.codec_type = AVMEDIA_TYPE_VIDEO; parameters.pointee.codec_id = AV_CODEC_ID_H264
-        parameters.pointee.width = 320; parameters.pointee.height = 180
-        stream.pointee.time_base = AVRational(num: 1, den: 25)
-        #expect(VideoConfigRecord.installExtradata(parameters, AnnexB.joined(Self.plain)))
-        let decoder = HardwareVideoDecoder(), sizes = Sizes()
-        decoder.annexBSource = try #require(AnnexBH264Feed.make(extradata: AnnexB.joined(Self.plain), width: 320, height: 180))
-        try decoder.open(stream: stream) { buffer, _, _ in sizes.add(CVPixelBufferGetWidth(buffer)) }
-        defer { decoder.close() }
+        let sizes = Sizes()
         let pictures = [Self.plain + Self.plainIDR, Self.plainNext, Self.otherSet + Self.otherNext, Self.large + Self.largeIDR, Self.largeNext]
-        for (i, picture) in pictures.enumerated() {
-            var packet = av_packet_alloc()
-            defer { av_packet_free(&packet) }
-            let p = try #require(packet), data = AnnexB.joined(picture)
-            try #require(av_new_packet(p, Int32(data.count)) == 0)
-            data.withUnsafeBufferPointer { p.pointee.data.update(from: $0.baseAddress!, count: data.count) }
-            p.pointee.pts = Int64(i); p.pointee.dts = Int64(i); p.pointee.flags = i == 0 || i == 3 ? AV_PKT_FLAG_KEY : 0
-            decoder.decode(packet: p)
+        try decode(pictures, keys: [0, 3], sets: Self.plain, onFrame: { buffer, _, _ in sizes.add(CVPixelBufferGetWidth(buffer)) }) {
+            #expect(sizes.all == [320, 320, 320, 640, 640] && $0.callbackFailureCount == 0)
         }
-        decoder.flush()
-        #expect(sizes.all == [320, 320, 320, 640, 640] && decoder.callbackFailureCount == 0)
+    }
+
+    @Test("a cut to 10-bit ends the session once, and the next load takes libavcodec", .enabled(if: hasHardware))
+    func aRefusedCutIsToldOnce() throws {
+        let sets = Self.sets(level: 0x15, Self.plain), told = OSAllocatedUnfairLock(initialState: 0)
+        var tenBit = Self.large
+        tenBit[0][1] = 110
+        try decode([sets + Self.plainIDR, tenBit + Self.largeIDR, Self.largeNext, tenBit + Self.largeIDR], keys: [0, 1, 3], sets: sets,
+                   prepare: { $0.onDecodeStuck = { told.withLock { $0 += 1 } } }) {
+            #expect(told.withLock { $0 } == 1 && $0.framesDecoded == 1 && $0.callbackFailureCount == 0)
+        }
+        #expect(AnnexBH264Feed.make(extradata: AnnexB.joined(sets), width: 320, height: 180) == nil)
     }
 }
