@@ -27,9 +27,11 @@ struct DecodeFailureRun {
         told = true
         return true
     }
+    /// For a stream this decoder can never show. True once.
+    mutating func giveUp() -> Bool { defer { told = true }; return !told }
 }
 
-/// VTDecompressionSession-backed HEVC / VP9 / AV1-DV hardware decoder for `SoftwarePlaybackHost`.
+/// VTDecompressionSession-backed HEVC / H.264 (raw live streams) / VP9 / AV1-DV hardware decoder for `SoftwarePlaybackHost`.
 final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private struct HDR10PlusKey: Hashable, Sendable {
         let value: CMTimeValue, timescale: CMTimeScale
@@ -122,8 +124,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var sessionLost = false, awaitingKeyframe = false, droppedAwaitingKeyframe = 0
     private var decoderSpecification: NSDictionary?, pixelBufferAttributes: NSDictionary?
     /// Set before `open` for a stream with start codes. Only the decode thread and `open` touch `annexB`; a flush asks for a restart.
-    var annexBSource: (feed: AnnexBHEVCFeed, record: [UInt8])?
-    private var annexB: AnnexBHEVCFeed?
+    var annexBSource: (feed: any AnnexBFeed, record: [UInt8])?
+    private var annexB: (any AnnexBFeed)?
     /// The colour the host had assumed for a stream that names none (`untaggedVideoColor`).
     private var assumedHDR: ColorDescription?
     private let annexBRestarts = OSAllocatedUnfairLock(initialState: false)
@@ -183,10 +185,10 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if codecpar.pointee.codec_id == AV_CODEC_ID_AV1, !Self.canDecodeAV1InHardware {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
-        let config = try VideoToolboxVideoFormat.make(stream: stream, hevcRecord: annexBSource?.record)
+        let config = try VideoToolboxVideoFormat.make(stream: stream, record: annexBSource?.record)
         annexB = annexBSource?.feed
         assumedHDR = nil
-        if annexB != nil, ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc), let ed = codecpar.pointee.extradata,
+        if annexB is AnnexBHEVCFeed, ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc), let ed = codecpar.pointee.extradata,
            !AnnexBHEVCFeed.namesColor(extradata: Array(UnsafeBufferPointer(start: ed, count: Int(codecpar.pointee.extradata_size)))) {
             assumedHDR = ColorDescription(codecpar: codecpar)
         }
@@ -368,14 +370,18 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             return annexBRestarts.withLock { let restarts = $0; $0 = false; return restarts }
         }) else { return }
         if restarts { annexB?.restart() }
-        guard case .sample(let bytes, let format)? = annexB?.take(
-            UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))) else {
+        let step = annexB?.take(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)), pts: packet.pointee.pts)
+        if case .unsupported? = step {
+            skipState.withLock { $0.failures.giveUp() ? $0.onDecodeStuck : nil }?()
+            return
+        }
+        guard case .sample(let bytes, let format)? = step else {
             // Pictures held back for a key frame are not shown either.
             if annexB?.waitsForKeyFrame == true, !isSessionLost { noteFailure() }
             return
         }
         if let format {
-            let adoption = adoptHEVCFormat(format, epoch: epoch)
+            let adoption = adoptFormat(format, epoch: epoch)
             if adoption != .adopted { annexB?.formatWasRefused() }
             switch adoption {
             case .adopted: break
@@ -387,8 +393,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         // Not those of a picture that was left out.
         if onA53Captions != nil {
-            let found = A53SEIParser.triplets(in: data, size: Int(packet.pointee.size), codec: .hevc, framing: .annexB)
-            for group in annexB?.takeCaptions(found, pts: packet.pointee.pts) ?? [] { emitCaptions(group) }
+            let found = A53SEIParser.triplets(in: data, size: Int(packet.pointee.size), codec: streamCodecID == AV_CODEC_ID_H264 ? .h264 : .hevc, framing: .annexB)
+            for group in annexB?.captionOrder.take(found, pts: packet.pointee.pts) ?? [] { emitCaptions(group) }
         }
         // The packet may be kept for rewind, so its own bytes stay as they are.
         var converted = av_packet_clone(packet)
@@ -399,9 +405,9 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     /// The captions of the last pictures. On the decode thread.
     func drainForEndOfStream() {
-        for group in annexB?.drainCaptions() ?? [] { emitCaptions(group) }
+        for group in annexB?.captionOrder.drain() ?? [] { emitCaptions(group) }
     }
-    private func emitCaptions(_ group: AnnexBHEVCFeed.Captions) {
+    private func emitCaptions(_ group: CaptionOrder.Group) {
         onA53Captions?(group.triplets, Double(group.pts) * Double(timeBase.num) / Double(timeBase.den))
     }
 
@@ -419,13 +425,32 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     /// The stream goes on with other parameter sets, as at a cut to another encoder. The new picture can differ in all that
     /// `open` took from the old one: size, depth, colour and pixel aspect.
-    private func adoptHEVCFormat(_ format: AnnexBHEVCFeed.Format, epoch: UInt64?) -> FormatAdoption {
-        format.parameters.withCodecpar { adoptHEVCFormat(record: format.record, codecpar: $0, epoch: epoch) }
+    private func adoptFormat(_ format: AnnexBFormat, epoch: UInt64?) -> FormatAdoption {
+        guard let parameters = format.parameters else { return adoptPictureSets(record: format.record, epoch: epoch) }
+        return parameters.withCodecpar { adoptFormat(record: format.record, codecpar: $0, epoch: epoch) }
     }
-    private func adoptHEVCFormat(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>, epoch: UInt64?) -> FormatAdoption {
+    /// H.264 only: the same pictures with other picture parameter sets, which can come at any picture. The session keeps
+    /// its reference pictures. If it does not take them, the feed waits for a key frame and offers all of the sets again.
+    private func adoptPictureSets(record: [UInt8], epoch: UInt64?) -> FormatAdoption {
+        sync {
+            if let epoch, epoch != feedEpoch { return .stale }
+            guard !sessionLost else { return .sessionLost }
+            guard let session else { return .stale }
+            let extensions = NSMutableDictionary(dictionary: formatExtensions ?? [:])
+            extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = ["avcC": Data(record)] as NSDictionary
+            var description: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: formatCodecType, width: width, height: height,
+                                                 extensions: extensions, formatDescriptionOut: &description) == noErr, let description,
+                  VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: description) else { return .refused }
+            formatDescription = description; formatExtensions = extensions
+            return .adopted
+        }
+    }
+    private func adoptFormat(record: [UInt8], codecpar: UnsafeMutablePointer<AVCodecParameters>, epoch: UInt64?) -> FormatAdoption {
         let newW = codecpar.pointee.width, newH = codecpar.pointee.height
-        Self.resolveUntaggedColor(codecpar, tenBit: record.count > 17 && record[17] & 7 > 0, assumedHDR: assumedHDR)
-        let config = VideoToolboxVideoFormat.hevc(record: record, codecpar: codecpar)
+        let isHEVC = streamCodecID == AV_CODEC_ID_HEVC
+        Self.resolveUntaggedColor(codecpar, tenBit: isHEVC && record.count > 17 && record[17] & 7 > 0, assumedHDR: assumedHDR)
+        let config = isHEVC ? VideoToolboxVideoFormat.hevc(record: record, codecpar: codecpar) : VideoToolboxVideoFormat.h264(record: record, codecpar: codecpar)
         return sync {
             if let epoch, epoch != feedEpoch { return .stale }
             guard !sessionLost else { return .sessionLost }
@@ -435,8 +460,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // The HDR10 values were the old picture's. The key frame that brought the sets may bring its own.
             guard replaceSessionLocked(
                 old: old, refCon: refConBox, width: newW, height: newH, extensions: config.extensions,
-                descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: format description failed (\($0))", category: .swPlayback) },
-                sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets: session refused (\($0))", category: .swPlayback) }
+                descriptionFailed: { EngineLog.emitLazy("[HardwareVideoDecoder] new \(config.codecName) parameter sets: format description failed (\($0))", category: .swPlayback) },
+                sessionRefused: { EngineLog.emitLazy("[HardwareVideoDecoder] new \(config.codecName) parameter sets: session refused (\($0))", category: .swPlayback) }
             ) else { pixelBufferAttributes = oldAttributes; return .refused }
             // The old session has given its last frame, so no callback reads these now.
             adoptColor(codecpar); streamProfile = codecpar.pointee.profile; reportedPixelBufferType = 0
@@ -444,7 +469,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 bitstream: codecpar.pointee.sample_aspect_ratio, container: AVRational(num: 0, den: 1), width: newW, height: newH)
             describedHDR10 = .none
             staticHDR10State.withLock { $0 = StaticHDR10State(keyFramesLeft: scansHDR10Plus ? HDR10StaticMetadataSEI.keyFramesToScan : 0) }
-            EngineLog.emitLazy("[HardwareVideoDecoder] new HEVC parameter sets, \(newW)x\(newH) \(config.bitDepth)-bit transfer=\(codecpar.pointee.color_trc.rawValue), session rebuilt", category: .swPlayback)
+            EngineLog.emitLazy("[HardwareVideoDecoder] new \(config.codecName) parameter sets, \(newW)x\(newH) \(config.bitDepth)-bit transfer=\(codecpar.pointee.color_trc.rawValue), session rebuilt", category: .swPlayback)
             return .adopted
         }
     }

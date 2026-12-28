@@ -127,6 +127,19 @@ enum H264SPS {
         return isIDR || (!badSlice && recoversHere && sawSlice && allIntra)
     }
 
+    /// A recovery point that takes some pictures, in a stream that refreshes a part of each.
+    static func beginsGradualRefresh(fromAnnexB data: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard let base = data.baseAddress else { return false }
+        var found = false
+        AnnexB.forEachNALUnit(base, count: data.count) { _, range in
+            guard data[range.lowerBound] & 0x1F == 6 else { return true }
+            let count = RBSP.withUnescaped(base + range.lowerBound + 1, count: range.count - 1) { recoveryFrameCount(seiRBSP: $0) } ?? nil
+            found = (count ?? 0) > 0
+            return !found
+        }
+        return found
+    }
+
     static func recoveryFrameCount(seiRBSP rbsp: [UInt8]) -> Int? { rbsp.withUnsafeBufferPointer { recoveryFrameCount(seiRBSP: $0) } }
 
     private static func recoveryFrameCount(seiRBSP rbsp: UnsafeBufferPointer<UInt8>) -> Int? {
