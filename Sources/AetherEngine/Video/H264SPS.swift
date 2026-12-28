@@ -116,9 +116,11 @@ enum H264SPS {
         var picture = PictureStart(), sawSlice = false, allIntra = true
         AnnexB.forEachNALUnit(base, count: data.count) { _, range in
             let start = range.lowerBound, end = range.upperBound
-            guard range.count > 1 else { return true }
             switch data[start] & 0x1F {
-            case 5: picture.isIDR = true; return false
+            case 5:
+                // Only the header is left of it.
+                guard range.count > 1 else { return true }
+                picture.isIDR = true; return false
             case 1:
                 sawSlice = true
                 let ok = RBSP.withUnescaped(base + start + 1, count: min(end, start + 17) - (start + 1)) { head -> Bool in

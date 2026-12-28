@@ -132,7 +132,7 @@ The option is off by default: it trades a CPU decode the device can keep up with
 **HEVC and H.264 with start codes on `HardwareVideoDecoder`.** libavcodec does not see these pictures, so the converted route does its part of the work itself:
 
 - Nothing is decoded before the first key frame, also after a seek or a lost session. Leading pictures that refer to what came before it are left out. For H.264 a key frame is an IDR, or an I picture with a recovery point of 0 frames.
-- Some H.264 streams never send one: they refresh only a part of each picture, or their I pictures carry no recovery point. The session ends at the first partial refresh, or at the third such I picture. A cut to interlaced, 10-bit or colourless H.264 ends it too.
+- Some H.264 streams never send one: they refresh only a part of each picture, or their I pictures carry no recovery point. While the route waits for a key frame, the session ends at the first partial refresh, or with three such I pictures among 300 pictures. A cut to interlaced, 10-bit or colourless H.264 ends it too.
 - An H.264 stream that this route gave up, for whatever reason, decodes in libavcodec from the next load on. The engine knows it by its sequence parameter sets and remembers the last 64 until the app quits. Another channel with the same sets then takes libavcodec too.
 - Closed captions are put in the order the pictures are shown.
 - New parameter sets in the stream rebuild the session. An H.264 picture parameter set alone does not: the session goes on with it. Size, bit depth, colour and pixel aspect are read from the new sets, and the HDR10 values from the key frame that brought them. HLG that only an alternative transfer SEI names, and sets that name no colour, follow the rules for a stream that opens.
@@ -156,7 +156,7 @@ The risk this accepts: later frames could decode from composed pixels, which wou
 
 - from the container first (`mdcv` / `clli` boxes, Matroska colour metadata, both arrive as `codecpar` side data);
 - then from the SEI in the `hvcC` (x265 writes it there), or the metadata OBUs in the `av1C`;
-- then from the first 3 key frames: the SEI for HEVC, the metadata OBUs (`HDR_MDCV`, `HDR_CLL`) for hardware AV1. This decoder opens no H.264, and VP9 has no in-band HDR10 metadata. Frames before the values are found go out without them.
+- then from the first 3 key frames: the SEI for HEVC, the metadata OBUs (`HDR_MDCV`, `HDR_CLL`) for hardware AV1. H.264 on this decoder is 8-bit SDR and is not scanned, and VP9 has no in-band HDR10 metadata. Frames before the values are found go out without them.
 
 AV1's content light level has Core Video's layout. Its mastering display does not (red first, 0.16 fixed point chromaticity, 24.8 and 18.14 fixed point luminance), so it is converted.
 

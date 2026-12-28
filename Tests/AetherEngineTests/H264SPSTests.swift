@@ -112,6 +112,11 @@ final class H264SPSTests: XCTestCase {
         })
     }
 
+    func testASliceOrIDRWithOnlyItsHeaderIsNoEntry() {
+        XCTAssertFalse(withBuf(annexB([sps720, pps, recoveryNow, iSlice, [0x41]])) { H264SPS.isRandomAccessEntry(fromAnnexB: $0) })
+        XCTAssertFalse(withBuf(annexB([sps720, pps, [0x65], pSlice])) { H264SPS.isRandomAccessEntry(fromAnnexB: $0) })
+    }
+
     func testRecoveryFrameCountParsesTheMessage() {
         XCTAssertEqual(H264SPS.recoveryFrameCount(seiRBSP: [0x06, 0x01, 0xc4, 0x80]), 0)
         XCTAssertEqual(H264SPS.recoveryFrameCount(seiRBSP: [0x06, 0x01, 0x71, 0x80]), 2)

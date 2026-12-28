@@ -47,6 +47,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         var callbackFailures = 0
         var failures = DecodeFailureRun()
         var onDecodeStuck: (@Sendable () -> Void)?
+        var annexBRefusal: (@Sendable () -> Void)?
         var callbackFailureSession: UInt64 = 0
     }
 
@@ -80,7 +81,14 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// Told once when the picture does not come back. See `DecodeFailureRun`.
     var onDecodeStuck: (@Sendable () -> Void)? { get { skipState.withLock { $0.onDecodeStuck } } set { skipState.withLock { $0.onDecodeStuck = newValue } } }
     private func noteFailure() { if skipState.withLock({ $0.failures.noteFailure() }) { tellStuck() } }
-    private func tellStuck() { annexBRefusal?(); onDecodeStuck?() }
+    /// For a packet, on the decode thread. One from before a seek says nothing about the place that the stream is at now.
+    private func noteFailure(of epoch: UInt64?, _ note: (inout DecodeFailureRun) -> Bool = { $0.noteFailure() }) {
+        if sync({ (epoch == nil || epoch == feedEpoch) && skipState.withLockUnchecked { note(&$0.failures) } }) { tellStuck() }
+    }
+    private func tellStuck() {
+        let (refusal, told) = skipState.withLock { ($0.annexBRefusal, $0.onDecodeStuck) }
+        refusal?(); told?()
+    }
     var callbackFailureCount: Int { skipState.withLock { $0.callbackFailures } }
     var feedEpoch: UInt64 { epochState.withLock { $0 } }
     func adoptFeedEpoch(_ epoch: UInt64) { epochState.withLock { $0 = epoch } }
@@ -127,8 +135,6 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// Set before `open` for a stream with start codes. Only the decode thread and `open` touch `annexB`; a flush asks for a restart.
     var annexBSource: (feed: any AnnexBFeed, record: [UInt8])?
     private var annexB: (any AnnexBFeed)?
-    /// Set in `open` only, before there is a session whose callbacks read it.
-    private var annexBRefusal: (@Sendable () -> Void)?
     /// The colour the host had assumed for a stream that names none (`untaggedVideoColor`).
     private var assumedHDR: ColorDescription?
     private let annexBRestarts = OSAllocatedUnfairLock(initialState: false)
@@ -189,7 +195,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
         let config = try VideoToolboxVideoFormat.make(stream: stream, record: annexBSource?.record)
-        annexB = annexBSource?.feed; annexBRefusal = annexB?.refusal
+        annexB = annexBSource?.feed; keepRefusal()
         assumedHDR = nil
         if annexB is AnnexBHEVCFeed, ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc), let ed = codecpar.pointee.extradata,
            !AnnexBHEVCFeed.namesColor(extradata: Array(UnsafeBufferPointer(start: ed, count: Int(codecpar.pointee.extradata_size)))) {
@@ -375,25 +381,23 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if restarts { annexB?.restart() }
         let step = annexB?.take(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)), pts: packet.pointee.pts)
         if case .unsupported? = step {
-            // A seek during `take` has left that place in the stream.
-            let isCurrent = sync { (epoch == nil || epoch == feedEpoch) && skipState.withLock { $0.failures.giveUp() } }
-            if isCurrent { tellStuck() }
+            noteFailure(of: epoch) { $0.giveUp() }
             return
         }
         guard case .sample(let bytes, let format)? = step else {
             // Pictures held back for a key frame are not shown either.
-            if annexB?.waitsForKeyFrame == true, !isSessionLost { noteFailure() }
+            if annexB?.waitsForKeyFrame == true, !isSessionLost { noteFailure(of: epoch) }
             return
         }
         if let format {
             let adoption = adoptFormat(format, epoch: epoch)
             if adoption != .adopted { annexB?.formatWasRefused() }
             switch adoption {
-            case .adopted: break
+            case .adopted: keepRefusal()
             case .stale: return
             // The rebuild is tried again at a key frame, and this is one that does not reach the check below.
             case .sessionLost: onKeyframeWhileLost?(); return
-            case .refused: skipState.withLock { $0.failures.noteKeyFrame() }; noteFailure(); return
+            case .refused: skipState.withLock { $0.failures.noteKeyFrame() }; noteFailure(of: epoch); return
             }
         }
         // Not those of a picture that was left out.
@@ -425,6 +429,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         codecpar.pointee.color_space = color.matrix
         if named.range == AVCOL_RANGE_UNSPECIFIED { codecpar.pointee.color_range = color.range }
     }
+
+    private func keepRefusal() { let refusal = annexB?.refusal; skipState.withLock { $0.annexBRefusal = refusal } }
 
     private enum FormatAdoption { case adopted, stale, sessionLost, refused }
 

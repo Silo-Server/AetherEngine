@@ -40,10 +40,10 @@ struct AnnexBH264Feed: AnnexBFeed {
     /// More than a picture has in front of it, for a clock that jumps back right there.
     private static let leadingLimit = 16
     private var leadingSkipped = 0
-    /// I pictures with nothing that says decoding can begin there. libavcodec begins at one all the same. One alone can be
-    /// a scene cut in a stream that does mark its key frames.
-    static let unmarkedLimit = 3
-    private var unmarked = 0
+    /// I pictures with nothing that says decoding can begin there. libavcodec begins at one all the same. They can also be
+    /// scene cuts in a stream that does mark its key frames, so that gets this many pictures to send one.
+    static let unmarkedLimit = 3, unmarkedPatience = 300
+    private var unmarked = 0, heldBack = 0
     var captionOrder = CaptionOrder()
 
     /// Sequence sets of streams that this decoder gave up, the newest last. The next load of one goes to libavcodec, or it
@@ -57,11 +57,12 @@ struct AnnexBH264Feed: AnnexBFeed {
             $0 = Array(($0 + sequences).suffix(refusedLimit))
         }
     }
-    /// All that the stream opened with, also when a later cut is the reason: it opens with the same ones again.
+    /// What the stream opened with and what it has now: after a cut, the next load can open with either.
     var refusal: (@Sendable () -> Void)? {
-        let opened = Array(sets.sequence.values)
-        return { Self.refuse(opened) }
+        let sequences = opened + active.sequence.values.filter { !opened.contains($0) }
+        return { Self.refuse(sequences) }
     }
+    private let opened: [[UInt8]]
 
     /// libavcodec keeps up with 1080p.
     static func isWorthIt(width: Int32, height: Int32) -> Bool { Int(width) * Int(height) > 1920 * 1088 }
@@ -76,10 +77,12 @@ struct AnnexBH264Feed: AnnexBFeed {
         guard let first = sent.picture.keys.min(), let sets = sent.used(by: first), sequences.allSatisfy(isPlain),
               refused.withLock({ !$0.contains(where: sequences.contains) }),
               let record = record(of: sets, width: width, height: height) else { return nil }
-        return (Self(sets: sent, active: sets), record)
+        return (Self(sets: sent, active: sets, opened: sequences), record)
     }
 
-    mutating func restart() { needsKeyFrame = true; beganAt = nil; unmarked = 0; captionOrder.clear() }
+    private init(sets: Sets, active: Sets, opened: [[UInt8]]) { self.sets = sets; self.active = active; self.opened = opened }
+
+    mutating func restart() { needsKeyFrame = true; beganAt = nil; unmarked = 0; heldBack = 0; captionOrder.clear() }
     var waitsForKeyFrame: Bool { needsKeyFrame }
     mutating func formatWasRefused() { active = Sets(); needsKeyFrame = true }
 
@@ -107,8 +110,9 @@ struct AnnexBH264Feed: AnnexBFeed {
         if isEntry || needsKeyFrame { guard Self.isPlain(sequence) else { needsKeyFrame = true; return .unsupported } }
         if needsKeyFrame {
             guard isEntry else {
+                heldBack += 1
                 if begins?.isIntra == true, begins?.recoveryFrames == nil { unmarked += 1 }
-                guard begins?.recoveryFrames ?? 0 > 0 || unmarked >= Self.unmarkedLimit else { return .skip }
+                guard begins?.recoveryFrames ?? 0 > 0 || (unmarked >= Self.unmarkedLimit && heldBack >= Self.unmarkedPatience) else { return .skip }
                 // It can be another one than the stream opened with.
                 Self.refuse([sequence])
                 return .unsupported
@@ -145,7 +149,7 @@ struct AnnexBH264Feed: AnnexBFeed {
         return .sample(sample, format: AnnexBFormat(record: record, parameters: parameters))
     }
 
-    private mutating func begin(isIDR: Bool, pts: Int64) { leadingSkipped = 0; unmarked = 0; beganAt = isIDR || pts == .min ? nil : pts }
+    private mutating func begin(isIDR: Bool, pts: Int64) { leadingSkipped = 0; unmarked = 0; heldBack = 0; beganAt = isIDR || pts == .min ? nil : pts }
 
     // MARK: - NAL unit types (H.264 table 7-1)
 

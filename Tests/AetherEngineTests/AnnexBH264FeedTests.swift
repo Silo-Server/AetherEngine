@@ -195,20 +195,28 @@ struct AnnexBH264FeedTests {
     @Test func aStreamThatMarksNoKeyFramesGoesToLibavcodecTheNextTime() throws {
         let extradata = AnnexB.joined(Self.sets(level: 0x0E))
         var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
-        for _ in 0..<2 { #expect(take(&feed, [Self.intra]) == nil && take(&feed, Self.smallNext) == nil) }
+        #expect((1..<300).allSatisfy { take(&feed, $0 % 50 == 0 ? [Self.intra] : Self.smallNext) == nil })
         #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) != nil)
         #expect(isUnsupported(&feed, [Self.intra]))
         #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) == nil)
     }
 
+    @Test func sceneCutsBeforeTheFirstKeyFrameAreWaitedOut() throws {
+        var feed = try Self.made()
+        #expect((0..<200).allSatisfy { take(&feed, $0 % 10 == 0 ? [Self.intra] : Self.smallNext) == nil })
+        #expect(take(&feed, Self.smallIDR) != nil)
+    }
+
     @Test func aStreamThatWasGivenUpGoesToLibavcodecTheNextTime() throws {
         let extradata = AnnexB.joined(Self.sets(level: 0x14))
         var feed = try #require(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180)).feed
+        // After a cut, the next load can open with the sets from before it or with the new ones.
+        let after = Self.sets(level: 0x16, Self.large), other = AnnexB.joined(after)
+        #expect(take(&feed, after + Self.largeIDR) != nil)
         let refusal = try #require(feed.refusal)
-        // It opens with the first sets again, also when it was given up after a cut.
-        #expect(take(&feed, Self.large + Self.largeIDR) != nil)
         refusal()
         #expect(AnnexBH264Feed.make(extradata: extradata, width: 320, height: 180) == nil)
+        #expect(AnnexBH264Feed.make(extradata: other, width: 640, height: 360) == nil)
     }
 
     @Test func aStreamThatOnlyRefreshesPartsGoesToLibavcodecTheNextTime() throws {
