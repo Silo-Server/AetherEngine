@@ -177,6 +177,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var nativeSubtitleRenditionInfosForSession: [NativeSubtitleRenditionInfo] = []
         var nativeSubtitleSourceStreamIndicesForSession: [Int32?] = []
         var readAheadRestartTargets: Set<Int> = []
+        /// The session whose lost source is waiting for its stored media to run low.
+        var lostSourceWaitEpoch: UInt64? = nil
         var liveRetentionScheduled = false; var liveRetentionRevision: UInt64 = 0
         var vodVideoConfigurationMismatch: (epoch: UInt64, summary: String)? = nil
         var vodSourceFailure: VODSourceFailure? = nil
@@ -2493,7 +2495,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     func releaseSupersededAuthoritativeRestart() { withSession { $0.restartCoalescer.clearSupersededAuthoritativePending() } }
 
-    func requestRestart(at idx: Int, authoritative: Bool = false,
+    /// - Parameter keepsPlaying: AVPlayer plays on from stored media meanwhile, so the restart is no seek to report.
+    func requestRestart(at idx: Int, authoritative: Bool = false, keepsPlaying: Bool = false,
                         reviving revive: (deadProducer: HLSSegmentProducer?, sessionEpoch: UInt64)? = nil) {
         if sequentialOriginPinsProducerToZero {
             EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(idx) refused: a sequential origin can only be read from byte 0, so the reposition would mislabel content; surfacing source failure", category: .session)
@@ -2504,7 +2507,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             if let revive, !Self.meteredReviveStillOwed(
                 sessionUnchanged: s.sessionEpoch == revive.sessionEpoch,
                 deadProducerInstalled: s.producer === revive.deadProducer && !s.restartCoalescer.isInFlight) { return (false, nil, true) }
-            if readAhead { s.readAheadRestartTargets.insert(idx) }
+            if readAhead || keepsPlaying { s.readAheadRestartTargets.insert(idx) }
             let run = s.restartCoalescer.begin(idx, authoritative: authoritative)
             return (run, idx >= 0 && idx < s.segmentPlan.count ? s.segmentPlan[idx].startSeconds : nil, false)
         }
@@ -2517,7 +2520,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var published = false
         func publish(_ target: Int, _ time: Double?) {
             if withSession({ $0.readAheadRestartTargets.remove(target) != nil }), !published {
-                EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(target) continues the player's read-ahead; not published as a seek", category: .session); return
+                EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(target) leaves the player where it is; not published as a seek", category: .session); return
             }
             published = true; onSeekStateChanged?(true, time)
         }
