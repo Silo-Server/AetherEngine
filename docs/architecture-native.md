@@ -445,6 +445,7 @@ Rule 2 is what keeps a resume. Before the first frame the rendered position is s
 
 - It publishes when 10 s or less are left. With everything up to the end stored, it never does.
 - A seek to media that is not stored makes the provider restart the producer. That one gets 10 s (`sourceFailureRestartGraceSeconds`) to store something, not its whole retry ladder: 13 tries take about 80 s on a refused connection and over 5 minutes on one that hangs.
+- A seek on the AVPlayer itself (Picture in Picture) into the segment right after the stored ones looks like reading ahead. So a playhead that stands still for 10 s, while playback is meant to run and AVPlayer asks for a missing segment, counts as run out.
 - A newly stored segment ends the wait.
 
 ### A stall while AVPlayer waits on the loopback

@@ -85,6 +85,18 @@ struct LostSourcePlaysStoredMediaTests {
         try await waitFor { !recorder.failures.isEmpty }
     }
 
+    /// AVPlayer may still ask for the segment after the stored ones when the viewer pauses.
+    @Test("A pause does not use up the stored media")
+    func pauseKeepsWaiting() async throws {
+        let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0)
+        defer { cache.close() }
+        engine.playIntentProvider = { false }
+        recorder.position = 20
+        engine.handleVODReadErrorExit(-5)
+        cache.declareTarget(10)
+        #expect(try await waitFor(upTo: .seconds(13)) { !recorder.failures.isEmpty } == false)
+    }
+
     @Test("Reading ahead to the end of the stored media is no seek")
     func readAheadIsNoSeek() async throws {
         let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0)
@@ -136,8 +148,10 @@ struct LostSourcePlaysStoredMediaTests {
         for index in 10..<20 { cache.store(index: index, data: Data([1])) }
         recorder.position = 60
         engine.handleVODReadErrorExit(-5)
-        recorder.position = 78
-        #expect(try await waitFor(upTo: .seconds(4)) { !recorder.failures.isEmpty } == false)
+        for position in [78.0, 80] {
+            recorder.position = position
+            #expect(try await waitFor(upTo: .seconds(3)) { !recorder.failures.isEmpty } == false, "at \(position) of 80 s")
+        }
     }
 
     @Test("A seek back to media that is no longer stored ends a wait")

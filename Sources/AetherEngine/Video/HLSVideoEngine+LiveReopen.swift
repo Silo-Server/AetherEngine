@@ -357,8 +357,8 @@ extension HLSVideoEngine {
     /// Infinite once everything up to the end is stored: the session does not need the source any more.
     private func storedSecondsAhead() -> Double {
         guard !consumerWaitsPastGap else { return 0 }
-        let anchor = consumerRecoveryTarget().anchor, ahead = contiguousForwardReadAheadSeconds(playlistSeconds: anchor)
-        guard ahead > 0, let last = withSession({ $0.segmentPlan.last }) else { return ahead }
+        let (anchor, index) = consumerRecoveryTarget(), ahead = contiguousForwardReadAheadSeconds(playlistSeconds: anchor)
+        guard provider?.hasStoredSegment(at: index) == true, let last = withSession({ $0.segmentPlan.last }) else { return ahead }
         return anchor + ahead >= last.startSeconds + last.durationSeconds - 0.01 ? .infinity : ahead
     }
 
@@ -402,24 +402,27 @@ extension HLSVideoEngine {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self else { return }
                 let storedNow = self.cache?.totalStoredCount ?? 0
-                let waits = self.withSession { s -> Bool in
-                    guard s.sessionEpoch == sessionEpoch, let wait = s.lostSourceWait, wait.epoch == sessionEpoch else { return false }
-                    if storedNow > wait.stored { s.lostSourceWait = nil; return false }
-                    return true
+                let baseline = self.withSession { s -> Int? in
+                    guard s.sessionEpoch == sessionEpoch, let wait = s.lostSourceWait, wait.epoch == sessionEpoch else { return nil }
+                    if storedNow > wait.stored { s.lostSourceWait = nil; return nil }
+                    return wait.stored
                 }
-                guard waits else { return }
+                guard let baseline else { return }
                 // A seek by AVKit into the segment after the stored ones looks like reading ahead, but nothing moves.
-                let position = self.currentPlaybackPositionProvider?()
-                frozen = position == lastPosition && self.consumerWaitsForSegment ? frozen + 1 : 0; lastPosition = position
+                let position = self.currentPlaybackPositionProvider?(), plays = self.playIntentProvider?() ?? true
+                frozen = plays && position == lastPosition && self.consumerWaitsForSegment ? frozen + 1 : 0; lastPosition = position
                 let ahead = frozen >= Self.sourceFailureRestartGraceSeconds ? 0 : self.storedSecondsAhead()
                 drained = ahead <= Self.sourceFailureLeadSeconds ? drained + 1 : 0
                 guard Self.lostSourceEndsSession(
                     aheadSeconds: ahead, seekWaits: self.consumerWaitsPastGap || self.recoverySeekTargetProvider?() != nil,
                     producerFinished: self.currentProducerFinished, secondsDrained: drained) else { continue }
-                // Another error may have published it meanwhile.
-                let publishes = self.withSession { s -> Bool in defer { s.lostSourceWait = nil }; return s.lostSourceWait?.epoch == sessionEpoch }
-                if publishes { self.surfaceVODSourceFailure(code, "Source read failed") }
-                return
+                // Another error may have published it meanwhile, or found new media and moved the wait.
+                let publishes = self.withSession { s -> Bool in
+                    guard let wait = s.lostSourceWait, wait == (sessionEpoch, baseline) else { return false }
+                    s.lostSourceWait = nil; return true
+                }
+                guard publishes else { continue }
+                self.surfaceVODSourceFailure(code, "Source read failed"); return
             }
         }
     }
