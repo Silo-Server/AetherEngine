@@ -15,8 +15,8 @@ the public-API contract.
 - **A lost VOD source no longer throws away stored media.** On the native path, `.vodSourceFailed` for a dead source was
   published as soon as the reopens were spent, about 4 minutes after a refused connection, however much was stored. A
   host answers it with a new load, which starts with nothing. It now comes when 10 s of stored media are left, or
-  shortly after a seek past it. A reopen that playback does not wait for is also no longer reported as a seek, which
-  never landed.
+  shortly after a seek to media that is not stored. A reopen that playback does not wait for is also no longer reported
+  as a seek, which never landed.
 - **A live server can place the start.** With `liveSourcePlacesStart`, a raw live stream on the software path begins
   at its first keyframe at once and keeps everything the server sent as buffer, with or without a DVR window. A stall
   no longer moves the session closer to the live edge. Missing sound does not stop the picture, and sound that goes on

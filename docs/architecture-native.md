@@ -443,8 +443,8 @@ Rule 2 is what keeps a resume. Before the first frame the rendered position is s
 
 **When the read-error revives are spent**, `surfaceReadFailureOnceDrained(_:)` holds the failure back while more than 10 s (`sourceFailureLeadSeconds`) are stored ahead of that spot. It checks once a second:
 
-- It publishes when 10 s or less are left and no producer runs.
-- A seek past the stored media makes the provider restart the producer. That one gets 10 s (`sourceFailureRestartGraceSeconds`) to store something, not its whole retry ladder: 13 tries take about 80 s on a refused connection and over 5 minutes on one that hangs.
+- It publishes when 10 s or less are left. With everything up to the end stored, it never does.
+- A seek to media that is not stored makes the provider restart the producer. That one gets 10 s (`sourceFailureRestartGraceSeconds`) to store something, not its whole retry ladder: 13 tries take about 80 s on a refused connection and over 5 minutes on one that hangs.
 - A newly stored segment ends the wait.
 
 ### A stall while AVPlayer waits on the loopback

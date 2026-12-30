@@ -1909,6 +1909,8 @@ public final class AetherEngine: ObservableObject {
     }
 
     private func reconcileNativeSeekTransport(host: NativeAVPlayerHost, isStarved: Bool) {
+        // A lost source can fail the session while its seek still waits. That failure stands.
+        if isStarved, case .error = state { return }
         let now = Date()
         if isStarved, now >= stallRecoveryWindowUntil {
             stallRecoveryWindowUntil = now.addingTimeInterval(Self.stallRecoveryWindowSeconds)
@@ -4127,8 +4129,7 @@ public final class AetherEngine: ObservableObject {
             }
             setSeekSlot(\.programmatic, inFlight: false, target: nil)
             reportSeekStalled()
-            // A lost source can fail the session while its seek still waits here. That failure stands.
-            if case .error = state {} else { reconcileNativeSeekTransport(host: host, isStarved: true) }
+            reconcileNativeSeekTransport(host: host, isStarved: true)
             EngineLog.emitLazy("[AetherEngine] seek still buffering after re-anchor + full budget (\(Self.nativeSeekMaxDeadlineExtensions) waits); holding clock at target \(String(format: "%.2f", target))s (no revert), reported as stalled", category: .engine)
             return false
         }

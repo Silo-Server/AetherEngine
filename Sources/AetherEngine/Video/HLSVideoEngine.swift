@@ -177,8 +177,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var nativeSubtitleRenditionInfosForSession: [NativeSubtitleRenditionInfo] = []
         var nativeSubtitleSourceStreamIndicesForSession: [Int32?] = []
         var readAheadRestartTargets: Set<Int> = []
-        /// The session whose lost source is waiting for its stored media to run low.
-        var lostSourceWaitEpoch: UInt64? = nil
+        /// A lost source waiting for the stored media to run low: its session, and the segments stored when it was lost.
+        var lostSourceWait: (epoch: UInt64, stored: Int)? = nil
         var liveRetentionScheduled = false; var liveRetentionRevision: UInt64 = 0
         var vodVideoConfigurationMismatch: (epoch: UInt64, summary: String)? = nil
         var vodSourceFailure: VODSourceFailure? = nil
