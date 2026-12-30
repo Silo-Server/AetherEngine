@@ -12,8 +12,8 @@ the public-API contract.
 
 ### Silo fork
 
-- **Reading ahead no longer pushes the host out of memory on tvOS.** Segments written more than three past the one
-  being played skip the system's file cache. During a 73 Mbit/s 4K film the host's controls took 1.4 s to appear on
+- **Reading ahead no longer pushes the host out of memory on tvOS.** The segments a session writes skip the
+  system's file cache. During a 73 Mbit/s 4K film the host's controls took 1.4 s to appear on
   average, up to 2.7 s, while their code was read back; now 0.2 s. The read-ahead is as large as before.
 - **A live server can place the start.** With `liveSourcePlacesStart`, a raw live stream on the software path begins
   at its first keyframe at once and keeps everything the server sent as buffer, with or without a DVR window. A stall

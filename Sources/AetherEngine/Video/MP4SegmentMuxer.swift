@@ -93,8 +93,7 @@ final class MP4SegmentMuxer {
     private var currentStagingPath: URL
     var stagingURL: URL { currentStagingPath }
     private var fd: Int32 = -1
-    /// Whether the segment with this index is written past the file cache. Nil for a file read back at once.
-    private let bypassesFileCache: (@Sendable (Int) -> Bool)?
+    private let bypassesFileCache: Bool
     private var formatContext: UnsafeMutablePointer<AVFormatContext>?
     private var pb: UnsafeMutablePointer<AVIOContext>?
     private var headerWritten = false, moovFlushed = false, audioPacketWritten = false
@@ -188,9 +187,9 @@ final class MP4SegmentMuxer {
          admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)? = nil,
          discardStaging: (@Sendable (URL) -> Void)? = nil,
          onStagingBytesWritten: (@Sendable () -> Void)? = nil,
-         bypassesFileCache: (@Sendable (Int) -> Bool)? = nil,
          isOneShot: Bool = false, onInitCaptured: @escaping (Data) -> Void) throws {
-        self.bypassesFileCache = bypassesFileCache
+        // A one-shot file is read back at once and deleted.
+        self.bypassesFileCache = !isOneShot
         self.currentSegmentIndex = initialSegmentIndex; self.sessionDir = sessionDir
         self.haveAudio = audio != nil; self.audioDelaySeconds = audioDelaySeconds
         self.audioNeedsParsedPacketForMoov = audio.map { Self.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
@@ -222,7 +221,7 @@ final class MP4SegmentMuxer {
             if Self.isOutOfSpace(error) { onStorageExhausted?() }
             throw error
         }
-        if bypassesFileCache?(initialSegmentIndex) == true { SegmentFileCaching.bypass(firstFd) }
+        if bypassesFileCache { SegmentFileCaching.bypass(firstFd) }
         self.fd = firstFd
 
         let counter = ByteCounter()
@@ -605,7 +604,7 @@ final class MP4SegmentMuxer {
         let nextPath = Self.stagingPath(forSegmentIndex: nextIdx, in: sessionDir)
         do {
             let nextFd = try Self.openPosix(path: nextPath)
-            if bypassesFileCache?(nextIdx) == true { SegmentFileCaching.bypass(nextFd) }
+            if bypassesFileCache { SegmentFileCaching.bypass(nextFd) }
             self.fd = nextFd; self.currentStagingPath = nextPath; self.currentSegmentIndex = nextIdx
             byteCounter.fd = nextFd; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
         } catch {
