@@ -319,17 +319,17 @@ extension HLSVideoEngine {
                 surfaceVODSourceFailure(code, "Source is rate limiting this session", kind: .sourceRateLimited)
             } else if gate.ceilingHit, let ceiling = gate.ceiling {
                 EngineLog.emitLazy("[HLSVideoEngine] AE#1085 VOD readError revive ceiling reached (\(ceiling.maxRevives) revives already in the last \(Int(ceiling.windowSeconds))s); giving up so the host decides whether to reopen this source", category: .session)
-                surfaceVODSourceFailure(code, "Source read failed")
+                surfaceReadFailureOnceDrained(code)
             } else {
                 EngineLog.emitLazy("[HLSVideoEngine] #169 VOD readError revive cap reached (\(gate.attempts) failures, cap \(gate.cap)); giving up (source not readable in this session)", category: .session)
-                surfaceVODSourceFailure(code, "Source read failed")
+                surfaceReadFailureOnceDrained(code)
             }
             return
         }
         let (anchor, idx) = consumerRecoveryTarget()
         guard metered else {
             EngineLog.emitLazy("[HLSVideoEngine] #169 VOD pump died mid-session (readError \(code)); rebuilding producer on a fresh demuxer at \(String(format: "%.2f", anchor))s -> seg\(idx) (attempt \(gate.attempts)/\(gate.cap))", category: .session)
-            requestRestart(at: idx, authoritative: true); return
+            requestRestart(at: idx, authoritative: true, keepsPlaying: playsStoredSegment(idx)); return
         }
         let delay = Self.rateLimitReviveDelay(attempt: gate.attempts)
         onNetworkPhaseChanged?(.reconnecting)
@@ -338,6 +338,94 @@ extension HLSVideoEngine {
         BlockingWork.detached(priority: .userInitiated) { [weak self, weak deadProducer] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             self?.fireMeteredRevive(at: idx, deadProducer: deadProducer, sessionEpoch: sessionEpoch)
+        }
+    }
+
+    /// AVPlayer's last request is not stored.
+    private var consumerWaitsForSegment: Bool {
+        guard let cache, cache.targetIndex >= 0 else { return false }
+        return cache.peekURL(index: cache.targetIndex) == nil
+    }
+
+    /// AVPlayer's last request is past a gap in the stored media: a seek that nothing has served yet. The rendered
+    /// position still says where playback was before it.
+    private var consumerWaitsPastGap: Bool {
+        guard let cache, consumerWaitsForSegment else { return false }
+        return cache.peekURL(index: cache.targetIndex - 1) == nil
+    }
+
+    /// Infinite once everything up to the end is stored: the session does not need the source any more.
+    private func storedSecondsAhead() -> Double {
+        guard !consumerWaitsPastGap else { return 0 }
+        let (anchor, index) = consumerRecoveryTarget(), ahead = contiguousForwardReadAheadSeconds(playlistSeconds: anchor)
+        guard provider?.hasStoredSegment(at: index) == true, let last = withSession({ $0.segmentPlan.last }) else { return ahead }
+        return anchor + ahead >= last.startSeconds + last.durationSeconds - 0.01 ? .infinity : ahead
+    }
+
+    /// Whether a revive at `index` leaves playback alone: no seek is waiting for it and its segment is stored, so
+    /// AVPlayer plays on while the source is opened again.
+    func playsStoredSegment(_ index: Int) -> Bool {
+        !consumerWaitsPastGap && recoverySeekTargetProvider?() == nil && (hasStartedRenderingProvider?() ?? true) && provider?.hasStoredSegment(at: index) == true
+    }
+
+    static let sourceFailureLeadSeconds: Double = 10, sourceFailureRestartGraceSeconds: Double = 10
+
+    /// Whether a source that was given up on ends the session now. Playback that runs out of stored media needs a
+    /// replacement at once. A seek past it restarts the producer a moment later, and the source may be back by then,
+    /// so that restart gets some time. Not all it wants: its own retries can take minutes.
+    static func lostSourceEndsSession(aheadSeconds: Double, seekWaits: Bool, producerFinished: Bool, secondsDrained: Double) -> Bool {
+        guard aheadSeconds <= sourceFailureLeadSeconds else { return false }
+        return !seekWaits || secondsDrained >= (producerFinished ? 2 : sourceFailureRestartGraceSeconds)
+    }
+
+    /// Publishes a lost source once playback needs it. A host answers the failure with a new load, which throws away
+    /// everything stored, so the stored media plays first. New media ends the wait: the source is back.
+    private func surfaceReadFailureOnceDrained(_ code: Int32) {
+        let stored = cache?.totalStoredCount ?? 0, sessionEpoch = sessionEpochSnapshot()
+        let ahead = storedSecondsAhead()
+        guard ahead > Self.sourceFailureLeadSeconds else {
+            withSession { $0.lostSourceWait = nil }
+            surfaceVODSourceFailure(code, "Source read failed"); return
+        }
+        let starts = withSession { s -> Bool in
+            s.mainDemuxerSuspectDead = true
+            guard s.sessionEpoch == sessionEpoch else { return false }
+            // A source lost again waits from here, also when the running wait has not seen the media in between.
+            defer { s.lostSourceWait = (sessionEpoch, stored) }
+            return s.lostSourceWait?.epoch != sessionEpoch
+        }
+        guard starts else { return }
+        EngineLog.emitLazy("[HLSVideoEngine] VOD source lost with \(String(format: "%.0f", ahead))s stored ahead; publishing the failure once \(Int(Self.sourceFailureLeadSeconds))s are left", category: .session)
+        BlockingWork.detached(priority: .userInitiated) { [weak self] in
+            var drained: Double = 0, frozen: Double = 0, lastPosition: Double? = nil, countedFrom = stored
+            while true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                let storedNow = self.cache?.totalStoredCount ?? 0
+                let baseline = self.withSession { s -> Int? in
+                    guard s.sessionEpoch == sessionEpoch, let wait = s.lostSourceWait, wait.epoch == sessionEpoch else { return nil }
+                    if storedNow > wait.stored { s.lostSourceWait = nil; return nil }
+                    return wait.stored
+                }
+                guard let baseline else { return }
+                // A source that was back and is lost again starts the counts anew.
+                if baseline != countedFrom { drained = 0; frozen = 0; lastPosition = nil; countedFrom = baseline }
+                // A seek by AVKit into the segment after the stored ones looks like reading ahead, but nothing moves.
+                let position = self.currentPlaybackPositionProvider?(), plays = self.playIntentProvider?() ?? true
+                frozen = plays && position == lastPosition && self.consumerWaitsForSegment ? frozen + 1 : 0; lastPosition = position
+                let ahead = frozen >= Self.sourceFailureRestartGraceSeconds ? 0 : self.storedSecondsAhead()
+                drained = ahead <= Self.sourceFailureLeadSeconds ? drained + 1 : 0
+                guard Self.lostSourceEndsSession(
+                    aheadSeconds: ahead, seekWaits: self.consumerWaitsPastGap || self.recoverySeekTargetProvider?() != nil,
+                    producerFinished: self.currentProducerFinished, secondsDrained: drained) else { continue }
+                // Another error may have published it meanwhile, or found new media and moved the wait.
+                let publishes = self.withSession { s -> Bool in
+                    guard let wait = s.lostSourceWait, wait == (sessionEpoch, baseline) else { return false }
+                    s.lostSourceWait = nil; return true
+                }
+                guard publishes else { continue }
+                self.surfaceVODSourceFailure(code, "Source read failed"); return
+            }
         }
     }
 

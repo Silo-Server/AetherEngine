@@ -168,6 +168,15 @@ A VOD source that drops the connection mid-session (a reset, a short read, a clo
 - **Two drops in a row without new media.** Once the session stored a segment after a reopen, the next drop counts as a new outage, so a long film that heals every outage keeps playing.
 - **Five reopens in any ten minutes, progress or not (AE#1085).** A source that is cut every few seconds and delivers a little in between used to be reopened for the whole film. On a panel that allows one connection per account, that churn is what gets an address blocked. The sixth drop inside the window now ends the session, so the host's own reconnect policy decides whether and when to open the source again.
 
+**Stored media plays first.** On the native path, a session that has reached a limit keeps playing what it has stored. `.vodSourceFailed` comes when 10 s of it are left, so a host can still open a replacement before playback stops. It does not come when everything up to the end is stored.
+
+- A seek to media that is not stored, forward or back, tries the source once more. The failure follows within about 10 s if nothing arrives.
+- New media ends the wait, and the session goes on as after any other outage.
+- `playbackPhase` stays `.stalled`, as during the reopens, although playback runs. A host that treats `.stalled` as waiting and pauses for it would wait for good: the stored media does not run low while paused.
+- A sequential origin still fails at once.
+
+A reopen is reported as a seek (`isSeeking`, `seekEvents`) only when playback waits for it. With the segment at the playhead stored, nothing moves.
+
 Refusals (above) and refused credentials (see [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild)) have budgets of their own and do not count here.
 
 #### Certificate refusals: `.sourceCertificateRejected`
