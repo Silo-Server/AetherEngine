@@ -1071,7 +1071,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
 
     init?(cache: SegmentCache, index: Int, stagingPath: URL) {
         let fd = open(stagingPath.path, O_RDONLY)
-        SegmentFileCaching.apply(to: fd)
+        SegmentFileCaching.bypass(fd)
         guard fd >= 0 else { return nil }
         self.fd = fd; self.cache = cache; self.index = index; self.stagingPath = stagingPath
     }

@@ -817,7 +817,7 @@ final class HLSLocalServer: @unchecked Sendable {
     /// POSIX `open`/`fstat` + per-connection 256 KiB buffer + `writev(2)` (no `sendfile(2)` per tvOS SIGSYS).
     private func send200File(fd: Int32, path: String, fileURL: URL, contentType: String, segmentIndex: Int? = nil, scratch: ConnectionScratch) -> (body: FileServeBody, writeSucceeded: Bool) {
         let fileFd = fileURL.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }; var st = stat()
-        SegmentFileCaching.apply(to: fileFd)
+        SegmentFileCaching.bypass(fileFd)
         let fileSize = (fileFd >= 0 && fstat(fileFd, &st) == 0) ? Int(st.st_size) : 0
         if fileSize <= 0 {
             if fileFd >= 0 { close(fileFd) }

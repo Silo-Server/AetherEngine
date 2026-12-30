@@ -789,6 +789,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 },
                 discardStaging: { [cache] path in cache.discardStagingReservation(path: path) },
                 onStagingBytesWritten: stagingGrowthReport,
+                bypassesFileCache: { [cache] in SegmentFileCaching.bypassesCache(writing: $0, target: cache.targetIndex) },
                 onInitCaptured: { [weak self] initBytes in
                     guard let self else { return }
                     if versionedInit {

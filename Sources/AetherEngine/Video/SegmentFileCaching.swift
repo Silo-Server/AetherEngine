@@ -1,21 +1,30 @@
 import Darwin
-import os
 
-/// Keeps segment files out of the system's file cache. Reading ahead writes a
-/// gigabyte within half a minute for a large 4K film, and each of those pages
-/// takes one from the host's code and heap, which then have to be read back
-/// from storage while the viewer waits for the interface.
-public enum SegmentFileCaching {
-    private static let state = OSAllocatedUnfairLock(initialState: true)
+/// Keeps segments that play later out of the system's file cache on tvOS.
+///
+/// Reading ahead writes more than a gigabyte in the first minute of a large 4K
+/// film. All of it used to stay in the file cache, and the system took those
+/// pages from the host: its interface then waited up to 3 s for its own code to
+/// be read back. The segments about to play still go through the cache, so a
+/// start and a short skip read from memory.
+enum SegmentFileCaching {
+    /// A segment further than this past the one being played is written uncached.
+    static let cachedLeadSegments = 3
 
-    /// For files opened from now on.
-    public static var bypassesFileCache: Bool {
-        get { state.withLock { $0 } }
-        set { state.withLock { $0 = newValue } }
+    #if os(tvOS)
+    static let isActive = true
+    #else
+    static let isActive = false
+    #endif
+
+    /// `target` is the segment the player asked for last, negative before the first request.
+    static func bypassesCache(writing index: Int, target: Int) -> Bool {
+        target >= 0 && index - target > cachedLeadSegments
     }
 
-    static func apply(to fd: Int32) {
-        guard fd >= 0, bypassesFileCache else { return }
-        _ = fcntl(fd, F_NOCACHE, 1)
+    /// Reads and writes on `fd` leave nothing in the cache. What is there already is still used.
+    static func bypass(_ fd: Int32) {
+        guard isActive, fd >= 0, fcntl(fd, F_NOCACHE, 1) != 0 else { return }
+        EngineLog.emitLazy("[SegmentFileCaching] F_NOCACHE refused errno=\(errno)", category: .session)
     }
 }
