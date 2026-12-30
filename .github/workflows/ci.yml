@@ -1,11 +1,9 @@
 name: CI
 
-# The gate every push and PR waits for: the tests on macOS with and without the optional components,
-# and the test target for the two simulator SDKs, as four parallel jobs. Everything that only builds
-# a further configuration (Release aetherctl, the device SDKs with every component, visionOS, the
-# probes), and the suite's second pass on a one-thread cooperative pool, runs in `ci-extended.yml`,
-# nightly and by hand before a release tag. The single macOS job
-# that ran all of this in sequence took ~21 minutes per change; this split is ~10.
+# The only workflow in the Silo fork: macOS tests, iOS and tvOS Simulator test builds, and the docs
+# checks. The optional components stay off, as in Silo's app. Upstream's other workflows (nightly
+# and weekly checks, Claude bots, .dmg release, docs website, issue bots) are removed on purpose.
+# When an upstream merge brings one back, delete it again.
 on:
   push:
     branches: [main]
@@ -30,7 +28,6 @@ jobs:
   # Its flaky `swift test` runs of mid-September were on a beta macOS 27 base with Xcode 27
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
-  # The four macOS jobs stay within the account's five concurrent macOS runners.
   test-macos:
     name: swift test (macOS)
     runs-on: xcode-27
@@ -82,10 +79,6 @@ jobs:
         if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
         run: Scripts/ci-hang-watchdog.sh 10 swift test --skip-build --filter "$AUTHORIZATION_TEST_SUITES"
 
-      # The one-thread cooperative pool pass runs nightly in ci-extended.yml, not here: each extra
-      # pass over the suite on every push was one more draw for an unrelated flake (2 of 6 flaky reds
-      # in 2026-11-04..06 were in it) and 5.5 min on the slowest job.
-
       # Standalone swiftc builds. They link FFmpegBuild out of `.build/checkouts`, so they ride in the
       # job that resolved it. Each script compiles a hand-picked file list, so a new reference in a
       # file under test breaks it: add the real file to the list, never a stub (a build with shims
@@ -103,29 +96,6 @@ jobs:
         run: |
           command -v ffmpeg >/dev/null || brew install ffmpeg
           bash Scripts/test-h264-partial-composition-controls.sh
-
-  # The optional components (TrueHDObjectAudio, DTSXObjectAudio, DualLayerDolbyVision,
-  # DolbyVisionStillReshaping, DolbyVisionFelCurves) are off by
-  # default, so the job above builds and tests without them. This one keeps the opt-in code compiling
-  # and its tests running, in parallel instead of after the default run.
-  test-macos-all-traits:
-    name: swift test (macOS, all traits)
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
-          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
-          restore-keys: swiftpm-repos-
-
-      - name: swift build --build-tests (all traits)
-        run: swift build --enable-all-traits --build-tests
-
-      - name: swift test (all traits)
-        run: Scripts/ci-hang-watchdog.sh 10 swift test --enable-all-traits --skip-build
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)

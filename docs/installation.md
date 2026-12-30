@@ -34,21 +34,20 @@ Next step: [guide.md › First player](guide.md#first-player).
 
 **Toolchain.** The Swift and Xcode rows are the toolchain CI builds and tests with (GitHub's `xcode-27` image). Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
-What CI runs:
+What CI runs in the Silo fork, on every pull request and every push to `main` (`ci.yml`):
 
-| Job | When | What |
-| --- | --- | --- |
-| `ci.yml` | Every change | Tests on macOS with and without the optional components, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
-| `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, and the probe harnesses |
-| `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
-| `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
+- the tests on macOS, without the optional components, as in Silo's app
+- a build of the test target for the iOS and tvOS Simulator
+- the checks on doc links, the source map and test hygiene
+
+CI does not check the optional components, visionOS, the Release build of `aetherctl`, the probes, the one-thread test pass, OS versions below 18 or older Xcode versions. Run those by hand when a change touches them. Upstream's workflows for those checks, reviews, releases and the docs website are removed on purpose. Delete them again when an upstream merge brings one back.
 
 **Below iOS / tvOS 18 and macOS 15.** Playback works the same. Two things differ:
 
 - Engine tasks that block their thread (a demuxer open, a packet read) run on Swift's cooperative pool, because task executors arrived in 18. A blocked task holds one of its threads, so a busy session can slow other async work in the app. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool).
 - On iOS and tvOS 17 the binaural headphone render cannot switch head tracking off, because that switch arrived in 18. Whether the mixer tracks the head there is not measured.
 
-The software path draws through the layer's video renderer on every OS. `floor-smoke.yml` plays it weekly on the iOS 17.5 and tvOS 17.5 Simulators. The native AVPlayer path is checked only on 18 and newer, because the Simulator has no hardware decoders.
+The software path draws through the layer's video renderer on every OS. Run [`Scripts/floor-smoke.sh`](../Probes/FloorSmoke/README.md) by hand to check it on the iOS 17.5 and tvOS 17.5 Simulators. The native AVPlayer path is checked only on 18 and newer, because the Simulator has no hardware decoders.
 
 **Older OS versions.** 7.0.0 raised the floor to iOS / tvOS 18 and macOS 15, and the next 7.x release lowers it again to 17.4 and 14.4. Below that, a project pins the 6.x line with `.upToNextMajor(from: "6.89.1")`.
 
@@ -116,7 +115,7 @@ List the traits on the package dependency:
 1. Patch the generated `.pbxproj` after each generate: a `traits = ( TrueHDObjectAudio, DTSXObjectAudio, );` list in the package's `XCRemoteSwiftPackageReference`, which Xcode 27 builds with.
 2. Depend on a small local package that depends on AetherEngine with the traits set and re-exports it (`@_exported import AetherEngine`). [Probes/AllTraits](../Probes/AllTraits/Package.swift) is such a package with every trait on, and `Probes/DolbyVisionPulse/Device/PulseEngine` one with `DualLayerDolbyVision` alone.
 
-**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping` (or `--enable-all-traits`). CI builds and tests both the default and the all-traits configuration on every change, and nightly builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
+**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping` (or `--enable-all-traits`). CI builds and tests only the default configuration. After a change to code behind a trait, run the tests with `--enable-all-traits` and build `Probes/AllTraits` for tvOS and iOS by hand.
 
 ## FFmpeg in the same app
 

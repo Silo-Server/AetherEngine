@@ -10,8 +10,8 @@ Scripts/floor-smoke.sh ios     # or tvos; a second argument picks another runtim
 **Why it exists.** The package's floor is iOS / tvOS 17.4 and macOS 14.4. Every build checks the code
 against it, so a call that needs a newer OS without an `#available` check does not compile. But CI
 runs on a current OS, so the branches taken below 18 never execute there: `BlockingWork` without a
-task executor, the layer's video renderer on 17. This runs them once a week
-(`.github/workflows/floor-smoke.yml`) and before each release.
+task executor, the layer's video renderer on 17. This script runs them.
+CI does not run it, so run it by hand.
 
 **What it does not cover.**
 
@@ -32,5 +32,4 @@ and committed, so running the probe needs Xcode and nothing else.
 `xcrun simctl runtime delete <id>`. Every `simctl runtime add` also leaves a copy of the image in
 `/Library/Developer/CoreSimulator/Cryptex/Images/Inbox/` that the delete does not touch (measured on
 Xcode 27: 7.3 GB for iOS, 3.7 GB for tvOS, a failed add included). Only root can remove it:
-`sudo rm -f /Library/Developer/CoreSimulator/Cryptex/Images/Inbox/*.dmg`. A CI runner is thrown away
-after the job, so this matters only on your own Mac.
+`sudo rm -f /Library/Developer/CoreSimulator/Cryptex/Images/Inbox/*.dmg`.

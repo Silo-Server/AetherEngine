@@ -23,7 +23,7 @@ swift test > /tmp/t.log 2>&1; echo "EXIT=$?"
 swift test --enable-all-traits --scratch-path .build-alltraits
 ```
 
-`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The second command builds and tests the five optional components (package traits), as CI does.
+`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The last command builds and tests the five optional components (package traits). CI does not, so run it when a change touches code behind a trait.
 
 To check a playback change against real media, not only unit tests, run `swift run aetherctl` ([docs/cli.md](docs/cli.md)). `Scripts/fetch-fixtures.sh` generates a small set of synthetic test clips for it.
 
@@ -92,7 +92,6 @@ A bug that reproduces in a host app but traces back to decoding, demuxing, the a
 - Update `CHANGELOG.md` and the documentation in the same commit (see below; the checks there fail a PR that skips it).
 - Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat(audio):`, `fix(muxer):`, `chore(deps):`, and so on).
 - Treat `internal` types and properties as private; they are not part of the public contract and can change in any release.
-- Every pull request that is not a draft gets an automated first-pass review (Claude, rules in [.github/claude/review.md](.github/claude/review.md)) when it opens and after each push. It reads the code and does not run it; it is advisory, and a human still reviews and merges. New issues get automatic labels and, when information is missing, one comment asking for it.
 
 ## Documentation, and the tests that hold it to the code
 
