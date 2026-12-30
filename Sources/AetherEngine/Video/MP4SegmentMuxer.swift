@@ -641,6 +641,7 @@ final class MP4SegmentMuxer {
             return creat(ptr, 0o644)
         }
         guard fd >= 0 else { throw MuxerError.openStagingFileFailed(errno: errno) }
+        SegmentFileCaching.apply(to: fd)
         return fd
     }
 
