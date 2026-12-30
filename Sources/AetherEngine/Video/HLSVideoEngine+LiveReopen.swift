@@ -397,7 +397,7 @@ extension HLSVideoEngine {
         guard starts else { return }
         EngineLog.emitLazy("[HLSVideoEngine] VOD source lost with \(String(format: "%.0f", ahead))s stored ahead; publishing the failure once \(Int(Self.sourceFailureLeadSeconds))s are left", category: .session)
         BlockingWork.detached(priority: .userInitiated) { [weak self] in
-            var drained: Double = 0, frozen: Double = 0, lastPosition: Double? = nil
+            var drained: Double = 0, frozen: Double = 0, lastPosition: Double? = nil, countedFrom = stored
             while true {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self else { return }
@@ -408,6 +408,8 @@ extension HLSVideoEngine {
                     return wait.stored
                 }
                 guard let baseline else { return }
+                // A source that was back and is lost again starts the counts anew.
+                if baseline != countedFrom { drained = 0; frozen = 0; lastPosition = nil; countedFrom = baseline }
                 // A seek by AVKit into the segment after the stored ones looks like reading ahead, but nothing moves.
                 let position = self.currentPlaybackPositionProvider?(), plays = self.playIntentProvider?() ?? true
                 frozen = plays && position == lastPosition && self.consumerWaitsForSegment ? frozen + 1 : 0; lastPosition = position
