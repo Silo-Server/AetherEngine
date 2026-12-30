@@ -1909,6 +1909,8 @@ public final class AetherEngine: ObservableObject {
     }
 
     private func reconcileNativeSeekTransport(host: NativeAVPlayerHost, isStarved: Bool) {
+        // A lost source can fail the session while its seek still waits. That failure stands.
+        if isStarved, case .error = state { return }
         let now = Date()
         if isStarved, now >= stallRecoveryWindowUntil {
             stallRecoveryWindowUntil = now.addingTimeInterval(Self.stallRecoveryWindowSeconds)

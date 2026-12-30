@@ -441,6 +441,13 @@ When a VOD pump dies (a read error, a refused credential renewed by the host, a 
 
 Rule 2 is what keeps a resume. Before the first frame the rendered position is still 0, so a revive during startup used to restart the producer at seg0 while AVPlayer waited for a segment near the resume point. A sequential origin is the exception: its first producer reads from byte 0 anyway, so there is no start position to keep.
 
+**When the read-error revives are spent**, `surfaceReadFailureOnceDrained(_:)` holds the failure back while more than 10 s (`sourceFailureLeadSeconds`) are stored ahead of that spot. It checks once a second:
+
+- It publishes when 10 s or less are left. With everything up to the end stored, it never does.
+- A seek to media that is not stored makes the provider restart the producer. That one gets 10 s (`sourceFailureRestartGraceSeconds`) to store something, not its whole retry ladder: 13 tries take about 80 s on a refused connection and over 5 minutes on one that hangs.
+- A seek on the AVPlayer itself (Picture in Picture) into the segment right after the stored ones looks like reading ahead. So a playhead that stands still for 10 s, while playback is meant to run and AVPlayer asks for a missing segment, counts as run out.
+- A newly stored segment ends the wait.
+
 ### A stall while AVPlayer waits on the loopback
 
 The stall watchdog (#65, #93) nudges AVPlayer 6 s into a stall with no media fetch and replaces its item 6 s later. That ladder is for a consumer whose loader died (`-15628`), which asks for nothing.

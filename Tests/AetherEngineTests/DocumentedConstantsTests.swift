@@ -57,6 +57,15 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("to the other readers of the same source for 60 s", docs)
     }
 
+    /// docs/api.md: "Stored media plays first".
+    func testLostSourceLeadMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(HLSVideoEngine.sourceFailureLeadSeconds, 10)
+        XCTAssertEqual(HLSVideoEngine.sourceFailureRestartGraceSeconds, 10)
+        assertDocumented("`.vodSourceFailed` comes when 10 s of it are left", docs)
+        assertDocumented("The failure follows within about 10 s if nothing arrives", docs)
+    }
+
     func testDetourBlockBudgetMatchesDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AVIOReader.detourFetchBudgetSeconds, 4)
