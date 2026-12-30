@@ -4127,7 +4127,8 @@ public final class AetherEngine: ObservableObject {
             }
             setSeekSlot(\.programmatic, inFlight: false, target: nil)
             reportSeekStalled()
-            reconcileNativeSeekTransport(host: host, isStarved: true)
+            // A lost source can fail the session while its seek still waits here. That failure stands.
+            if case .error = state {} else { reconcileNativeSeekTransport(host: host, isStarved: true) }
             EngineLog.emitLazy("[AetherEngine] seek still buffering after re-anchor + full budget (\(Self.nativeSeekMaxDeadlineExtensions) waits); holding clock at target \(String(format: "%.2f", target))s (no revert), reported as stalled", category: .engine)
             return false
         }
