@@ -55,6 +55,19 @@ struct LostSourcePlaysStoredMediaTests {
         #expect(recorder.failures == [-5], "published once")
     }
 
+    @Test("Memory pressure in a pause keeps the media ahead until the source delivers again", arguments: [0, 3])
+    func pressureKeepsWhatCannotBeLoadedAgain(revives: Int) {
+        let recorder = Recorder(), (engine, cache) = session(recorder, revives: revives, inMemory: true)
+        defer { cache.close() }
+        #expect(!engine.pausedMediaCanBeLoadedAgain, "nobody said it is paused")
+        engine.playIntentProvider = { false }
+        #expect(engine.pausedMediaCanBeLoadedAgain)
+        engine.handleVODReadErrorExit(-5)
+        #expect(!engine.pausedMediaCanBeLoadedAgain)
+        cache.store(index: 10, data: Data([1]))
+        #expect(engine.pausedMediaCanBeLoadedAgain)
+    }
+
     @Test("A seek past the stored media does not wait")
     func seekPastTheStoredMediaFails() async throws {
         let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0)

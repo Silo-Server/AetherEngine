@@ -297,6 +297,8 @@ extension HLSVideoEngine {
     // MARK: - VOD revive & recovery arms
 
     func handleVODReadErrorExit(_ code: Int32, deadProducer: HLSSegmentProducer? = nil) {
+        let storedAtFailure = cache?.totalStoredCount ?? 0
+        withSession { $0.storedAtSourceFailure = storedAtFailure }
         if let refusal = requestHeaders.recentCredentialRefusal(within: Self.rateLimitVerdictWindowSeconds) {
             handleCredentialRefusedReadError(code, refusal: refusal, deadProducer: deadProducer); return
         }
@@ -427,6 +429,13 @@ extension HLSVideoEngine {
                 self.surfaceVODSourceFailure(code, "Source read failed"); return
             }
         }
+    }
+
+    /// Playback is paused, and the source has delivered since it last failed. A reopen that is under way proves nothing.
+    var pausedMediaCanBeLoadedAgain: Bool {
+        guard playIntentProvider?() == false else { return false }
+        let (cache, atFailure) = withSession { ($0.cache, $0.storedAtSourceFailure) }
+        return atFailure.map { (cache?.totalStoredCount ?? 0) > $0 } ?? true
     }
 
     /// The segment on screen, or the one a seek is on its way to. Media from here on is what playback still needs.

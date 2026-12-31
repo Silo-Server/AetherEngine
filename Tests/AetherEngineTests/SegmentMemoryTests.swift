@@ -172,6 +172,48 @@ struct SegmentMemoryTests {
         #expect(!cache.memoryIsFull(head: critical ? 6 : 8), "a producer that starts at the gap goes on")
     }
 
+    @Test("A seek past what was dropped ends the wait for it")
+    func seekPastTheGap() {
+        let picture = Box(4), cache = makeCache(ahead: 800, played: 0, picture: picture)
+        defer { cache.close() }
+        cache.declareTarget(4); fill(cache, 4...11)
+        cache.noteMemoryPressure(.critical)
+        #expect(cache.memoryIsFull(head: 12))
+        picture.set(12); cache.declareTarget(12)
+        #expect(!cache.memoryIsFull(head: 12))
+        cache.store(index: 12, data: bytes(12))
+        #expect(!cache.memoryIsFull(head: 13), "it reads ahead again")
+    }
+
+    @Test("A reader between two chunks keeps its segment, played or not, and finishes")
+    func slowReader() throws {
+        let picture = Box(0), cache = makeCache(ahead: 1000, played: 1000, picture: picture)
+        defer { cache.close() }
+        let name = cache.sessionDir.appendingPathComponent("staging-0"), buffer = try #require(cache.memory?.create(name))
+        #expect(bytes(7, count: 300).withUnsafeBytes { buffer.append($0.baseAddress!, count: 300) })
+        cache.declareTarget(0)
+        cache.beginInProgress(index: 0, stagingPath: name)
+        let reader = try #require(ProgressiveSegmentReader(cache: cache, index: 0, stagingPath: name))
+        #expect(reader.next(maxBytes: 100) == .bytes(bytes(7)))
+        buffer.seal()
+        cache.adopt(index: 0, stagingPath: name, byteCount: 300)
+        picture.set(5); cache.declareTarget(5)
+        buffer.reclaimForTesting()
+        #expect(reader.next(maxBytes: 200) == .bytes(bytes(7, count: 200)))
+        #expect(reader.next() == .finished)
+    }
+
+    @Test("A stopped session gives its memory back before it is closed")
+    func stopReleasesMemory() {
+        let cache = makeCache(ahead: 1000, played: 0)
+        defer { cache.close() }
+        cache.declareTarget(0); fill(cache, 0...4)
+        let read = cache.peek(index: 1)
+        cache.releaseMemory()
+        #expect(cache.memory?.heldBytes == 100 && read == bytes(1), "only what somebody reads")
+        #expect(cache.count == 0)
+    }
+
     @Test("Little memory left in the process shrinks the buffer before the system warns")
     func littleMemoryLeft() {
         let picture = Box(4), available = Box<Int?>(1 << 30), cache = makeCache(ahead: 800, played: 400, picture: picture)
@@ -181,7 +223,12 @@ struct SegmentMemoryTests {
         #expect(!cache.memoryIsFull(head: 7) && cache.count == 7)
         available.set(SegmentCache.memoryReserveBytes - 1)
         #expect(cache.memoryIsFull(head: 7))
+        // A producer that is parked elsewhere, or done, asks nothing.
+        cache.reconcileMemory()
         #expect(cache.residentIndexRanges() == [4...6], "the played ones went first")
+        cache.memoryState.mayShedOnWarningProvider = { true }
+        cache.reconcileMemory()
+        #expect(cache.residentIndexRanges() == [4...5], "paused, so what is ahead would not play out")
     }
 
     // MARK: - The pump
@@ -278,10 +325,14 @@ struct SegmentMemoryTests {
             let length = start == 8 ? 12 : 4
             return .init(startPts: Int64(start), endPts: Int64(start + length), startSeconds: Double(start), durationSeconds: Double(length))
         }
+        func largest(_ positions: [Int64: Int64], source: Int64?, rate: Int64) -> Int? {
+            HLSVideoEngine.largestSegmentBytes(plan: plan, keyframeBytePositions: positions, sourceBytes: source, averageBitrate: rate)
+        }
         let positions: [Int64: Int64] = [0: 0, 4: 500, 8: 2000, 20: 2600]
-        #expect(HLSVideoEngine.largestSegmentBytes(plan: plan, keyframeBytePositions: positions, averageBitrate: 8000) == 1500)
-        #expect(HLSVideoEngine.largestSegmentBytes(plan: plan, keyframeBytePositions: [:], averageBitrate: 8000) == 18_000)
-        #expect(HLSVideoEngine.largestSegmentBytes(plan: plan, keyframeBytePositions: [:], averageBitrate: 0) == nil)
+        #expect(largest(positions, source: 3000, rate: 8000) == 1500)
+        #expect(largest(positions, source: 9000, rate: 8000) == 6400, "the last one runs to the end of the file")
+        #expect(largest(positions, source: nil, rate: 8000) == 18_000, "the last one is not known, so the estimate")
+        #expect(largest([:], source: 3000, rate: 0) == nil)
     }
 }
 

@@ -305,7 +305,7 @@ A restart is the expensive path: it re-seeks the demuxer, which is slow on remot
 |---|---|
 | Warning | Played media goes, the limit ahead is halved. Media ahead stays, unless playback is paused and the source is there. |
 | Critical | Also drops the far end, down to a quarter of the limit. The producer then waits until AVPlayer asks for the first dropped segment, and starts again there. |
-| Less than 128 MiB left for the process | Played media goes, a quarter of the limit ahead, for as long as it lasts. |
+| Less than 128 MiB left for the process | Played media goes, a quarter of the limit ahead, for as long as it lasts. While paused with the source there, the far end goes too. Checked once a second. |
 
 Live sessions, sequential origins, sources of unknown bitrate and titles with a segment larger than `aheadBytes` use files. A parked cache (below) needs files too.
 

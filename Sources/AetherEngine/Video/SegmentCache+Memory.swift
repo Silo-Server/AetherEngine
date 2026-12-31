@@ -20,7 +20,7 @@ extension SegmentCache {
         var shedFrom: Int?
         var pressure: Pressure?, pressureUntil = DispatchTime(uptimeNanoseconds: 0)
         var pressureEvents = 0
-        var pressureSource: DispatchSourceMemoryPressure?
+        var pressureSource: DispatchSourceMemoryPressure?, checkTimer: DispatchSourceTimer?
         var availableBytes: @Sendable () -> Int? = { SegmentCache.processMemoryAvailable() }
     }
 
@@ -47,8 +47,35 @@ extension SegmentCache {
             guard let self, let source else { return }
             self.noteMemoryPressure(source.data.contains(.critical) ? .critical : .warning)
         }
-        withCondition { memoryState.pressureSource = source }
-        source.resume()
+        // The producer checks before each packet, but it may be parked for another reason, or done.
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in self?.reconcileMemory() }
+        withCondition { memoryState.pressureSource = source; memoryState.checkTimer = timer }
+        source.resume(); timer.resume()
+    }
+
+    /// Lets go of what was played since, and of more where the process has little memory left.
+    func reconcileMemory() {
+        let picture = memoryState.pictureIndexProvider?(), maySheds = memoryState.mayShedOnWarningProvider?() == true
+        let dropped = withCondition { () -> [URL] in
+            guard !isClosedLocked else { return [] }
+            memoryState.picture = picture
+            var dropped = pruneMemoryLocked()
+            if maySheds, memoryIsShortLocked { dropped += shedAheadLocked(isShort: true) }
+            if !dropped.isEmpty { signalLocked() }
+            return dropped
+        }
+        discard(dropped)
+        if !dropped.isEmpty { residentSetChanged() }
+    }
+
+    /// Gives the memory back when the session stops. Closing waits for the producer and the readers, and the next
+    /// title may load meanwhile. A reader keeps what it is reading.
+    func releaseMemory() {
+        guard let memory else { return }
+        _ = withCondition { removeLocked(Array(entries.keys)) }
+        memory.removeAll()
     }
 
     /// Played media goes at once. A warning halves what may be read ahead. What is there plays out in half a minute,
@@ -149,18 +176,18 @@ extension SegmentCache {
     /// the total limit on, what it has already fetched makes room.
     func memoryIsFull(head: Int) -> Bool {
         guard let memory else { return false }
-        let picture = memoryState.pictureIndexProvider?(), maySheds = memoryState.mayShedOnWarningProvider
+        let picture = memoryState.pictureIndexProvider?()
         let (isFull, dropped) = withCondition { () -> (Bool, [URL]) in
             let moved = memoryState.head != head || memoryState.picture != picture
             memoryState.head = head; memoryState.picture = picture
             if let shed = memoryState.shedFrom, head <= shed { memoryState.shedFrom = nil }
             let isShort = memoryIsShortLocked
-            var dropped = moved || isShort ? pruneMemoryLocked() : []
+            var dropped = moved ? pruneMemoryLocked() : []
             guard currentTargetIndex < head else {
+                memoryState.shedFrom = nil   // AVPlayer went past the gap.
                 if memory.heldBytes >= memory.limits.aheadBytes + memory.limits.playedBytes { dropped += pruneMemoryLocked(keepingFetched: false) }
                 return (false, dropped)
             }
-            if isShort, maySheds?() == true { dropped += shedAheadLocked(isShort: true) }
             if memoryState.shedFrom != nil { return (true, dropped) }
             let start = firmStartLocked
             // Being written, or evicted and still read by somebody.

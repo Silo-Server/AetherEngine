@@ -111,7 +111,7 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    deinit { nativeLiveExpiryTimer?.cancel(); memoryState.pressureSource?.cancel(); releaseLiveMarker() }
+    deinit { nativeLiveExpiryTimer?.cancel(); memoryState.pressureSource?.cancel(); memoryState.checkTimer?.cancel(); releaseLiveMarker() }
 
     private func releaseLiveMarker() {
         let fd = withCondition { () -> Int32 in let cur = lockFD; lockFD = -1; return cur }
@@ -475,11 +475,11 @@ final class SegmentCache: @unchecked Sendable {
         _producerParked = false
         _parkedSinceStore = false
         signalLocked()
-        let pressureSource = memoryState.pressureSource
-        memoryState.pressureSource = nil
+        let pressureSource = memoryState.pressureSource, checkTimer = memoryState.checkTimer
+        memoryState.pressureSource = nil; memoryState.checkTimer = nil
         condition.unlock()
 
-        expiryTimer?.cancel(); pressureSource?.cancel()
+        expiryTimer?.cancel(); pressureSource?.cancel(); checkTimer?.cancel()
         memory?.removeAll()
         releaseLiveMarker()
         let result: SessionCacheCleanupResult
@@ -590,7 +590,7 @@ final class SegmentCache: @unchecked Sendable {
             guard !closed else { condition.unlock(); return .cancelled }
             hardDiskWaiters += 1
             _parkedSinceStore = true
-            _ = condition.wait(until: Date().addingTimeInterval(0.1))
+            waitWhileFullLocked(0.1)
             hardDiskWaiters -= 1
             condition.unlock()
         }
@@ -1148,7 +1148,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
 
     init?(cache: SegmentCache, index: Int, stagingPath: URL, bypassesFileCache: Bool = SegmentFileCaching.isActive) {
         if let memory = cache.memory {
-            guard let buffer = memory.buffer(stagingPath) else { return nil }
+            guard let buffer = memory.buffer(stagingPath), buffer.pin() else { return nil }
             self.fd = -1; self.buffer = buffer
         } else {
             let fd = open(stagingPath.path, O_RDONLY)
@@ -1158,7 +1158,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
         }
         self.cache = cache; self.index = index; self.stagingPath = stagingPath
     }
-    deinit { if fd >= 0 { close(fd) }; scratch?.deallocate() }
+    deinit { if fd >= 0 { close(fd) }; buffer?.unpin(); scratch?.deallocate() }
 
     private var availableBytes: Int64 {
         if let buffer { return Int64(buffer.count) }

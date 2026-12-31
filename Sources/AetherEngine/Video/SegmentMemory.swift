@@ -84,6 +84,10 @@ final class SegmentBuffer: @unchecked Sendable {
         return Data(bytesNoCopy: base + offset, count: length, deallocator: .custom { _, _ in self.endLease() })
     }
 
+    /// Keeps the bytes for a reader that comes back for more. False when they are already gone.
+    func pin() -> Bool { state.withLock { s in guard makeNonvolatile(&s) else { return false }; s.leases += 1; return true } }
+    func unpin() { endLease() }
+
     private func endLease() { state.withLock { s in s.leases -= 1; makeVolatileIfUnused(&s) } }
 
     /// Lets the system take a sealed buffer back, or holds on to it again. False when it is already gone.

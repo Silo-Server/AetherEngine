@@ -151,6 +151,9 @@ extension AetherEngine {
                     + VMRegionCensus.probeFragment() + "avioFetchedMB=\((st?.avioBytesFetched ?? 0) >> 20) "
                     + (discMB > 0 ? "discFetchedMB=\(discMB) " : "")
                     + "cacheCount=\(st?.segmentCacheCount ?? 0) cacheMB=\((st?.segmentCacheBytes ?? 0) >> 20) "
+                    + "segFilesMB=\((self.nativeVideoSession?.segmentFileBytesWritten ?? 0) >> 20) "
+                    + (self.nativeVideoSession?.segmentMemoryBytes.map { "segMemMB=\($0 >> 20) " } ?? "")
+                    + (SegmentCache.processMemoryAvailable().map { "availMB=\($0 >> 20) " } ?? "")
                     + "packetsWritten=\(st?.producerPacketsWritten ?? 0) audioFifo=\(st?.audioFifoSamples ?? 0) "
                     + "abFifoKB=\((st?.audioBridgeFifoBytes ?? 0) >> 10) abSwrKB=\((st?.audioBridgeSwrBytes ?? 0) >> 10) abTotKB=\((st?.audioBridgeTotalBytes ?? 0) >> 10) "
                     + "muxBytesMB=\((st?.muxerLifetimeFragmentBytes ?? 0) >> 20) muxCuts=\(st?.muxerFragmentCuts ?? 0) "

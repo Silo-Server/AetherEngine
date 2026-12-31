@@ -182,6 +182,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var readAheadRestartTargets: Set<Int> = []
         /// A lost source waiting for the stored media to run low: its session, and the segments stored when it was lost.
         var lostSourceWait: (epoch: UInt64, stored: Int)? = nil
+        /// `totalStoredCount` when the source last failed. Until more is stored, what is held cannot be loaded again.
+        var storedAtSourceFailure: Int? = nil
         var liveRetentionScheduled = false; var liveRetentionRevision: UInt64 = 0
         var vodVideoConfigurationMismatch: (epoch: UInt64, summary: String)? = nil
         var vodSourceFailure: VODSourceFailure? = nil
@@ -990,7 +992,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         demuxerAtInitialProducerStart = false
 
         let (segmentCache, retentionBudget) = allocateSegmentCache(
-            memoryLimits: memoryLimits(plan: plan, keyframeBytePositions: keyframeBytePositions))
+            memoryLimits: memoryLimits(
+                plan: Self.collapseShortSegments(plan, minDurationSeconds: Self.minSegmentDurationSeconds),
+                keyframeBytePositions: keyframeBytePositions, sourceBytes: dem.resolvedSourceByteSize))
         try installVideoConfig(
             codecpar: codecpar, sourceCodecpar: sourceCodecpar, videoStream: videoStream, videoIndex: videoIndex,
             videoTimeBase: videoTimeBase, route: route, stereo: stereo, videoExtradataOverride: videoExtradataOverride,
@@ -1235,9 +1239,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// The limits to keep this session's segments in memory with, or nil for files. An event playlist's producer can
     /// neither wait nor start again, and a segment larger than the limit would be all a session holds.
-    private func memoryLimits(plan: [Segment], keyframeBytePositions: [Int64: Int64]) -> SegmentMemoryLimits? {
+    private func memoryLimits(plan: [Segment], keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?) -> SegmentMemoryLimits? {
         guard let limits = segmentMemoryLimits, !isLiveSession, !sequentialOrigin, !sequentialOriginPinsProducerToZero else { return nil }
-        let largest = Self.largestSegmentBytes(plan: plan, keyframeBytePositions: keyframeBytePositions, averageBitrate: sourceBitrate)
+        let largest = Self.largestSegmentBytes(plan: plan, keyframeBytePositions: keyframeBytePositions,
+                                              sourceBytes: sourceBytes, averageBitrate: sourceBitrate)
         let fits = largest.map { $0 <= limits.aheadBytes } ?? false
         EngineLog.emitLazy("[HLSVideoEngine] segments in \(fits ? "memory" : "files"): ahead=\(limits.aheadBytes >> 20) MiB played=\(limits.playedBytes >> 20) MiB, largest segment \(largest.map { "\($0 >> 10) KiB" } ?? "unknown")", category: .session)
         return fits ? limits : nil
@@ -1269,10 +1274,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() })
         if memoryLimits != nil {
             segmentCache.memoryState.pictureIndexProvider = { [weak self] in self?.pictureSegmentIndex }
-            segmentCache.memoryState.mayShedOnWarningProvider = { [weak self] in
-                guard let self else { return false }
-                return self.playIntentProvider?() == false && self.withSession { $0.lostSourceWait == nil && !$0.mainDemuxerSuspectDead }
-            }
+            segmentCache.memoryState.mayShedOnWarningProvider = { [weak self] in self?.pausedMediaCanBeLoadedAgain ?? false }
             segmentCache.startWatchingMemoryPressure()
         }
         claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
@@ -2018,6 +2020,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         cleanup.reopening?.markClosed(); cleanup.restartReopening?.markClosed()
         if let ingest = cleanup.reopenReader as? HLSLiveIngestReader { ingest.invalidateTransport() } else { cleanup.reopenReader?.close() }
         cleanup.p?.stop(); cleanup.prov?.cancelWaiters(); cleanup.prov?.setIFrameSource(nil)
+        cleanup.c?.releaseMemory()
         cleanup.d?.markClosed(); cleanup.sd?.markClosed(); cleanup.preopened?.markClosed()
 
         cleanup.producerOperations.notify(queue: .global(qos: .utility)) {
