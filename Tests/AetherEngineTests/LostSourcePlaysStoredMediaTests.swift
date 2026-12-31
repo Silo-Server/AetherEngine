@@ -18,13 +18,13 @@ struct LostSourcePlaysStoredMediaTests {
     }
 
     /// A session of twenty 4 s segments, the first ten stored unless told otherwise, whose playhead is `recorder.position`.
-    private func session(_ recorder: Recorder, revives: Int, stored: Range<Int> = 0..<10, inMemory: Bool = false) -> (HLSVideoEngine, SegmentCache) {
+    private func session(_ recorder: Recorder, revives: Int, stored: Range<Int> = 0..<10, inMemory: Bool = false, aheadBytes: Int = 1 << 20) -> (HLSVideoEngine, SegmentCache) {
         let segments = (0..<20).map { (index: Int) -> HLSVideoEngine.Segment in
             let start = Int64(index) * 4_000
             return .init(startPts: start, endPts: start + 4_000, startSeconds: Double(index) * 4, durationSeconds: 4)
         }
         let cache = SegmentCache(forwardWindow: 60, backwardWindow: 60,
-                                 memoryLimits: inMemory ? SegmentMemoryLimits(aheadBytes: 1 << 20, playedBytes: 1 << 20) : nil)
+                                 memoryLimits: inMemory ? SegmentMemoryLimits(aheadBytes: aheadBytes, playedBytes: 1 << 20) : nil)
         for index in stored { cache.store(index: index, data: Data([1])) }
         let engine = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/witness.mkv"), dvModeAvailable: false)
         engine.readErrorReviveGate = ReviveBudget(maxAttempts: revives)
@@ -66,6 +66,26 @@ struct LostSourcePlaysStoredMediaTests {
         #expect(!engine.pausedMediaCanBeLoadedAgain)
         cache.store(index: 10, data: Data([1]))
         #expect(engine.pausedMediaCanBeLoadedAgain)
+    }
+
+    @Test("The cache asks the session before a warning drops what is ahead")
+    func warningFollowsTheSource() {
+        let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0, inMemory: true, aheadBytes: 8)
+        defer { cache.close() }
+        engine.connectMemory(cache)
+        engine.playIntentProvider = { false }
+        cache.declareTarget(0)
+        engine.handleVODReadErrorExit(-5)
+        cache.noteMemoryPressure(.warning)
+        #expect(cache.residentIndexRanges() == [0...9], "the source is lost")
+        cache.store(index: 10, data: Data([1]))
+        cache.noteMemoryPressure(.warning)
+        #expect(cache.residentIndexRanges() == [0...3], "it is back, and half of the limit is left")
+        recorder.position = 9
+        cache.noteMemoryPressure(.warning)
+        #expect(cache.residentIndexRanges() == [0...3], "AVPlayer's last request is earlier than the picture")
+        cache.declareTarget(2)
+        #expect(cache.residentIndexRanges() == [2...3], "played media goes")
     }
 
     @Test("A seek past the stored media does not wait")

@@ -145,6 +145,27 @@ struct SegmentMemoryTests {
         #expect(!cache.memoryIsFull(head: 4))
     }
 
+    /// AVPlayer reads segment 4 as it is written and asks for 3 again, which is stored. A paused session would leave
+    /// the reader of 4 without bytes until it gives up.
+    @Test("A segment somebody reads as it is written is finished, whatever was asked for since")
+    func openReaderIsServed() throws {
+        let picture = Box(0), cache = makeCache(ahead: 400, played: 200, picture: picture)
+        defer { cache.close() }
+        cache.declareTarget(0); fill(cache, 0...3)
+        #expect(cache.memoryIsFull(head: 4))
+        let name = cache.sessionDir.appendingPathComponent("staging-4")
+        _ = try #require(cache.memory?.create(name))
+        cache.beginInProgress(index: 4, stagingPath: name)
+        cache.declareTarget(4)
+        var reader = ProgressiveSegmentReader(cache: cache, index: 4, stagingPath: name)
+        #expect(reader != nil && !cache.memoryIsFull(head: 4))
+        cache.declareTarget(3)
+        #expect(!cache.memoryIsFull(head: 4))
+        #expect(cache.memoryIsFull(head: 5), "only that one")
+        reader = nil
+        #expect(cache.memoryIsFull(head: 4), "nobody waits for it any more")
+    }
+
     // MARK: - Memory pressure
 
     @Test("A warning drops what was played and halves the limit, and leaves what is ahead")
@@ -234,7 +255,7 @@ struct SegmentMemoryTests {
     // MARK: - The pump
 
     /// A pump over a fixture with a keyframe every second, so one segment per second.
-    private func makePump(cache: SegmentCache) throws -> (HLSSegmentProducer, Demuxer) {
+    private func makePump(cache: SegmentCache, boundaries: [Int64] = (0..<15).map { Int64($0) * 1000 }, progressive: Bool = true) throws -> (HLSSegmentProducer, Demuxer) {
         let data = try #require(Data(base64Encoded: Issue234SideReaderSeekAnchorTests.fixtureBase64, options: .ignoreUnknownCharacters))
         let demuxer = Demuxer()
         try demuxer.open(reader: DataIOReader(data: data), formatHint: "matroska")
@@ -243,7 +264,8 @@ struct SegmentMemoryTests {
             demuxer: demuxer, videoStreamIndex: videoIndex,
             video: .init(codecpar: UnsafePointer(stream.pointee.codecpar), timeBase: stream.pointee.time_base, codecTagOverride: nil),
             cache: cache, targetSegmentDurationSeconds: 1, videoFallbackDurationPts: 200,
-            desiredFirstVideoTfdtPts: 0, segmentBoundaries: (0..<15).map { Int64($0) * 1000 }, bufferAheadSegments: 64)
+            desiredFirstVideoTfdtPts: 0, segmentBoundaries: boundaries, bufferAheadSegments: 64,
+            servesSegmentsProgressively: progressive)
         return (producer, demuxer)
     }
 
@@ -317,17 +339,41 @@ struct SegmentMemoryTests {
         }
     }
 
+    @Test("The limit sees the bytes of a long segment soon, also where segments are not served while they are written")
+    func longSegmentCountsAsItGrows() async throws {
+        let whole = try await segmentsOfTheFixture(memory: SegmentMemoryLimits(aheadBytes: 64 << 20, playedBytes: 0)).data.reduce(0) { $0 + $1.count }
+        let cache = makeCache(ahead: 1, played: 64 << 20, picture: Box(0))
+        defer { cache.close() }
+        let (producer, demuxer) = try makePump(cache: cache, boundaries: [0, 15_000], progressive: false)
+        defer { demuxer.close() }
+        producer.start()
+        defer { producer.stop(); _ = producer.waitForFinish(timeout: 5) }
+        try await waitFor { cache.parkedSinceLastStore }
+        #expect((cache.memory?.heldBytes ?? 0) < whole / 4, "eight seconds of it would be more than half")
+    }
+
     // MARK: - Which titles
 
-    @Test("A title has to fit at its busiest stretch, by the index where it places a segment, else by an estimate")
+    @Test("Limits of any size are taken")
+    func limitsOfAnySize() {
+        var limits = SegmentMemoryLimits(aheadBytes: .max, playedBytes: .max)
+        limits.aheadBytes = .max
+        let cache = SegmentCache(memoryLimits: limits)
+        defer { cache.close() }
+        cache.declareTarget(0)
+        cache.store(index: 0, data: bytes(0))
+        #expect(!cache.memoryIsFull(head: 1))
+    }
+
+    @Test("A title has to fit at its busiest stretch, and the index has to place every segment")
     func busiestStretch() {
         // 4 s, 4 s, 12 s, 4 s.
         let plan = [0, 4, 8, 20].map { (start: Int) -> HLSVideoEngine.Segment in
             let length = start == 8 ? 12 : 4
             return .init(startPts: Int64(start), endPts: Int64(start + length), startSeconds: Double(start), durationSeconds: Double(length))
         }
-        func busiest(_ seconds: Double, _ positions: [Int64: Int64], source: Int64? = 3000, rate: Int64 = 8000) -> Int? {
-            HLSVideoEngine.busiestStretchBytes(plan: plan, seconds: seconds, keyframeBytePositions: positions, sourceBytes: source, averageBitrate: rate)
+        func busiest(_ seconds: Double, _ positions: [Int64: Int64], source: Int64? = 3000) -> Int? {
+            HLSVideoEngine.busiestStretchBytes(plan: plan, seconds: seconds, keyframeBytePositions: positions, sourceBytes: source)
         }
         let positions: [Int64: Int64] = [0: 0, 4: 500, 8: 2000, 20: 2600]   // 500, 1500, 600 and the rest
         #expect(busiest(0, positions) == 1500, "the largest segment")
@@ -335,9 +381,8 @@ struct SegmentMemoryTests {
         #expect(busiest(13, positions) == 2600, "the first three")
         #expect(busiest(14, positions) == 2600 && busiest(100, positions) == 3000)
         #expect(busiest(0, positions, source: 9000) == 6400, "the last one runs to the end of the file")
-        #expect(busiest(0, positions, source: nil) == 6000, "the last one at 1000 bytes a second and half again")
-        #expect(busiest(0, [0: 0, 4: 90_000], source: nil) == 90_000, "one that is not placed hides no other")
-        #expect(busiest(0, [:], rate: 0) == nil)
+        #expect(busiest(0, positions, source: nil) == nil, "nothing says how large the last one is")
+        #expect(busiest(0, [0: 0, 4: 500, 20: 2600]) == nil && busiest(0, [:]) == nil, "an average hides a busy scene")
     }
 }
 

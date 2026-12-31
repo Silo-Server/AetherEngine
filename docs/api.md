@@ -2891,10 +2891,10 @@ options.segmentMemoryLimits = SegmentMemoryLimits(aheadBytes: 96 << 20, playedBy
 ```
 
 - `aheadBytes` holds the media from the picture on. The source is not read further while it is full. `playedBytes` holds what was played, and the system may take that back at any time.
-- The limits are bytes, so they mean fewer seconds at a higher bitrate: 96 MiB are about 60 s at 13 Mbit/s and 10 s at 73. With `minimumAheadSeconds` a title uses files unless `aheadBytes` holds that many seconds everywhere in it, its busiest scenes included. A skip of that length then stays inside the buffer.
+- The limits are bytes, so they mean fewer seconds at a higher bitrate: 96 MiB are about 60 s at 13 Mbit/s and 10 s at 73. With `minimumAheadSeconds` a title uses files unless `aheadBytes` holds that many seconds everywhere in it, its busiest scenes included. The sizes are those of the source. Sound the engine converts can be larger: lossy DTS 5.1 turned into FLAC added about 3.5 Mbit/s. So ask for some seconds more than the skip that has to stay inside.
 - A seek past what is held loads from the source, and an outage longer than the media ahead stops playback.
 - The buffer shrinks when the system reports memory pressure or the process comes close to its own limit. It never falls back to files.
-- Live, sequential-origin and software sessions ignore the option. So does a title whose bitrate is unknown, or that has a segment larger than `aheadBytes`. `SessionCacheStatus.isHeldInMemory` says what a session uses.
+- Live, sequential-origin and software sessions ignore the option. So does a title whose index does not say how large every segment is, such as a transport stream, or that has a segment larger than `aheadBytes`. `SessionCacheStatus.isHeldInMemory` says what a session uses.
 - Subtitles, still ladders and compositor previews are as before, and previews still write small files.
 
 `LiveTelemetry` reports it once a second:

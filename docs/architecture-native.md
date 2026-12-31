@@ -297,7 +297,7 @@ A restart is the expensive path: it re-seeks the demuxer, which is slow on remot
 - The muxer writes into a `SegmentBuffer`, one region reserved at the full limit. Only touched pages count, and the unused end goes back when the segment is sealed, so nothing is copied.
 - `SegmentCache` keeps working with file names. In this mode a name leads to a buffer in `SegmentMemoryStore` instead of to a file. A buffer the system has taken back reads like a file that vanished. Code that opens a path asks `fileURL(index:)`, which is nil here.
 - **Firm** media reaches from the picture to the producer. It is never evicted to make room. The picture counts and not AVPlayer's last request, because a lost source plays on from there. Everything else is **played** media, a run left behind by a seek included. The nearest is kept up to `playedBytes`, in memory the system may take back at any time.
-- The producer waits before its next packet once firm media, the segment being written and evicted segments that somebody still reads reach `aheadBytes`. It never waits while AVPlayer wants the segment it is writing. From the sum of both limits on, segments AVPlayer already has make room for that one.
+- The producer waits before its next packet once firm media, the segment being written and evicted segments that somebody still reads reach `aheadBytes`. It never waits while AVPlayer wants the segment it is writing, or is still reading it. From the sum of both limits on, segments AVPlayer already has make room for that one.
 - The ten-segment minimum, the protected window behind the target and the disk budget do not apply. The forward window still does.
 - That wait comes before the one for segments, so it has its own `BackpressureWedgeDetector`.
 
@@ -307,7 +307,7 @@ A restart is the expensive path: it re-seeks the demuxer, which is slow on remot
 | Critical | Also drops the far end, down to a quarter of the limit. The producer then waits until AVPlayer asks for the first dropped segment, and starts again there. |
 | Less than 128 MiB left for the process | Played media goes, a quarter of the limit ahead, for as long as it lasts. While paused with the source there, the far end goes too. Checked once a second. |
 
-Live sessions, sequential origins and sources of unknown bitrate use files. So does a title whose busiest stretch, one segment and `minimumAheadSeconds` after it, needs more than `aheadBytes` (`HLSVideoEngine.busiestStretchBytes`). The sizes come from the byte positions in the index. A parked cache (below) needs files too.
+Live sessions and sequential origins use files, and so does a source whose index does not place every segment: an average hides a busy scene. So does a title whose busiest stretch, one segment and `minimumAheadSeconds` after it, needs more than `aheadBytes` (`HLSVideoEngine.busiestStretchBytes`). The sizes come from the byte positions in the index and do not include what converted sound adds. A parked cache (below) needs files too.
 
 **A segment that is gone behind the producer.** The producer never cuts the same segment twice, so a request for one that was evicted restarts it at once (`VideoSegmentProvider.producerHasPassed`). A producer that waits because the next segments are already stored covers nothing.
 

@@ -304,20 +304,15 @@ extension HLSVideoEngine {
         return peak > 0 && peak < Double(Int64.max) ? Int64(peak) : nil
     }
 
-    /// The most bytes the plan ever needs to hold one segment, the one on screen, and `seconds` after it. Segment
-    /// sizes come from the index. One it does not place counts as half again its length at the average rate. Nil when
-    /// that is not known either.
-    static func busiestStretchBytes(plan: [Segment], seconds: Double, keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?,
-                                    averageBitrate: Int64) -> Int? {
+    /// The most bytes of the source the plan ever needs to hold one segment, the one on screen, and `seconds` after it.
+    /// Nil when the index does not place every segment: an average says nothing about the busiest scene.
+    static func busiestStretchBytes(plan: [Segment], seconds: Double, keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?) -> Int? {
         var sizes: [Double] = []
         for segment in plan {
-            if let start = keyframeBytePositions[segment.startPts],
-               let end = keyframeBytePositions[segment.endPts] ?? (segment.endPts == plan.last?.endPts ? sourceBytes : nil),
-               start >= 0, end > start {
-                sizes.append(Double(end - start))
-            } else if averageBitrate > 0 {
-                sizes.append(Double(averageBitrate) / 8 * segment.durationSeconds * 1.5)
-            } else { return nil }
+            guard let start = keyframeBytePositions[segment.startPts],
+                  let end = keyframeBytePositions[segment.endPts] ?? (segment.endPts == plan.last?.endPts ? sourceBytes : nil),
+                  start >= 0, end > start else { return nil }
+            sizes.append(Double(end - start))
         }
         guard !sizes.isEmpty else { return nil }
         var busiest = 0.0, held = 0.0, ahead = 0.0, next = 0

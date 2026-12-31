@@ -992,9 +992,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         demuxerAtInitialProducerStart = false
 
         let (segmentCache, retentionBudget) = allocateSegmentCache(
-            memoryLimits: memoryLimits(
-                plan: Self.collapseShortSegments(plan, minDurationSeconds: Self.minSegmentDurationSeconds),
-                keyframeBytePositions: keyframeBytePositions, sourceBytes: dem.resolvedSourceByteSize))
+            memoryLimits: memoryLimits(plan: plan, keyframeBytePositions: keyframeBytePositions, sourceBytes: dem.resolvedSourceByteSize))
         try installVideoConfig(
             codecpar: codecpar, sourceCodecpar: sourceCodecpar, videoStream: videoStream, videoIndex: videoIndex,
             videoTimeBase: videoTimeBase, route: route, stereo: stereo, videoExtradataOverride: videoExtradataOverride,
@@ -1241,11 +1239,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// neither wait nor start again, and a title has to fit at its busiest stretch.
     private func memoryLimits(plan: [Segment], keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?) -> SegmentMemoryLimits? {
         guard let limits = segmentMemoryLimits, !isLiveSession, !sequentialOrigin, !sequentialOriginPinsProducerToZero else { return nil }
-        let busiest = Self.busiestStretchBytes(plan: plan, seconds: limits.minimumAheadSeconds, keyframeBytePositions: keyframeBytePositions,
-                                               sourceBytes: sourceBytes, averageBitrate: sourceBitrate)
+        let busiest = Self.busiestStretchBytes(
+            plan: Self.collapseShortSegments(plan, minDurationSeconds: Self.minSegmentDurationSeconds),
+            seconds: limits.minimumAheadSeconds, keyframeBytePositions: keyframeBytePositions, sourceBytes: sourceBytes)
         let fits = busiest.map { $0 <= limits.aheadBytes } ?? false
         EngineLog.emitLazy("[HLSVideoEngine] segments in \(fits ? "memory" : "files"): ahead=\(limits.aheadBytes >> 20) MiB played=\(limits.playedBytes >> 20) MiB, busiest \(Int(limits.minimumAheadSeconds))s take \(busiest.map { "\($0 >> 10) KiB" } ?? "an unknown size")", category: .session)
         return fits ? limits : nil
+    }
+
+    /// Tells a cache that holds its segments in memory where the picture is and what a warning may drop.
+    func connectMemory(_ segmentCache: SegmentCache) {
+        guard segmentCache.memory != nil else { return }
+        segmentCache.memoryState.pictureIndexProvider = { [weak self] in self?.pictureSegmentIndex }
+        segmentCache.memoryState.mayShedOnWarningProvider = { [weak self] in self?.pausedMediaCanBeLoadedAgain ?? false }
+        segmentCache.startWatchingMemoryPressure()
     }
 
     private func allocateSegmentCache(memoryLimits: SegmentMemoryLimits?) -> (SegmentCache, Int) {
@@ -1272,11 +1279,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             freeDiskReserveBytes: memoryLimits != nil ? 0 : sessionCacheFreeReserveBytes,
             nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil, memoryLimits: memoryLimits,
             onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() })
-        if memoryLimits != nil {
-            segmentCache.memoryState.pictureIndexProvider = { [weak self] in self?.pictureSegmentIndex }
-            segmentCache.memoryState.mayShedOnWarningProvider = { [weak self] in self?.pausedMediaCanBeLoadedAgain ?? false }
-            segmentCache.startWatchingMemoryPressure()
-        }
+        connectMemory(segmentCache)
         claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
         withSession { s in
             s.retentionBudgetBytes = retentionBudget; s.sessionCacheVolumeSafetyLimitBytes = budget.volumeSafetyLimitBytes

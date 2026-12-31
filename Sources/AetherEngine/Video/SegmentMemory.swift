@@ -13,8 +13,11 @@ public struct SegmentMemoryLimits: Sendable, Equatable {
     /// skip length. A title with a busier stretch than that uses files.
     public var minimumAheadSeconds: Double
 
+    /// Far more than any device has to spare, and small enough to add up.
+    private static let mostBytes = 1 << 36
+
     public init(aheadBytes: Int, playedBytes: Int, minimumAheadSeconds: Double = 0) {
-        self.aheadBytes = max(1, aheadBytes); self.playedBytes = max(0, playedBytes)
+        self.aheadBytes = min(max(1, aheadBytes), Self.mostBytes); self.playedBytes = min(max(0, playedBytes), Self.mostBytes)
         self.minimumAheadSeconds = minimumAheadSeconds.isFinite ? max(0, minimumAheadSeconds) : 0
     }
 }
@@ -91,6 +94,7 @@ final class SegmentBuffer: @unchecked Sendable {
     /// Keeps the bytes for a reader that comes back for more. False when they are already gone.
     func pin() -> Bool { state.withLock { s in guard makeNonvolatile(&s) else { return false }; s.leases += 1; return true } }
     func unpin() { endLease() }
+    var isBeingRead: Bool { state.withLock { $0.leases > 0 } }
 
     private func endLease() { state.withLock { s in s.leases -= 1; makeVolatileIfUnused(&s) } }
 
@@ -152,7 +156,10 @@ final class SegmentMemoryStore: @unchecked Sendable {
     private let buffers = OSAllocatedUnfairLock(initialState: [URL: SegmentBuffer]())
     private let held = OSAllocatedUnfairLock(initialState: 0)
 
-    init(limits: SegmentMemoryLimits) { self.limits = limits }
+    /// A host may have set the fields one by one, so the bounds of the initializer apply here again.
+    init(limits: SegmentMemoryLimits) {
+        self.limits = SegmentMemoryLimits(aheadBytes: limits.aheadBytes, playedBytes: limits.playedBytes, minimumAheadSeconds: limits.minimumAheadSeconds)
+    }
 
     /// Everything not yet released: stored, being written, and evicted while somebody still reads it.
     var heldBytes: Int { held.withLock { $0 } }

@@ -136,6 +136,8 @@ final class LiveTelemetrySampler {
         let wallSeconds = lastTickTime.map { tickTime.timeIntervalSince($0) } ?? 0
         lastTickTime = tickTime
 
+        // Both now: a buffer that fills during the wait below would mark the bytes from before as a full buffer's.
+        let fullWaitSeconds = engine.nativeVideoSession?.bufferFullWaitSeconds
         var demuxerBytes: Int64 = 0, transferMbps: Double?, observedTransferMbps: Double?, audioBridgeBitrateMbps: Double?
         if collectTelemetry || lagDiagEnabled {
             demuxerBytes = engine.demuxerBytesFetched
@@ -234,7 +236,7 @@ final class LiveTelemetrySampler {
             relayMediaReceivedBytes: relay?.bytes, relayMediaReceivingMs: relay?.receivingMs,
             relayMediaSegmentBytes: relay?.segmentBytes, relayMediaSegmentReceivingMs: relay?.segmentReceivingMs,
             relayMediaSegmentCount: relay?.segmentCount, audioBridgeLiveBytes: engine.audioBridgeLiveBytes,
-            rssMb: AetherEngine.residentMemoryMB(), bufferFullWaitSeconds: engine.nativeVideoSession?.bufferFullWaitSeconds,
+            rssMb: AetherEngine.residentMemoryMB(), bufferFullWaitSeconds: fullWaitSeconds,
             segmentFileBytesWritten: engine.nativeVideoSession?.segmentFileBytesWritten ?? 0,
             segmentMemoryBytes: engine.nativeVideoSession?.segmentMemoryBytes,
             availableMemoryBytes: SegmentCache.processMemoryAvailable().map(Int64.init)))

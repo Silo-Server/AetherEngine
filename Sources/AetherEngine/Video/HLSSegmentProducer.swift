@@ -786,7 +786,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
             let muxer = try MP4SegmentMuxer(
                 initialSegmentIndex: initialSegmentIndex, sessionDir: cache.sessionDir,
                 video: muxerVideo, audio: muxerAudio,
-                maxBufferedFragmentSeconds: servesProgressively ? Self.progressiveFragmentSeconds : max(8.0, 2 * targetSegmentDurationSeconds),
+                // In memory the limit has to see the bytes soon, whoever reads them.
+                maxBufferedFragmentSeconds: servesProgressively || cache.memory != nil ? Self.progressiveFragmentSeconds : max(8.0, 2 * targetSegmentDurationSeconds),
                 audioMoovPrimeFrame: audioMoovPrimeFrame, audioDelaySeconds: audioDelaySeconds,
                 onStorageExhausted: { [cache] in cache.noteStorageExhausted() },
                 admitStagingBytes: { [weak self, cache] path, bytes in

@@ -19,7 +19,6 @@ extension SegmentCache {
         /// The first segment dropped ahead of the picture. The producer stays put until it is asked for again.
         var shedFrom: Int?
         var pressure: Pressure?, pressureUntil = DispatchTime(uptimeNanoseconds: 0)
-        var pressureEvents = 0
         var pressureSource: DispatchSourceMemoryPressure?, checkTimer: DispatchSourceTimer?
         var availableBytes: @Sendable () -> Int? = { SegmentCache.processMemoryAvailable() }
     }
@@ -87,7 +86,6 @@ extension SegmentCache {
         let (dropped, held) = withCondition { () -> ([URL], Int) in
             guard !isClosedLocked else { return ([], 0) }
             memoryState.picture = picture
-            memoryState.pressureEvents += 1
             if memoryState.pressure != .critical || !underPressureLocked { memoryState.pressure = level }
             memoryState.pressureUntil = .now() + Self.pressureHoldSeconds
             var dropped = pruneMemoryLocked()
@@ -172,8 +170,9 @@ extension SegmentCache {
     }
 
     /// Whether the producer has to wait before it reads on for segment `head`. Never while AVPlayer waits for that
-    /// segment: it would stop. AVPlayer can ask for one segment after another while the picture stands still, so from
-    /// the total limit on, what it has already fetched makes room.
+    /// segment: it would stop. That is also so while it reads the segment as it is written and has since asked for an
+    /// earlier one. AVPlayer can ask for one segment after another while the picture stands still, so from the total
+    /// limit on, what it has already fetched makes room.
     func memoryIsFull(head: Int) -> Bool {
         guard let memory else { return false }
         let picture = memoryState.pictureIndexProvider?()
@@ -183,8 +182,9 @@ extension SegmentCache {
             if let shed = memoryState.shedFrom, head <= shed { memoryState.shedFrom = nil }
             let isShort = memoryIsShortLocked
             var dropped = moved ? pruneMemoryLocked() : []
-            guard currentTargetIndex < head else {
-                memoryState.shedFrom = nil   // AVPlayer went past the gap.
+            let isWanted = currentTargetIndex >= head
+            if isWanted { memoryState.shedFrom = nil }   // AVPlayer went past the gap.
+            if isWanted || inProgress[head].flatMap({ memory.buffer($0) })?.isBeingRead == true {
                 if memory.heldBytes >= memory.limits.aheadBytes + memory.limits.playedBytes { dropped += pruneMemoryLocked(keepingFetched: false) }
                 return (false, dropped)
             }
