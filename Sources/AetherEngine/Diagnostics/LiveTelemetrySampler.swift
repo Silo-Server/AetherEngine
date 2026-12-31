@@ -234,7 +234,10 @@ final class LiveTelemetrySampler {
             relayMediaReceivedBytes: relay?.bytes, relayMediaReceivingMs: relay?.receivingMs,
             relayMediaSegmentBytes: relay?.segmentBytes, relayMediaSegmentReceivingMs: relay?.segmentReceivingMs,
             relayMediaSegmentCount: relay?.segmentCount, audioBridgeLiveBytes: engine.audioBridgeLiveBytes,
-            rssMb: AetherEngine.residentMemoryMB()))
+            rssMb: AetherEngine.residentMemoryMB(), bufferFullWaitSeconds: engine.nativeVideoSession?.bufferFullWaitSeconds,
+            segmentFileBytesWritten: engine.nativeVideoSession?.segmentFileBytesWritten ?? 0,
+            segmentMemoryBytes: engine.nativeVideoSession?.segmentMemoryBytes,
+            availableMemoryBytes: SegmentCache.processMemoryAvailable().map(Int64.init)))
         await engine.refreshSessionCacheStatus()
     }
 

@@ -2882,6 +2882,32 @@ Both are per session, not a process-wide total. Two players with a 256 MiB cap c
 
 **Status fields.** `SessionCacheStatus` reports `hardLimitBytes`, `freeDiskReserveBytes`, `stagingBytes` and `rejectedDiskWrites`. `currentDiskBytes` is resident plus staging bytes, but staging is only counted while one of the two options is set, so with both off it equals the resident bytes. `diskAdmissionWaiting` is true while a writer waits for disk room. That is different from `producerParked`, which means the producer is waiting on the forward window.
 
+### Segments in memory
+
+`LoadOptions.segmentMemoryLimits` keeps a VOD session's fMP4 segments in memory, so that playing writes no video to storage. `nil` (default) keeps files.
+
+```swift
+options.segmentMemoryLimits = SegmentMemoryLimits(aheadBytes: 96 << 20, playedBytes: 64 << 20)
+```
+
+- `aheadBytes` holds the media from the picture on. The source is not read further while it is full. `playedBytes` holds what was played, and the system may take that back at any time.
+- The limits are bytes, so they mean fewer seconds at a higher bitrate. The host picks the titles they are enough for: 96 MiB are about 60 s at 13 Mbit/s and 10 s at 73.
+- A seek past what is held loads from the source, and an outage longer than the media ahead stops playback.
+- The buffer shrinks when the system reports memory pressure or the process comes close to its own limit. It never falls back to files.
+- Live, sequential-origin and software sessions ignore the option. So does a title whose bitrate is unknown or that has a segment larger than `aheadBytes`. `SessionCacheStatus.isHeldInMemory` says what a session uses.
+- Subtitles, still ladders and compositor previews are as before, and previews still write small files.
+
+`LiveTelemetry` reports it once a second:
+
+| Field | Meaning |
+|---|---|
+| `segmentFileBytesWritten` | Segment bytes this load has written to storage. 0 in memory. |
+| `segmentMemoryBytes` | Segment bytes held in memory, segments still being read included. nil with files. |
+| `availableMemoryBytes` | What the process may still allocate. nil on macOS and in simulators. |
+| `bufferFullWaitSeconds` | How long the reader has waited because enough was stored, in memory or in files. |
+
+`bufferFullWaitSeconds` only grows within a load. When it grew between two ticks, the reader waited in between, and `demuxerBytesFetched` says how fast the film plays and not how fast the source is. It is nil on live, software and remote HLS sessions.
+
 ### Keeping the segment cache across a stop
 
 `LoadOptions.retainsSessionCacheAfterStop` (AE#1095) is for the viewer who leaves a title to its detail page and presses Resume a few minutes later. Without it `stop()` deletes the session's segments within a second, and the reopen fetches them again. With it the segments stay on disk, and the next `load()` of the same source serves them from there and fetches only what is missing. Off by default, and then nothing changes.
@@ -2976,6 +3002,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | --- | --- | --- |
 | `forwardBufferSegments` | nil (10, about 40 s) | How far the producer may run ahead, and how much the cache keeps resident. Clamped to 4...2700. Ignored on `nativeRemoteHLS`. See note 1. |
 | `sessionCacheByteBudget` | nil | Optional byte request for the temporary VOD cache. See [Session cache budget and status](#session-cache-budget-and-status). |
+| `segmentMemoryLimits` | nil | Keep a VOD session's segments in memory within these limits. See [Segments in memory](#segments-in-memory). |
 | `sessionCacheHardLimitBytes` | nil | Opt-in per-session disk cap for resident plus staging bytes on VOD loopback. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
 | `sessionCacheFreeReserveBytes` | 0 | Opt-in free-volume reserve checked before segment writes; independent of the hard cap and also available to live sessions. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
 | `retainsSessionCacheAfterStop` | false | Keep the segment cache after `stop()` and reuse it when the same source loads again, so a Resume serves from disk what the last session fetched. One kept session per process. See [Keeping the segment cache across a stop](#keeping-the-segment-cache-across-a-stop). |

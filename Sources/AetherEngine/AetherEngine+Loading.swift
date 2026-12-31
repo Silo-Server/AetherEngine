@@ -876,7 +876,8 @@ extension AetherEngine {
             trailingIndexPrefetchBytes: loadedOptions.trailingIndexPrefetchBytes, sourceIdentity: loadedOptions.sourceIdentity,
             forwardBufferSegments: forwardBufferSegmentsForSession(loadedOptions.forwardBufferSegments),
             sessionCacheByteBudget: loadedOptions.sessionCacheByteBudget, sessionCacheHardLimitBytes: loadedOptions.sessionCacheHardLimitBytes,
-            sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes, videoTranscode: videoTranscode)
+            sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes,
+            segmentMemoryLimits: loadedOptions.segmentMemoryLimits, videoTranscode: videoTranscode)
         session.transcodeDeinterlace = DeinterlaceConfig(mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate, decomb: loadedOptions.deinterlaceDecomb)
         sessionCacheStatusToken &+= 1; let cacheStatusToken = sessionCacheStatusToken
         session.onSessionCacheStatusChanged = { [weak self] s in Task { @MainActor [weak self] in self?.acceptSessionCacheStatus(s, token: cacheStatusToken) } }

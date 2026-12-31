@@ -277,7 +277,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private let restartHandler: ((Int) -> Void)?, continuousFoldHandler: ((Int) -> Void)?
     private let unrecoverableGapHandler: ((Int) -> Void)?, restartActivity: (() -> Bool)?
     private let sourceFirstDataSeconds: (() -> Double?)?
-    private let activeProducerBase: (() -> Int?)?, producerFinished: (() -> Bool)?, sourceBytesFetched: (() -> Int64)?
+    private let activeProducerBase: (() -> Int?)?, producerWritingIndex: (() -> Int?)?, producerFinished: (() -> Bool)?, sourceBytesFetched: (() -> Int64)?
     private let decidesForwardWaitByMarchRate: Bool; let segmentsStartOnRandomAccess: Bool
 
     private var _marchRateSettleSeconds: TimeInterval; private let marchRateBurstWindowSeconds: TimeInterval
@@ -349,7 +349,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
          blockingReloadOverride: Bool? = nil, liveCadencePolicy: LiveCadencePolicy? = nil,
          restartHandler: ((Int) -> Void)? = nil, continuousFoldHandler: ((Int) -> Void)? = nil,
          unrecoverableGapHandler: ((Int) -> Void)? = nil, restartActivity: (() -> Bool)? = nil,
-         activeProducerBase: (() -> Int?)? = nil, producerFinished: (() -> Bool)? = nil,
+         activeProducerBase: (() -> Int?)? = nil, producerWritingIndex: (() -> Int?)? = nil, producerFinished: (() -> Bool)? = nil,
          sourceBytesFetched: (() -> Int64)? = nil, sourceFirstDataSeconds: (() -> Double?)? = nil, decidesForwardWaitByMarchRate: Bool = true,
          segmentsStartOnRandomAccess: Bool = false, marchRateSettleSeconds: TimeInterval = 0.7,
          marchRateBurstWindowSeconds: TimeInterval = 1.5, initialRestartIndex: Int = 0,
@@ -378,7 +378,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.jocObjectsProbe = jocObjectsProbe; self.videoLayout = videoLayout
         self.restartHandler = restartHandler; self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler; self.restartActivity = restartActivity
-        self.activeProducerBase = activeProducerBase; self.producerFinished = producerFinished
+        self.activeProducerBase = activeProducerBase; self.producerWritingIndex = producerWritingIndex; self.producerFinished = producerFinished
         self.sourceBytesFetched = sourceBytesFetched; self.sourceFirstDataSeconds = sourceFirstDataSeconds; self.decidesForwardWaitByMarchRate = decidesForwardWaitByMarchRate
         self.segmentsStartOnRandomAccess = segmentsStartOnRandomAccess
         self._marchRateSettleSeconds = marchRateSettleSeconds; self.marchRateBurstWindowSeconds = marchRateBurstWindowSeconds
@@ -726,7 +726,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     func mediaSegmentURL(at index: Int) -> URL? {
         guard index >= 0, index < currentSegmentCount else { return nil }
         handleTargetChange(to: index)
-        guard let url = cache.peekURL(index: index) else { withState { targetDeclaredByURLPath = index }; return nil }
+        guard let url = cache.fileURL(index: index) else { withState { targetDeclaredByURLPath = index }; return nil }
         return url
     }
 
@@ -908,6 +908,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     }
 
     private func classifyServeMiss(index: Int, range: (Int, Int)?, highWater: Int) -> ServeMissOutcome {
+        if producerHasPassed(index) { return .restart(marchProvenDead: false, marchTooSlow: false) }
         let staleBelowProducer = index < lastRestartIndex - 2
         let producerPassedAndPruned = highWater > index && (range.map { index < $0.0 || index > $0.1 } ?? true)
         if staleBelowProducer || producerPassedAndPruned {
@@ -1011,7 +1012,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 let isLatestTarget = cache.targetIndex == index
                 let orphanBackstop = attempt == Self.repositionMaxWaits - 1
                     && !firedThisCall && !producerCovers && isLatestTarget
-                if isLatestTarget && ((lastRestartIndex != index && !producerCovers) || orphanBackstop) {
+                let passed = !firedThisCall && producerHasPassed(index)
+                if isLatestTarget && ((lastRestartIndex != index && !producerCovers) || passed || orphanBackstop) {
                     EngineLog.emitLazy(
                         "[HLSVideoEngine] seg\(index): out-of-range fetch (cache.range=\(range.map { "\($0.0)..\($0.1)" } ?? "empty") highWater=\(highWater) attempt=\(attempt + 1)/\(Self.repositionMaxWaits)), restarting producer",
                         category: .session)
@@ -1188,8 +1190,16 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     static func residentBackwardTargetKeepsProducer(index: Int, residentFrontier: Int, activeMarchFront: Int, prefetchDepth: Int) -> Bool {
         residentFrontier >= activeMarchFront || residentFrontier - index >= prefetchDepth
     }
+    /// The running producer has already cut this segment, and it is gone: evicted, or taken back by the system.
+    /// Waiting for that producer would wait for nothing.
+    private func producerHasPassed(_ index: Int) -> Bool {
+        // The writing index first: a segment is stored before it moves on.
+        guard !isLive, !sequentialAppendPlaylist, let base = activeProducerBase?(), let writing = producerWritingIndex?() else { return false }
+        return index >= base && index < writing && cache.foldCount(index) == 0 && cache.peekURL(index: index) == nil
+    }
     private func activeProducerCovers(_ index: Int) -> Bool {
-        activeProducerBase?().map { Self.producerMarchCovers(index: index, base: $0, front: activeMarchFront) } ?? false
+        if producerHasPassed(index) { return false }
+        return activeProducerBase?().map { Self.producerMarchCovers(index: index, base: $0, front: activeMarchFront) } ?? false
     }
     static func producerMarchCovers(index: Int, base: Int, front: Int) -> Bool { base <= index && index <= max(base, front) + forwardWaitWindow }
     private var activeMarchFront: Int { max(cache.highestStoredIndex, lastRestartIndex) }

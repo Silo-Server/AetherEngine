@@ -531,6 +531,9 @@ When `activeAudioDecoder` changes after load, a line `  audio pipeline now: <lab
 | `rx` | What the playback consumer pulled over its own link. |
 | `origin` | What the session pulled from the SOURCE. |
 | `ahead` | Fetched but not yet consumed. |
+| `files` | Segment bytes written to storage in this load. |
+| `mem` | Segment bytes held in memory. Only with `--segment-memory-mb`. |
+| `full` | How long the producer has waited because enough was stored. |
 | `cushion` | Decoded video past the clock (software path). |
 | `fwd` | Native forward buffer (native path). |
 | `obj`, `up`, `bed`, `hch` | Object audio: active/declared objects, how many are overhead, the bed layout, height channels. Only with `--atmos-bed`. |
@@ -680,6 +683,7 @@ Other lines `play` prints:
 | `--no-progressive-segments` | Sets `LoadOptions.progressiveSegmentDelivery` to false. `--progressive-segments` is still accepted, changes nothing and prints a note saying so. | on |
 | `--forward-buffer-segments N` | `LoadOptions.forwardBufferSegments`. `2700` is the opt-in whole-source prefetch. | engine default |
 | `--session-cache-mb N` | `LoadOptions.sessionCacheByteBudget`, in MiB. | engine default |
+| `--segment-memory-mb AHEAD[,PLAYED]` | `LoadOptions.segmentMemoryLimits`, in MiB. Without PLAYED, half of AHEAD. | off (files) |
 | `--max-concurrent-requests N` | `LoadOptions.maxConcurrentSourceRequests` (#377). See [Shared flags](#shared-flags). | engine default |
 
 **Corrections and reloads**

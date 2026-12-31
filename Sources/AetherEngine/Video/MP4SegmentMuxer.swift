@@ -93,6 +93,8 @@ final class MP4SegmentMuxer {
     private var currentStagingPath: URL
     var stagingURL: URL { currentStagingPath }
     private var fd: Int32 = -1
+    private let memory: SegmentMemoryStore?
+    private var hasStaging: Bool { fd >= 0 || byteCounter.buffer != nil }
     private let bypassesFileCache: Bool
     private(set) var uncachedStagingFiles = 0
     private var formatContext: UnsafeMutablePointer<AVFormatContext>?
@@ -188,11 +190,12 @@ final class MP4SegmentMuxer {
          admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)? = nil,
          discardStaging: (@Sendable (URL) -> Void)? = nil,
          onStagingBytesWritten: (@Sendable () -> Void)? = nil,
+         onFileBytesWritten: (@Sendable (Int) -> Void)? = nil, memory: SegmentMemoryStore? = nil,
          isOneShot: Bool = false, bypassesFileCache: Bool = SegmentFileCaching.isActive,
          onInitCaptured: @escaping (Data) -> Void) throws {
         // A one-shot file is read back at once and deleted.
         self.bypassesFileCache = bypassesFileCache && !isOneShot
-        self.currentSegmentIndex = initialSegmentIndex; self.sessionDir = sessionDir
+        self.currentSegmentIndex = initialSegmentIndex; self.sessionDir = sessionDir; self.memory = memory
         self.haveAudio = audio != nil; self.audioDelaySeconds = audioDelaySeconds
         self.audioNeedsParsedPacketForMoov = audio.map { Self.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
         self.videoNALFraming = video.nalFramingLatch ?? NALFramingLatch()
@@ -218,8 +221,8 @@ final class MP4SegmentMuxer {
 
         let firstPath = Self.stagingPath(forSegmentIndex: initialSegmentIndex, in: sessionDir)
         self.currentStagingPath = firstPath
-        let firstFd: Int32
-        do { firstFd = try Self.openPosix(path: firstPath) } catch {
+        let firstFd: Int32, firstBuffer: SegmentBuffer?
+        do { (firstFd, firstBuffer) = try Self.openStaging(firstPath, memory: memory) } catch {
             if Self.isOutOfSpace(error) { onStorageExhausted?() }
             throw error
         }
@@ -227,9 +230,10 @@ final class MP4SegmentMuxer {
         self.fd = firstFd
 
         let counter = ByteCounter()
-        counter.fd = firstFd; counter.currentPath = firstPath; counter.ownedPaths.insert(firstPath)
+        counter.fd = firstFd; counter.buffer = firstBuffer; counter.currentPath = firstPath; counter.ownedPaths.insert(firstPath)
         counter.admitStagingBytes = admitStagingBytes; counter.discardStaging = discardStaging
         counter.onStorageExhausted = onStorageExhausted; counter.onBytesWritten = onStagingBytesWritten
+        counter.onFileBytesWritten = onFileBytesWritten
         self.byteCounter = counter
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
@@ -254,13 +258,13 @@ final class MP4SegmentMuxer {
         var ctxOut: UnsafeMutablePointer<AVFormatContext>?
         let allocRet = avformat_alloc_output_context2(&ctxOut, nil, "mp4", "segment.m4s")
         guard allocRet == 0, let ctx = ctxOut else {
-            close(firstFd); self.fd = -1; try? FileManager.default.removeItem(at: firstPath)
+            closeStaging(); removeStaging(firstPath)
             throw MuxerError.allocFailed(code: allocRet)
         }
         self.formatContext = ctx
         guard let pb = Self.allocAVIOContext(muxer: self) else {
             avformat_free_context(ctx); self.formatContext = nil
-            close(firstFd); self.fd = -1; try? FileManager.default.removeItem(at: firstPath)
+            closeStaging(); removeStaging(firstPath)
             throw MuxerError.avioAllocFailed
         }
         self.pb = pb; ctx.pointee.pb = pb
@@ -552,7 +556,7 @@ final class MP4SegmentMuxer {
     }
 
     private func flushPendingFragment() {
-        guard let ctx = formatContext, headerWritten, fd >= 0 else { return }
+        guard let ctx = formatContext, headerWritten, hasStaging else { return }
         if audioNeedsParsedPacketForMoov, !audioPacketWritten, !moovFlushed { return }
         _ = av_interleaved_write_frame(ctx, nil); _ = av_write_frame(ctx, nil)
         if !moovFlushed { moovFlushed = true; _ = av_write_frame(ctx, nil) }
@@ -560,7 +564,7 @@ final class MP4SegmentMuxer {
     }
 
     private func primeMoovWithAudioFrame(_ frame: [UInt8]) {
-        guard let ctx = formatContext, headerWritten, fd >= 0, !frame.isEmpty, !moovFlushed else { return }
+        guard let ctx = formatContext, headerWritten, hasStaging, !frame.isEmpty, !moovFlushed else { return }
         guard let priv = ctx.pointee.priv_data, av_opt_set(priv, "movflags", "+frag_discont", 0) >= 0 else {
             EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 cannot re-arm +frag_discont; skipping moov prime", category: .session)
             return
@@ -582,8 +586,9 @@ final class MP4SegmentMuxer {
     }
 
     private func discardStagedFragmentBytes() {
-        guard fd >= 0 else { return }
+        guard hasStaging else { return }
         byteCounter.resetCurrentSegmentBuffers()
+        if let buffer = byteCounter.buffer { buffer.reset(); return }
         guard ftruncate(fd, 0) == 0, lseek(fd, 0, SEEK_SET) == 0 else {
             EngineLog.emitLazy("[MP4SegmentMuxer] AE#222 could not discard primed fragment (errno=\(errno)); wedging", category: .session)
             isWedged = true; return
@@ -592,7 +597,7 @@ final class MP4SegmentMuxer {
     }
 
     func cutFragmentForNextSegment(_ nextIdx: Int) -> CutOutcome {
-        guard let ctx = formatContext, headerWritten, fd >= 0 else { return .failed }
+        guard let ctx = formatContext, headerWritten, hasStaging else { return .failed }
         if audioNeedsParsedPacketForMoov, !audioPacketWritten, !moovFlushed { return .deferredAwaitingAudioSampleEntry }
         _ = av_interleaved_write_frame(ctx, nil); _ = av_write_frame(ctx, nil)
         if !moovFlushed { moovFlushed = true; _ = av_write_frame(ctx, nil) }
@@ -600,15 +605,15 @@ final class MP4SegmentMuxer {
         fragmentWindowFirstVideoDts = Int64.min; noteSegmentAudioLeadInAndReset(); segmentVideoStartPts = Int64.min
         let completedPath = currentStagingPath, completedBytes = byteCounter.bytesWrittenCurrentSegment
         let completedFailed = byteCounter.writeFailed
-        close(fd); fd = -1; byteCounter.fd = -1; byteCounter.resetCurrentSegmentBuffers()
-        if completedFailed || completedBytes == 0 { try? FileManager.default.removeItem(at: completedPath); return .failed }
+        closeStaging(); byteCounter.resetCurrentSegmentBuffers()
+        if completedFailed || completedBytes == 0 { removeStaging(completedPath); return .failed }
         byteCounter.noteFragmentCut(); byteCounter.ownedPaths.remove(completedPath)
         let nextPath = Self.stagingPath(forSegmentIndex: nextIdx, in: sessionDir)
         do {
-            let nextFd = try Self.openPosix(path: nextPath)
+            let (nextFd, nextBuffer) = try Self.openStaging(nextPath, memory: memory)
             if SegmentFileCaching.bypass(nextFd, when: bypassesFileCache) { uncachedStagingFiles += 1 }
             self.fd = nextFd; self.currentStagingPath = nextPath; self.currentSegmentIndex = nextIdx
-            byteCounter.fd = nextFd; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
+            byteCounter.fd = nextFd; byteCounter.buffer = nextBuffer; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
         } catch {
             if Self.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
             EngineLog.emitLazy("[MP4SegmentMuxer] open next staging file seg-\(nextIdx) FAILED: \(error)", category: .session)
@@ -621,17 +626,16 @@ final class MP4SegmentMuxer {
         defer { cleanup() }
         guard let ctx = formatContext, headerWritten,
               !(audioNeedsParsedPacketForMoov && !audioPacketWritten && !moovFlushed) else {
-            if fd >= 0 { close(fd); fd = -1 }
-            try? FileManager.default.removeItem(at: currentStagingPath)
+            closeStaging(); removeStaging(currentStagingPath)
             return nil
         }
         _ = av_interleaved_write_frame(ctx, nil); _ = av_write_frame(ctx, nil); _ = av_write_trailer(ctx)
         byteCounter.flushStagingToDisk(notify: false); noteSegmentAudioLeadInAndReset()
         let finalPath = currentStagingPath, finalBytes = byteCounter.bytesWrittenCurrentSegment
         let finalFailed = byteCounter.writeFailed
-        if fd >= 0 { close(fd); fd = -1; byteCounter.fd = -1 }
+        closeStaging()
         byteCounter.resetCurrentSegmentBuffers()
-        if finalFailed || finalBytes == 0 { try? FileManager.default.removeItem(at: finalPath); return nil }
+        if finalFailed || finalBytes == 0 { removeStaging(finalPath); return nil }
         byteCounter.ownedPaths.remove(finalPath)
         return (path: finalPath, bytesWritten: finalBytes)
     }
@@ -640,6 +644,22 @@ final class MP4SegmentMuxer {
 
     private static func stagingPath(forSegmentIndex idx: Int, in sessionDir: URL) -> URL {
         sessionDir.appendingPathComponent("staging-seg-\(idx)-\(UUID().uuidString.prefix(8)).tmp")
+    }
+
+    private static func openStaging(_ path: URL, memory: SegmentMemoryStore?) throws -> (fd: Int32, buffer: SegmentBuffer?) {
+        guard let memory else { return (try openPosix(path: path), nil) }
+        guard let buffer = memory.create(path) else { throw MuxerError.openStagingFileFailed(errno: ENOMEM) }
+        return (-1, buffer)
+    }
+
+    private func closeStaging() {
+        if fd >= 0 { close(fd) }
+        fd = -1; byteCounter.fd = -1
+        byteCounter.buffer?.seal(); byteCounter.buffer = nil
+    }
+
+    private func removeStaging(_ path: URL) {
+        if let memory { memory.remove(path) } else { try? FileManager.default.removeItem(at: path) }
     }
 
     private static func openPosix(path: URL) throws -> Int32 {
@@ -680,9 +700,9 @@ final class MP4SegmentMuxer {
         byteCounter.writeFailed = true
         byteCounter.resetCurrentSegmentBuffers()
         cleanup()
-        if fd >= 0 { close(fd) }
+        closeStaging()
         for path in byteCounter.ownedPaths {
-            try? FileManager.default.removeItem(at: path)
+            removeStaging(path)
             byteCounter.discardStaging?(path)
         }
     }
@@ -847,6 +867,10 @@ private final class ByteCounter {
     var admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)?
     var discardStaging: (@Sendable (URL) -> Void)?
     var fd: Int32 = -1
+    /// Takes the bytes instead of `fd` where the session keeps its segments in memory.
+    var buffer: SegmentBuffer?
+    var onFileBytesWritten: (@Sendable (Int) -> Void)?
+    private var isOpen: Bool { fd >= 0 || buffer != nil }
     var bytesWrittenCurrentSegment = 0
     var writeFailed = false
     var onStorageExhausted: (@Sendable () -> Void)?
@@ -871,7 +895,7 @@ private final class ByteCounter {
     }
 
     func appendFragmentBytes(_ ptr: UnsafePointer<UInt8>, count: Int) {
-        guard !writeFailed, fd >= 0, count > 0 else { return }
+        guard !writeFailed, isOpen, count > 0 else { return }
         if bufferedCount + count <= Self.bufferCapacity {
             memcpy(writeBuffer + bufferedCount, ptr, count)
             bufferedCount += count
@@ -892,7 +916,7 @@ private final class ByteCounter {
     }
 
     func flushStagingToDisk(notify: Bool) {
-        if bufferedCount > 0, !writeFailed, fd >= 0 {
+        if bufferedCount > 0, !writeFailed, isOpen {
             let flushed = bufferedCount
             bufferedCount = 0
             writeDirect(UnsafePointer(writeBuffer), count: flushed)
@@ -914,6 +938,12 @@ private final class ByteCounter {
                 return
             }
         }
+        if let buffer {
+            guard buffer.append(ptr, count: count) else { writeFailed = true; return }
+            bytesWrittenCurrentSegment += count
+            pendingFragmentBytes += count
+            return
+        }
         var written = 0
         while written < count {
             let n = write(fd, ptr.advanced(by: written), count - written)
@@ -927,6 +957,7 @@ private final class ByteCounter {
             if n == 0 { writeFailed = true; return }
             written += n
         }
+        onFileBytesWritten?(count)
         bytesWrittenCurrentSegment += count
         pendingFragmentBytes += count
     }

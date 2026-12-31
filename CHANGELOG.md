@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Silo fork
 
+- **A film can play from memory.** With `LoadOptions.segmentMemoryLimits` a seekable VOD session keeps its segments in
+  memory, within a limit for media ahead and one for played media, and writes none to storage. The buffer shrinks under
+  memory pressure. Files stay the default. `LiveTelemetry` counts segment bytes written and held, and
+  `bufferFullWaitSeconds` tells a full buffer from a slow source.
+- **A request for a segment that was evicted no longer waits 24 s.** When the running producer had already cut it, the
+  engine waited three times 8 s for that producer before it started a new one. It now starts one at once.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

@@ -167,6 +167,7 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     cfg.options.progressiveSegmentDelivery = !cli.flag("--no-progressive-segments")
     cfg.options.forwardBufferSegments = cli.int("--forward-buffer-segments")
     cfg.options.sessionCacheByteBudget = cli.int("--session-cache-mb").map { $0 << 20 }
+    cfg.options.segmentMemoryLimits = parseSegmentMemory(cli.string("--segment-memory-mb"))
     cfg.options.objectAudioRendering = objectAudioRendering(cli.string("--atmos-bed"), format: cli.string("--bed-format"))
     cfg.options.rendersDTSXObjectAudio = !cli.flag("--no-dtsx-objects")
     cfg.options.declaredDurationSeconds = cli.double("--declared-duration")

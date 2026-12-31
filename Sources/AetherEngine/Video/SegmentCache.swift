@@ -5,8 +5,8 @@ import os
 /// A cancelled producer must not be reported as a full volume.
 enum SegmentWriteAdmission: Sendable, Equatable { case admitted, cancelled, storageExhausted, invalidRequest }
 
-/// Sliding-window disk-backed cache for HLS-fMP4 segments (`aether-segments/<uuid>/seg-N-G.m4s`).
-/// All mutable state is guarded by `condition` (`NSCondition`).
+/// Sliding-window cache for HLS-fMP4 segments, in files (`aether-segments/<uuid>/seg-N-G.m4s`) or in memory under
+/// the same names. All mutable state is guarded by `condition` (`NSCondition`).
 final class SegmentCache: @unchecked Sendable {
 
     static let defaultBackwardWindow = 20, maxFoldRunLength = 64, sealedStagingMemory = 64
@@ -32,6 +32,11 @@ final class SegmentCache: @unchecked Sendable {
     struct KeepableRun: Equatable, Sendable { let frontier: Int; let breaker: Int? }
 
     private let condition = NSCondition()
+    /// Set where the session keeps its segments in memory (SegmentCache+Memory.swift).
+    let memory: SegmentMemoryStore?
+    var memoryState = MemoryState()
+    private let fileBytes = OSAllocatedUnfairLock(initialState: Int64(0))
+    private var fullWaitSeconds: Double = 0, fullWaitSince: DispatchTime?
     private let availableVolumeBytes: @Sendable (URL) -> Int64?
     private let reusesVolumeCapacity: Bool
     private let onResidentSetChanged: (@Sendable () -> Void)?
@@ -44,7 +49,7 @@ final class SegmentCache: @unchecked Sendable {
     private lazy var nativeLiveExpiryQueue = DispatchQueue(label: "com.aetherengine.live-expiry", qos: .utility)
     private var nativeLiveExpiryTimer: DispatchSourceTimer?
 
-    private var entries: [Int: URL] = [:], entryBytes: [Int: Int] = [:], inProgress: [Int: URL] = [:]
+    private(set) var entries: [Int: URL] = [:], entryBytes: [Int: Int] = [:], inProgress: [Int: URL] = [:]
     private var sealedFromStaging: [URL: Int] = [:], sealedStagingOrder: [URL] = []
     private var stagingProgress: UInt64 = 0, stagingProgressWaiters = 0, changeGeneration: UInt64 = 0
 
@@ -63,24 +68,26 @@ final class SegmentCache: @unchecked Sendable {
     private var _evictionCount = 0, _totalBytes = 0, _highestStoredIndex = -1, _totalStoredCount = 0
     private var _lastFailure: SessionCacheFailureReason? = nil, _lastCleanupReason: SessionCacheCleanupReason? = nil
     private var _lastCleanupResult: SessionCacheCleanupResult = .notRun
-    private var currentTargetIndex = -1, fetchFloor = -1, fetchFront = -1, diskAdmissionMissTarget: Int? = nil
+    private(set) var currentTargetIndex = -1, fetchFloor = -1, fetchFront = -1, diskAdmissionMissTarget: Int? = nil
     private var lockFD: Int32 = -1, fileGeneration: UInt64 = 0
-    private var foldCounts: [Int: Int] = [:], lineages: [Int: SegmentLineage] = [:], videoReaches: [Int: VideoReach] = [:]
+    private(set) var foldCounts: [Int: Int] = [:], lineages: [Int: SegmentLineage] = [:], videoReaches: [Int: VideoReach] = [:]
 
     private static let volumeCapacityReuseSeconds: Double = 0.5
     private let volumeProbe = OSAllocatedUnfairLock<(at: DispatchTime, free: Int64, admittedSince: Int64)?>(uncheckedState: nil)
 
-    private func withCondition<T>(_ body: () -> T) -> T {
+    func withCondition<T>(_ body: () -> T) -> T {
         condition.lock(); defer { condition.unlock() }; return body()
     }
-    private func signalLocked() { changeGeneration &+= 1; condition.broadcast() }
+    func signalLocked() { changeGeneration &+= 1; condition.broadcast() }
     func changeGenerationMark() -> UInt64 { withCondition { changeGeneration } }
 
     init(forwardWindow: Int = 10, backwardWindow: Int = SegmentCache.defaultBackwardWindow,
          retentionBudgetBytes: Int = 0, hardDiskLimitBytes: Int? = nil, freeDiskReserveBytes: Int = 0,
          availableVolumeBytes: (@Sendable (URL) -> Int64?)? = nil, baseDirectory: URL? = nil,
          sessionID: String = UUID().uuidString, now: Date = Date(),
-         nativeLiveDVRPolicy: LiveDVRRetentionPolicy? = nil, onResidentSetChanged: (@Sendable () -> Void)? = nil) {
+         nativeLiveDVRPolicy: LiveDVRRetentionPolicy? = nil, memoryLimits: SegmentMemoryLimits? = nil,
+         onResidentSetChanged: (@Sendable () -> Void)? = nil) {
+        self.memory = memoryLimits.map { SegmentMemoryStore(limits: $0) }
         self.forwardWindow = forwardWindow; self.backwardWindow = backwardWindow
         self.retentionBudgetBytes = retentionBudgetBytes
         self.hardDiskLimitBytes = hardDiskLimitBytes.map { max(1, $0) }
@@ -104,7 +111,7 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    deinit { nativeLiveExpiryTimer?.cancel(); releaseLiveMarker() }
+    deinit { nativeLiveExpiryTimer?.cancel(); memoryState.pressureSource?.cancel(); releaseLiveMarker() }
 
     private func releaseLiveMarker() {
         let fd = withCondition { () -> Int32 in let cur = lockFD; lockFD = -1; return cur }
@@ -240,9 +247,15 @@ final class SegmentCache: @unchecked Sendable {
         let fileURL = nextSegmentFileURL(index: index)
         guard admitStagingWrite(path: fileURL, bytes: data.count) else { return false }
         var writeOK = false
-        do {
+        if let memory {
+            writeOK = memory.create(fileURL).map { b in
+                defer { b.seal() }
+                return data.withUnsafeBytes { bytes in bytes.baseAddress.map { b.append($0, count: bytes.count) } ?? true }
+            } ?? false
+        } else { do {
             try data.write(to: fileURL, options: [.atomic])
             writeOK = true
+            noteFileBytes(data.count)
         } catch {
             var finalError: Error? = error
             if restoreSessionDirIfMissing() {
@@ -257,8 +270,9 @@ final class SegmentCache: @unchecked Sendable {
                 condition.lock(); _lastFailure = .writeFailed; condition.unlock()
             } else {
                 writeOK = true
+                noteFileBytes(data.count)
             }
-        }
+        } }
         return finishCommit(
             index: index, fileURL: fileURL, reservationKey: fileURL, byteCount: data.count,
             succeeded: writeOK, stagingPath: nil, videoReach: nil, lineage: nil, isAdopt: false)
@@ -268,8 +282,8 @@ final class SegmentCache: @unchecked Sendable {
     func adopt(index: Int, stagingPath: URL, byteCount: Int, videoReach: VideoReach? = nil,
                lineage: SegmentLineage? = nil) -> Bool {
         let fileURL = nextSegmentFileURL(index: index)
-        var renameOK = false
-        do {
+        var renameOK = memory?.move(stagingPath, to: fileURL) ?? false
+        if memory == nil { do {
             try FileManager.default.moveItem(at: stagingPath, to: fileURL)
             renameOK = true
         } catch {
@@ -281,7 +295,7 @@ final class SegmentCache: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: stagingPath)
                 condition.lock(); _lastFailure = .adoptFailed; condition.unlock()
             }
-        }
+        } }
         return finishCommit(
             index: index, fileURL: fileURL, reservationKey: stagingPath, byteCount: byteCount,
             succeeded: renameOK, stagingPath: stagingPath, videoReach: videoReach, lineage: lineage, isAdopt: true)
@@ -310,7 +324,7 @@ final class SegmentCache: @unchecked Sendable {
         guard !closed else {
             if isAdopt { signalLocked() }
             condition.unlock()
-            try? FileManager.default.removeItem(at: fileURL)
+            discard([fileURL])
             return false
         }
         var residentSetChanged = false
@@ -340,8 +354,8 @@ final class SegmentCache: @unchecked Sendable {
         _parkedSinceStore = false
         signalLocked()
         condition.unlock()
-        if let supersededFile { try? FileManager.default.removeItem(at: supersededFile) }
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        if let supersededFile { discard([supersededFile]) }
+        discard(doomed)
         if residentSetChanged { onResidentSetChanged?() }
         if succeeded { observer?(index, byteCount, parked) }
         return succeeded
@@ -351,7 +365,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func detachForParking(into directory: URL) -> ParkedSegments? {
         condition.lock()
-        guard !closed, let initData = initSegment, initVersions.isEmpty, !entries.isEmpty else {
+        guard memory == nil, !closed, let initData = initSegment, initVersions.isEmpty, !entries.isEmpty else {
             condition.unlock()
             return nil
         }
@@ -418,7 +432,7 @@ final class SegmentCache: @unchecked Sendable {
         let doomed = pruneOutsideWindow()
         signalLocked()
         condition.unlock()
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        discard(doomed)
         if !moved.isEmpty { onResidentSetChanged?() }
         return (moved.count, adoptedBytes)
     }
@@ -461,9 +475,12 @@ final class SegmentCache: @unchecked Sendable {
         _producerParked = false
         _parkedSinceStore = false
         signalLocked()
+        let pressureSource = memoryState.pressureSource
+        memoryState.pressureSource = nil
         condition.unlock()
 
-        expiryTimer?.cancel()
+        expiryTimer?.cancel(); pressureSource?.cancel()
+        memory?.removeAll()
         releaseLiveMarker()
         let result: SessionCacheCleanupResult
         do {
@@ -539,7 +556,7 @@ final class SegmentCache: @unchecked Sendable {
             let doomed = evictHardDiskHistoryLocked(bytesNeeded: need)
             let hasRoom = _totalBytes + staged <= limit - bytes
             condition.unlock()
-            for url in doomed { try? FileManager.default.removeItem(at: url) }
+            discard(doomed)
             if !doomed.isEmpty { onResidentSetChanged?() }
             if hasRoom {
                 if freeDiskReserveBytes > 0 {
@@ -552,7 +569,7 @@ final class SegmentCache: @unchecked Sendable {
                         condition.lock()
                         let more = evictHardDiskHistoryLocked(bytesNeeded: Int(required - free))
                         condition.unlock()
-                        for url in more { try? FileManager.default.removeItem(at: url) }
+                        discard(more)
                         if more.isEmpty { return rejectedForStorage(shouldStop: shouldStop) }
                         invalidateVolumeCapacityProbe()
                         onResidentSetChanged?()
@@ -622,7 +639,9 @@ final class SegmentCache: @unchecked Sendable {
     // MARK: - Reader side
 
     func declareTarget(_ index: Int) {
+        let picture = memory == nil ? nil : memoryState.pictureIndexProvider?()
         condition.lock()
+        memoryState.picture = picture
         var doomed: [URL] = []
         let backwardDiskCacheMiss = (hardDiskLimitBytes != nil || freeDiskReserveBytes > 0)
             && currentTargetIndex >= 0 && index < currentTargetIndex && entries[index] == nil
@@ -645,7 +664,7 @@ final class SegmentCache: @unchecked Sendable {
             signalLocked()
         }
         condition.unlock()
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        discard(doomed)
         if !doomed.isEmpty { onResidentSetChanged?() }
     }
 
@@ -658,12 +677,16 @@ final class SegmentCache: @unchecked Sendable {
         return readOrDrop(index: index, url: url)
     }
 
+    /// The file a segment can be read from. Nil where it is held in memory.
+    func fileURL(index: Int) -> URL? { memory == nil ? peekURL(index: index) : nil }
+
+    /// The name of a stored segment. A path only outside memory mode (`fileURL(index:)`).
     func peekURL(index: Int) -> URL? {
         condition.lock()
         let fileURL = entries[index]
         condition.unlock()
         guard let url = fileURL else { return nil }
-        guard access(url.path, F_OK) == 0 else {
+        guard isPresent(url) else {
             dropVanishedEntry(index: index, url: url)
             return nil
         }
@@ -676,6 +699,12 @@ final class SegmentCache: @unchecked Sendable {
         _ = removeEntryLocked(index)
         signalLocked()
         condition.unlock()
+        if let memory {
+            memory.remove(url)
+            onResidentSetChanged?()
+            EngineLog.emitLazy("[SegmentCache] seg-\(index) was reclaimed by the system; entry dropped", category: .session)
+            return
+        }
         EngineLog.emitLazy("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)", category: .session)
     }
 
@@ -810,7 +839,7 @@ final class SegmentCache: @unchecked Sendable {
         if closed || shouldWake() { return false }
         if let generation, changeGeneration != generation { return false }
         _parkedSinceStore = true
-        _ = condition.wait(until: Date().addingTimeInterval(timeout))
+        waitWhileFullLocked(timeout)
         return currentTargetIndex >= target
     }
 
@@ -823,11 +852,12 @@ final class SegmentCache: @unchecked Sendable {
         _evictionCount += doomed.count
         if !doomed.isEmpty { signalLocked() }
         condition.unlock()
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        discard(doomed)
         if !doomed.isEmpty { onResidentSetChanged?() }
     }
 
     func diskBytes() -> Int64 {
+        guard memory == nil else { return 0 }
         condition.lock()
         let urls = Array(entries.values)
         condition.unlock()
@@ -870,7 +900,7 @@ final class SegmentCache: @unchecked Sendable {
                 cleanupReason: _lastCleanupReason, cleanupResult: _lastCleanupResult, lastFailure: _lastFailure,
                 hardLimitBytes: hardDiskLimitBytes, stagingBytes: stagingReservations.values.reduce(0, +),
                 freeDiskReserveBytes: freeDiskReserveBytes, rejectedDiskWrites: hardDiskRejectedWrites,
-                diskAdmissionWaiting: hardDiskWaiters > 0)
+                diskAdmissionWaiting: hardDiskWaiters > 0, isHeldInMemory: memory != nil)
         }
     }
 
@@ -889,6 +919,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func residentIndexRanges() -> [ClosedRange<Int>] {
         withCondition { () -> [ClosedRange<Int>] in
+            dropReclaimedLocked()
             let indexes = entries.keys.sorted()
             guard let first = indexes.first else { return [] }
             var ranges: [ClosedRange<Int>] = [], lower = first, upper = first
@@ -900,7 +931,7 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    func contiguousForwardFrontier(from startIdx: Int) -> Int { withCondition { frontierLocked(from: startIdx) } }
+    func contiguousForwardFrontier(from startIdx: Int) -> Int { withCondition { dropReclaimedLocked(); return frontierLocked(from: startIdx) } }
     func contiguousForwardFrontier(fromPlayhead playheadIdx: Int) -> Int {
         withCondition { frontierLocked(from: playheadIdx >= fetchFloor ? max(playheadIdx, currentTargetIndex) : playheadIdx) }
     }
@@ -913,6 +944,7 @@ final class SegmentCache: @unchecked Sendable {
     func keepableResidentRun(from index: Int, axis: SegmentLineage.Axis, through limit: Int = .max) -> KeepableRun? {
         withCondition { () -> KeepableRun? in
             func qualifies(_ k: Int) -> Bool { lineages[k].map { !$0.opensEpoch && $0.axis == axis } ?? false }
+            dropReclaimedLocked()
             guard entries[index] != nil, qualifies(index) else { return nil }
             var k = index + 1
             while k <= limit, entries[k] != nil {
@@ -930,19 +962,43 @@ final class SegmentCache: @unchecked Sendable {
             _evictionCount += 1; signalLocked(); return url
         }
         guard let url = removed else { return false }
-        try? FileManager.default.removeItem(at: url); onResidentSetChanged?()
+        discard([url]); onResidentSetChanged?()
         return true
     }
 
     /// - Parameter parksPump: The pump waits by choice. How fast it goes on then says nothing about the source.
-    func awaitChange(timeout: TimeInterval, after generation: UInt64? = nil, parksPump: Bool = false, shouldWake: () -> Bool = { false }) {
+    /// - Parameter isFull: The pump waits because enough is stored.
+    func awaitChange(timeout: TimeInterval, after generation: UInt64? = nil, parksPump: Bool = false, isFull: Bool = false,
+                     shouldWake: () -> Bool = { false }) {
         withCondition { () -> Void in
             if parksPump { _parkedSinceStore = true }
             guard !closed, !shouldWake() else { return }
             if let generation, changeGeneration != generation { return }
-            _ = condition.wait(until: Date().addingTimeInterval(timeout))
+            if isFull { waitWhileFullLocked(timeout) } else { _ = condition.wait(until: Date().addingTimeInterval(timeout)) }
         }
     }
+
+    private static func seconds(since start: DispatchTime) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds &- start.uptimeNanoseconds) / 1e9
+    }
+
+    private func waitWhileFullLocked(_ timeout: TimeInterval) {
+        let since = DispatchTime.now()
+        fullWaitSince = since
+        _ = condition.wait(until: Date().addingTimeInterval(timeout))
+        fullWaitSince = nil
+        fullWaitSeconds += Self.seconds(since: since)
+    }
+
+    /// How long this session's producers have waited because enough was stored, a wait still running included.
+    var bufferFullWaitSeconds: Double {
+        withCondition { fullWaitSeconds + (fullWaitSince.map { Self.seconds(since: $0) } ?? 0) }
+    }
+
+    /// Segment bytes written to storage in this session, discarded segments included.
+    var fileBytesWritten: Int64 { fileBytes.withLock { $0 } }
+    func noteFileBytes(_ count: Int) { fileBytes.withLock { $0 += Int64(count) } }
+
     func resetHighWaterForRestart() { withCondition { _highestStoredIndex = -1 } }
 
     func awaitPrefetchDiskHeadroom(head: Int, budgetBytes: Int, timeout: TimeInterval = 1.0,
@@ -951,7 +1007,7 @@ final class SegmentCache: @unchecked Sendable {
             if !shouldParkLocked(head: head, budgetBytes: budgetBytes) { _producerParked = false; return true }
             if closed || shouldWake() { _producerParked = false; return false }
             _producerParked = true; _parkedSinceStore = true
-            _ = condition.wait(until: Date().addingTimeInterval(timeout))
+            waitWhileFullLocked(timeout)
             let released = !shouldParkLocked(head: head, budgetBytes: budgetBytes)
             _producerParked = !released
             return released
@@ -962,6 +1018,9 @@ final class SegmentCache: @unchecked Sendable {
         PrefetchDiskBudget.shouldPark(forwardBytes: currentForwardBytes(), budgetBytes: budgetBytes,
                                       head: head, consumerTarget: currentTargetIndex)
     }
+
+    var totalBytesLocked: Int { _totalBytes }
+    var isClosedLocked: Bool { closed }
 
     private func currentForwardBytes() -> Int { entryBytes.reduce(0) { $0 + ($1.key >= currentTargetIndex ? $1.value : 0) } }
 
@@ -985,7 +1044,7 @@ final class SegmentCache: @unchecked Sendable {
             if !doomed.isEmpty { signalLocked() }
             return (headroomCap.map { entries.count < $0 } ?? true, doomed)
         }
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        discard(doomed)
         if !doomed.isEmpty { onResidentSetChanged?() }
         return hasHeadroom
     }
@@ -995,7 +1054,7 @@ final class SegmentCache: @unchecked Sendable {
             nativeLiveRetentionFloor = max(nativeLiveRetentionFloor, floor)
             let d = pruneOutsideWindow(); signalLocked(); return d
         }
-        for url in doomed { try? FileManager.default.removeItem(at: url) }
+        discard(doomed)
         if !doomed.isEmpty { onResidentSetChanged?() }
     }
 
@@ -1007,14 +1066,28 @@ final class SegmentCache: @unchecked Sendable {
 
     // MARK: - Internal
 
-    private func removeEntryLocked(_ index: Int, fallbackStat: Bool = false) -> (URL, Int)? {
+    func removeEntryLocked(_ index: Int, fallbackStat: Bool = false) -> (URL, Int)? {
         guard let url = entries.removeValue(forKey: index) else { return nil }
         let bytes = entryBytes.removeValue(forKey: index) ?? (fallbackStat ? byteSize(of: url) : 0)
         _totalBytes -= bytes; videoReaches.removeValue(forKey: index); lineages.removeValue(forKey: index)
         return (url, bytes)
     }
 
+    func noteEvictionsLocked(_ count: Int) { _evictionCount += count }
+    func residentSetChanged() { onResidentSetChanged?() }
+
+    /// Releases evicted segments. Outside the lock: a file is deleted, or memory goes back to the system.
+    func discard(_ names: [URL]) {
+        for name in names { if let memory { memory.remove(name) } else { try? FileManager.default.removeItem(at: name) } }
+    }
+
+    private func isPresent(_ url: URL) -> Bool {
+        if let memory { return memory.buffer(url)?.isIntact ?? false }
+        return access(url.path, F_OK) == 0
+    }
+
     private func pruneOutsideWindow() -> [URL] {
+        if memory != nil { return pruneMemoryLocked() }
         if let limits = nativeLiveDVRPolicy?.snapshot {
             var keptBytes = entryBytes.reduce(0) { $0 + (isNativeLiveMandatory($1.key) ? $1.value : 0) }
             var doomed: [URL] = []
@@ -1050,51 +1123,69 @@ final class SegmentCache: @unchecked Sendable {
     }
 
     private func readMapped(_ url: URL) -> Data? {
+        if let memory { return memory.buffer(url)?.read() }
         do { return try Data(contentsOf: url, options: [.alwaysMapped, .uncached]) } catch {
             EngineLog.emitLazy("[SegmentCache] mmap read failed \(url.lastPathComponent): \(error)", category: .session)
             return nil
         }
     }
-    private func byteSize(of url: URL) -> Int { var st = stat(); return stat(url.path, &st) == 0 ? Int(st.st_size) : 0 }
+    private func byteSize(of url: URL) -> Int {
+        if let memory { return memory.buffer(url)?.count ?? 0 }
+        var st = stat(); return stat(url.path, &st) == 0 ? Int(st.st_size) : 0
+    }
 }
 
 enum SegmentSource { case data(Data), progressive(ProgressiveSegmentReader) }
 
-/// Reads a segment while its producer is still writing it to a staging file.
+/// Reads a segment while its producer is still writing it, from a staging file or from memory.
 final class ProgressiveSegmentReader: @unchecked Sendable {
     let index: Int, stagingPath: URL
-    private let fd: Int32; private weak var cache: SegmentCache?
+    private let fd: Int32, buffer: SegmentBuffer?; private weak var cache: SegmentCache?
     private(set) var offset: Int64 = 0
     private var scratch: UnsafeMutableRawBufferPointer?
     enum Next: Equatable { case bytes(Data), finished, abandoned, cancelled }
     static let fallbackWaitSeconds: TimeInterval = 0.25
 
     init?(cache: SegmentCache, index: Int, stagingPath: URL, bypassesFileCache: Bool = SegmentFileCaching.isActive) {
-        let fd = open(stagingPath.path, O_RDONLY)
-        guard fd >= 0 else { return nil }
-        SegmentFileCaching.bypass(fd, when: bypassesFileCache)
-        self.fd = fd; self.cache = cache; self.index = index; self.stagingPath = stagingPath
+        if let memory = cache.memory {
+            guard let buffer = memory.buffer(stagingPath) else { return nil }
+            self.fd = -1; self.buffer = buffer
+        } else {
+            let fd = open(stagingPath.path, O_RDONLY)
+            guard fd >= 0 else { return nil }
+            SegmentFileCaching.bypass(fd, when: bypassesFileCache)
+            self.fd = fd; self.buffer = nil
+        }
+        self.cache = cache; self.index = index; self.stagingPath = stagingPath
     }
-    deinit { close(fd); scratch?.deallocate() }
+    deinit { if fd >= 0 { close(fd) }; scratch?.deallocate() }
+
+    private var availableBytes: Int64 {
+        if let buffer { return Int64(buffer.count) }
+        var st = stat()
+        return fstat(fd, &st) == 0 ? Int64(st.st_size) : 0
+    }
+
+    private func read(maxBytes: Int) -> Data? {
+        let available = availableBytes
+        guard available > offset else { return nil }
+        if let buffer { return buffer.read(from: Int(offset), maxBytes: maxBytes) }
+        let target = scratchBuffer(capacity: maxBytes)
+        let count = pread(fd, target.baseAddress, Int(min(Int64(maxBytes), available - offset)), off_t(offset))
+        return count > 0 ? Data(bytesNoCopy: target.baseAddress!, count: count, deallocator: .none) : nil
+    }
 
     func next(maxBytes: Int = 256 * 1024, pollInterval: TimeInterval = ProgressiveSegmentReader.fallbackWaitSeconds,
               idleTimeout: TimeInterval = 60, isCancelled: (() -> Bool)? = nil) -> Next {
         let deadline = Date().addingTimeInterval(idleTimeout)
         while true {
             let mark = cache?.stagingProgressMark() ?? 0
-            var st = stat()
-            if fstat(fd, &st) == 0, st.st_size > offset {
-                let count = Int(min(Int64(maxBytes), st.st_size - offset))
-                let buffer = scratchBuffer(capacity: maxBytes)
-                let read = pread(fd, buffer.baseAddress, count, off_t(offset))
-                if read > 0 { offset += Int64(read); return .bytes(Data(bytesNoCopy: buffer.baseAddress!, count: read, deallocator: .none)) }
-            }
+            if let data = read(maxBytes: maxBytes) { offset += Int64(data.count); return .bytes(data) }
             switch cache?.inProgressState(index: index, stagingPath: stagingPath) ?? .abandoned {
             case .writing: break
             case .sealed(let bytes):
                 if offset >= Int64(bytes) { return .finished }
-                var sealedStat = stat()
-                if fstat(fd, &sealedStat) == 0, sealedStat.st_size > offset { continue }
+                if availableBytes > offset { continue }
                 return .abandoned
             case .abandoned:
                 if let sealedBytes = sealedSizeOfStoredFile() {
@@ -1119,6 +1210,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
 
     private func sealedSizeOfStoredFile() -> Int64? {
         guard let url = cache?.peekURL(index: index) else { return nil }
+        if let buffer { return cache?.memory?.buffer(url) === buffer ? Int64(buffer.count) : nil }
         var held = stat(), stored = stat()
         guard fstat(fd, &held) == 0, stat(url.path, &stored) == 0,
               held.st_dev == stored.st_dev, held.st_ino == stored.st_ino else { return nil }

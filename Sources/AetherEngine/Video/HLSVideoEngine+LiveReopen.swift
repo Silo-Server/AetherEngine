@@ -429,6 +429,13 @@ extension HLSVideoEngine {
         }
     }
 
+    /// The segment on screen, or the one a seek is on its way to. Media from here on is what playback still needs.
+    var pictureSegmentIndex: Int {
+        segmentIndexForPlaylistTime(Self.vodRecoveryAnchor(
+            frozenPosition: currentPlaybackPositionProvider?() ?? 0, pendingSeekTarget: recoverySeekTargetProvider?(),
+            hasRendered: hasStartedRenderingProvider?() ?? true, startPosition: honouredStartSeconds))
+    }
+
     func consumerRecoveryTarget() -> (anchor: TimeInterval, index: Int) {
         let frozen = currentPlaybackPositionProvider?() ?? 0, pending = recoverySeekTargetProvider?()
         let hasRendered = hasStartedRenderingProvider?() ?? true, start = honouredStartSeconds

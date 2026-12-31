@@ -304,6 +304,19 @@ extension HLSVideoEngine {
         return peak > 0 && peak < Double(Int64.max) ? Int64(peak) : nil
     }
 
+    /// The size of the plan's largest segment: from the index where it has byte positions, else half again what the
+    /// longest one takes at the source's average rate. Nil when neither is known.
+    static func largestSegmentBytes(plan: [Segment], keyframeBytePositions: [Int64: Int64], averageBitrate: Int64) -> Int? {
+        let measured = plan.dropLast().map { segment -> Int64? in
+            guard let start = keyframeBytePositions[segment.startPts], let end = keyframeBytePositions[segment.endPts],
+                  start >= 0, end > start else { return nil }
+            return end - start
+        }
+        if !measured.isEmpty, !measured.contains(nil) { return measured.compactMap { $0 }.max().map { Int($0) } }
+        guard averageBitrate > 0, let longest = plan.map(\.durationSeconds).max() else { return nil }
+        return Int(Double(averageBitrate) / 8 * longest * 1.5)
+    }
+
     static func collapseShortSegments(_ plan: [Segment], minDurationSeconds: Double) -> [Segment] {
         guard plan.count > 1, minDurationSeconds > 0 else { return plan }
         func merge(_ a: Segment, _ b: Segment) -> Segment {

@@ -18,12 +18,13 @@ struct LostSourcePlaysStoredMediaTests {
     }
 
     /// A session of twenty 4 s segments, the first ten stored unless told otherwise, whose playhead is `recorder.position`.
-    private func session(_ recorder: Recorder, revives: Int, stored: Range<Int> = 0..<10) -> (HLSVideoEngine, SegmentCache) {
+    private func session(_ recorder: Recorder, revives: Int, stored: Range<Int> = 0..<10, inMemory: Bool = false) -> (HLSVideoEngine, SegmentCache) {
         let segments = (0..<20).map { (index: Int) -> HLSVideoEngine.Segment in
             let start = Int64(index) * 4_000
             return .init(startPts: start, endPts: start + 4_000, startSeconds: Double(index) * 4, durationSeconds: 4)
         }
-        let cache = SegmentCache(forwardWindow: 60, backwardWindow: 60)
+        let cache = SegmentCache(forwardWindow: 60, backwardWindow: 60,
+                                 memoryLimits: inMemory ? SegmentMemoryLimits(aheadBytes: 1 << 20, playedBytes: 1 << 20) : nil)
         for index in stored { cache.store(index: index, data: Data([1])) }
         let engine = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/witness.mkv"), dvModeAvailable: false)
         engine.readErrorReviveGate = ReviveBudget(maxAttempts: revives)
@@ -41,9 +42,9 @@ struct LostSourcePlaysStoredMediaTests {
         return (engine, cache)
     }
 
-    @Test("The failure waits until little stored media is left")
-    func failureWaitsForTheStoredMedia() async throws {
-        let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0)
+    @Test("The failure waits until little stored media is left, in files or in memory", arguments: [false, true])
+    func failureWaitsForTheStoredMedia(inMemory: Bool) async throws {
+        let recorder = Recorder(), (engine, cache) = session(recorder, revives: 0, inMemory: inMemory)
         defer { cache.close() }
         engine.handleVODReadErrorExit(-5)
         engine.handleVODReadErrorExit(-5)

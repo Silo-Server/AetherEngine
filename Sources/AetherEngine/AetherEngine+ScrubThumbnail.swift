@@ -28,6 +28,10 @@ extension AetherEngine {
             if let host { group.addTask { await host.releaseStillDecoder() } }
         }
         scrubToneMapper.reset()
+        if nativeVideoSession?.keepsSegmentsInMemory == true {
+            scrubThumbnailExtractors.removeAll { entry in extractors.contains { $0 === entry.extractor } }
+            for extractor in extractors { await extractor.shutdown() }
+        }
     }
 
     func enforceScrubDecoderBudget(before incoming: FrameExtractor) async {
@@ -213,7 +217,9 @@ extension AetherEngine {
     }
 
     func trimScrubThumbnailExtractors() {
-        while scrubThumbnailExtractors.count > Self.scrubThumbnailExtractorLimit {
+        // Each one holds its segment. In memory that comes off what can be read ahead.
+        let limit = nativeVideoSession?.keepsSegmentsInMemory == true ? 2 : Self.scrubThumbnailExtractorLimit
+        while scrubThumbnailExtractors.count > limit {
             let evicted = scrubThumbnailExtractors.removeFirst()
             Task { await evicted.extractor.shutdown() }
         }

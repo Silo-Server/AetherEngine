@@ -55,8 +55,8 @@ struct CompositorPreviewBuilderTests {
         let staging = dir.appendingPathComponent("preview-staging", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
 
-        let out = try #require(CompositorPreviewBuilder.build(
-            initData: segment.initData, segmentURL: segment.segmentURL, durationSeconds: 4.0,
+        let out = try #require(try CompositorPreviewBuilder.build(
+            initData: segment.initData, segment: Data(contentsOf: segment.segmentURL), durationSeconds: 4.0,
             codecTagOverride: "dvh1", colorOverride: nil, stagingDir: staging))
         #expect(IFrameTestBoxes.topLevelTypes(out.file).prefix(2) == ["ftyp", "moov"])
         let fragmentStart = try #require(Self.offsetOfFirstMoof(out.file))
@@ -88,7 +88,7 @@ struct CompositorPreviewBuilderTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let segment = try residentSegment(in: dir)
         #expect(CompositorPreviewBuilder.build(
-            initData: segment.initData, segmentURL: dir.appendingPathComponent("gone.m4s"), durationSeconds: 4,
+            initData: segment.initData, segment: try? Data(contentsOf: dir.appendingPathComponent("gone.m4s")), durationSeconds: 4,
             codecTagOverride: "dvh1", colorOverride: nil, stagingDir: dir) == nil)
     }
 

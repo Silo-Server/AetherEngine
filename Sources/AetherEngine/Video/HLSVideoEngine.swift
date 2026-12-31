@@ -89,10 +89,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     struct ScrubThumbnailSource: Sendable {
         let segmentIndex: Int; let startSeconds: Double, durationSeconds: Double
         let carriedOffset: Double?; let identity: String; let initData: Data; let segmentURL: URL
-        func makeReader() -> DataIOReader? {
-            guard let seg = try? Data(contentsOf: segmentURL, options: .alwaysMapped) else { return nil }
-            return DataIOReader(parts: [initData, seg])
+        /// Where the segment is held in memory. `segmentURL` is then only its name.
+        var buffer: SegmentBuffer?
+        func segmentData() -> Data? {
+            if let buffer { return buffer.read() }
+            return try? Data(contentsOf: segmentURL, options: .alwaysMapped)
         }
+        func makeReader() -> DataIOReader? { segmentData().map { DataIOReader(parts: [initData, $0]) } }
     }
 
     struct CompositorPreviewFile: Sendable { let url: URL; let startSeconds: Double, durationSeconds: Double }
@@ -321,6 +324,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     lazy var plannedForwardWindow = forwardWindowSegments
     var plannedBackwardWindow = SegmentCache.defaultBackwardWindow
     private let requestedSessionCacheBudgetBytes: Int?, sessionCacheHardLimitBytes: Int?, sessionCacheFreeReserveBytes: Int
+    private let segmentMemoryLimits: SegmentMemoryLimits?
     let isLiveSession: Bool, sourceReopenableByURL: Bool, liveSourceAnnouncesDiscontinuities: Bool
     let heldSourceConnection: Bool, sequentialOrigin: Bool, rendersDTSXObjectAudio: Bool, foldsDolbyVisionFEL: Bool
     private let liveJoinProfile: LiveJoinProfile
@@ -509,7 +513,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         trailingIndexPrefetchBytes: Int? = nil, sourceIdentity: String? = nil,
         forwardBufferSegments: Int? = nil, sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil, sessionCacheFreeReserveBytes: Int = 0,
-        videoTranscode: VideoTranscodeCodec? = nil
+        segmentMemoryLimits: SegmentMemoryLimits? = nil, videoTranscode: VideoTranscodeCodec? = nil
     ) {
         self.videoTranscodeCodec = videoTranscode; self.sourceURL = url; self.refusalBooksURL = refusalBooksURL ?? url
         self.requestHeaders = RequestHeaderStore(sourceHTTPHeaders)
@@ -567,6 +571,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.requestedSessionCacheBudgetBytes = sessionCacheByteBudget.map { max(0, $0) }
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
         self.sessionCacheFreeReserveBytes = max(0, sessionCacheFreeReserveBytes)
+        self.segmentMemoryLimits = segmentMemoryLimits
         if let preopenedDemuxer { withSession { $0.preopenedDemuxer = preopenedDemuxer } }
     }
 
@@ -984,7 +989,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         demuxerAtInitialProducerStart = false
 
-        let (segmentCache, retentionBudget) = allocateSegmentCache()
+        let (segmentCache, retentionBudget) = allocateSegmentCache(
+            memoryLimits: memoryLimits(plan: plan, keyframeBytePositions: keyframeBytePositions))
         try installVideoConfig(
             codecpar: codecpar, sourceCodecpar: sourceCodecpar, videoStream: videoStream, videoIndex: videoIndex,
             videoTimeBase: videoTimeBase, route: route, stereo: stereo, videoExtradataOverride: videoExtradataOverride,
@@ -1227,7 +1233,17 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return (nil, norm)
     }
 
-    private func allocateSegmentCache() -> (SegmentCache, Int) {
+    /// The limits to keep this session's segments in memory with, or nil for files. An event playlist's producer can
+    /// neither wait nor start again, and a segment larger than the limit would be all a session holds.
+    private func memoryLimits(plan: [Segment], keyframeBytePositions: [Int64: Int64]) -> SegmentMemoryLimits? {
+        guard let limits = segmentMemoryLimits, !isLiveSession, !sequentialOrigin, !sequentialOriginPinsProducerToZero else { return nil }
+        let largest = Self.largestSegmentBytes(plan: plan, keyframeBytePositions: keyframeBytePositions, averageBitrate: sourceBitrate)
+        let fits = largest.map { $0 <= limits.aheadBytes } ?? false
+        EngineLog.emitLazy("[HLSVideoEngine] segments in \(fits ? "memory" : "files"): ahead=\(limits.aheadBytes >> 20) MiB played=\(limits.playedBytes >> 20) MiB, largest segment \(largest.map { "\($0 >> 10) KiB" } ?? "unknown")", category: .session)
+        return fits ? limits : nil
+    }
+
+    private func allocateSegmentCache(memoryLimits: SegmentMemoryLimits?) -> (SegmentCache, Int) {
         #if os(tvOS)
         let measuredAvail = (try? URL(fileURLWithPath: NSTemporaryDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
         #else
@@ -1239,16 +1255,26 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let claim = RetentionClaims.shared.claim(volumeAvailableBytes: availableBytes) { remaining in
             let b = Self.resolveSessionCacheBudget(requestedBytes: isLiveSession ? nil : requestedSessionCacheBudgetBytes,
                                                    volumeAvailableBytes: remaining, capRelaxed: capRelaxed)
-            resolvedBudget = b; return b.enforcedBytes
+            resolvedBudget = b
+            // In memory there is no disk budget to park at, and nothing to hold back from other sessions.
+            return memoryLimits != nil ? 0 : b.enforcedBytes
         }
         let budget = resolvedBudget ?? Self.resolveSessionCacheBudget(requestedBytes: nil, volumeAvailableBytes: availableBytes, capRelaxed: capRelaxed)
         let retentionBudget = claim.bytes
         let segmentCache = SegmentCache(
             forwardWindow: plannedForwardWindow, backwardWindow: plannedBackwardWindow, retentionBudgetBytes: retentionBudget,
-            hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
-            freeDiskReserveBytes: sessionCacheFreeReserveBytes,
-            nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil,
+            hardDiskLimitBytes: isLiveSession || memoryLimits != nil ? nil : sessionCacheHardLimitBytes,
+            freeDiskReserveBytes: memoryLimits != nil ? 0 : sessionCacheFreeReserveBytes,
+            nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil, memoryLimits: memoryLimits,
             onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() })
+        if memoryLimits != nil {
+            segmentCache.memoryState.pictureIndexProvider = { [weak self] in self?.pictureSegmentIndex }
+            segmentCache.memoryState.mayShedOnWarningProvider = { [weak self] in
+                guard let self else { return false }
+                return self.playIntentProvider?() == false && self.withSession { $0.lostSourceWait == nil && !$0.mainDemuxerSuspectDead }
+            }
+            segmentCache.startWatchingMemoryPressure()
+        }
         claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
         withSession { s in
             s.retentionBudgetBytes = retentionBudget; s.sessionCacheVolumeSafetyLimitBytes = budget.volumeSafetyLimitBytes
@@ -1495,6 +1521,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             unrecoverableGapHandler: isLiveSession ? nil : { [weak self] _ in self?.surfaceVODSourceFailure(FFmpegErr.eio, "Source segment could not be produced") },
             restartActivity: isLiveSession ? nil : { [weak self] in self?.restartInFlight ?? false },
             activeProducerBase: isLiveSession ? nil : { [weak self] in self?.currentProducerBaseIndex },
+            producerWritingIndex: isLiveSession ? nil : { [weak self] in self?.currentProducerWritingIndex },
             producerFinished: isLiveSession ? nil : { [weak self] in self?.currentProducerFinished ?? false },
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in self?.demuxerBytesFetched ?? 0 },
             sourceFirstDataSeconds: isLiveSession ? nil : { [weak self] in self?.demuxerFirstDataSeconds },
@@ -1611,6 +1638,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var demuxerBytesFetched: Int64 { (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes }
     var demuxerFirstDataSeconds: Double? { subsystemSnapshot().demuxer?.avioFirstDataSeconds }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
+    var keepsSegmentsInMemory: Bool { subsystemSnapshot().cache?.memory != nil }
+    var segmentMemoryBytes: Int64? { subsystemSnapshot().cache?.memory.map { Int64($0.heldBytes) } }
+    var segmentFileBytesWritten: Int64 { subsystemSnapshot().cache?.fileBytesWritten ?? 0 }
+    var bufferFullWaitSeconds: Double? { isLiveSession ? nil : subsystemSnapshot().cache?.bufferFullWaitSeconds }
     var segmentCacheDiskBytes: Int64 { subsystemSnapshot().cache?.diskBytes() ?? 0 }
     var producerRestartCount: Int { (subsystemSnapshot().producer?.restartCount ?? 0) + retiredTotals().producerRestarts }
     var muxedBytesLifetime: Int { (subsystemSnapshot().producer?.muxerLifetimeFragmentBytes ?? 0) + retiredTotals().muxedBytes }
@@ -1623,6 +1654,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var lastAVGapMs: Double { subsystemSnapshot().producer?.lastAVGapMs ?? 0 }
     var restartInFlight: Bool { withSession { $0.restartCoalescer.isInFlight } }
     var currentProducerBaseIndex: Int? { withSession { $0.producer }?.anchoredBaseIndex }
+    var currentProducerWritingIndex: Int? { withSession { $0.producer }?.writingIndex }
     var currentProducerFinished: Bool { withSession { $0.producer }?.didFinish ?? false }
     var mediaFetchCountSnapshot: UInt64 { withSession { $0.provider }?.mediaFetchCount ?? 0 }
     var liveSegmentCountSnapshot: Int? { withSession { $0.provider }.map { $0.liveContinuationPoint().nextIndex } }
@@ -1696,12 +1728,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard let prov = withSession({ $0.provider }), let seg = prov.thumbnailSegment(atSeconds: seconds),
               let initSeg = prov.peekInitSegmentWithGeneration() else { return nil }
         let carried = isLiveSession ? 0 : axisState.withLock { $0.epochAxisByIndex.carried(at: seg.index) }
+        if keepsSegmentsInMemory {
+            guard let buffer = withSession({ $0.cache })?.memory?.buffer(seg.fileURL) else { return nil }
+            return ScrubThumbnailSource(segmentIndex: seg.index, startSeconds: seg.startSeconds, durationSeconds: seg.durationSeconds,
+                                        carriedOffset: carried, identity: "\(seg.fileURL.path):init\(initSeg.generation)",
+                                        initData: initSeg.data, segmentURL: seg.fileURL, buffer: buffer)
+        }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: seg.fileURL.path),
               let vol = attrs[.systemNumber] as? NSNumber, let ino = attrs[.systemFileNumber] as? NSNumber,
               let sz = attrs[.size] as? NSNumber, let mod = attrs[.modificationDate] as? Date else { return nil }
         let identity = "\(vol.uint64Value):\(ino.uint64Value):\(sz.uint64Value):\(mod.timeIntervalSince1970):init\(initSeg.generation)"
         return ScrubThumbnailSource(segmentIndex: seg.index, startSeconds: seg.startSeconds, durationSeconds: seg.durationSeconds,
-                                    carriedOffset: carried, identity: identity, initData: initSeg.data, segmentURL: seg.fileURL)
+                                    carriedOffset: carried, identity: identity, initData: initSeg.data, segmentURL: seg.fileURL, buffer: nil)
     }
 
     private func previewSessionConfig() -> (dir: URL, tag: String?, color: MP4SegmentMuxer.ColorOverride?)? {
@@ -1745,7 +1783,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let staging = cfg.dir.appendingPathComponent("staging", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)) != nil,
               let built = CompositorPreviewBuilder.build(
-                initData: source.initData, segmentURL: source.segmentURL, durationSeconds: source.durationSeconds,
+                initData: source.initData, segment: source.segmentData(), durationSeconds: source.durationSeconds,
                 codecTagOverride: cfg.tag, colorOverride: cfg.color, stagingDir: staging) else { return nil }
         let serial = previewState.withLockUnchecked { s -> Int in s.serial += 1; return s.serial }
         let url = cfg.dir.appendingPathComponent("seg\(source.segmentIndex)-\(serial).mp4")
@@ -1805,7 +1843,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let staging = cfg.dir.appendingPathComponent("hold-staging", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)) != nil,
               let built = CompositorPreviewBuilder.build(
-                initData: source.initData, segmentURL: source.segmentURL, durationSeconds: source.durationSeconds,
+                initData: source.initData, segment: source.segmentData(), durationSeconds: source.durationSeconds,
                 codecTagOverride: cfg.tag, colorOverride: cfg.color, stagingDir: staging, content: .wholeSegment) else { return nil }
         let (serial, previous) = previewState.withLockUnchecked { s -> (Int, URL?) in s.serial += 1; return (s.serial, s.holdURL) }
         let url = cfg.dir.appendingPathComponent("hold\(source.segmentIndex)-\(serial).mp4")

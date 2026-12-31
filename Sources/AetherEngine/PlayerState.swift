@@ -347,6 +347,10 @@ public struct LoadOptions: Sendable, Equatable {
     public var sessionCacheHardLimitBytes: Int? = nil
     /// Free volume headroom preserved before every admitted disk write.
     public var sessionCacheFreeReserveBytes: Int = 0
+    /// Keep a seekable VOD session's fMP4 segments in memory, within these limits, instead of in files. Nil (default)
+    /// keeps files. Live, sequential-origin and software sessions ignore it, and so does a title with a segment
+    /// larger than `aheadBytes`.
+    public var segmentMemoryLimits: SegmentMemoryLimits? = nil
     /// Compressed-packet storage for seekable software VOD; automatic retains platform defaults.
     public var softwarePacketCacheStorage: SoftwarePacketCacheStorage = .automatic
     /// Keep this session's segment cache after `stop()` and reuse it when the same source loads again (AE#1095).
