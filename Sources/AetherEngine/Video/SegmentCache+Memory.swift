@@ -1,7 +1,5 @@
 import Foundation
-#if os(iOS) || os(tvOS) || os(visionOS)
-import os.proc
-#endif
+import os
 
 /// The rules of a session that keeps its segments in memory.
 ///
