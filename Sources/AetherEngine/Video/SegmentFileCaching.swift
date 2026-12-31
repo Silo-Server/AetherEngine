@@ -15,9 +15,13 @@ enum SegmentFileCaching {
 
     /// Sets `F_NOCACHE` for reads and writes on `fd`. A refusal only means the file is cached as usual.
     /// A segment that is mapped instead of read still passes through the cache.
-    static func bypass(_ fd: Int32, when active: Bool = isActive) {
-        guard active, fd >= 0, fcntl(fd, F_NOCACHE, 1) == -1 else { return }
+    /// Returns whether it was set.
+    @discardableResult
+    static func bypass(_ fd: Int32, when active: Bool = isActive) -> Bool {
+        guard active, fd >= 0 else { return false }
+        if fcntl(fd, F_NOCACHE, 1) != -1 { return true }
         let code = errno
         EngineLog.emitLazy("[SegmentFileCaching] F_NOCACHE refused errno=\(code)", category: .session)
+        return false
     }
 }

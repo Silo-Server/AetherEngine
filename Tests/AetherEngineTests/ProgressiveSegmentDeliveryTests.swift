@@ -7,7 +7,7 @@ import AetherLibavutil
 /// `LoadOptions.progressiveSegmentDelivery`: a VOD segment is served while its producer writes it,
 /// so AVPlayer can use each fragment as it lands instead of waiting for the segment's cut. On a slow
 /// link that wait is a whole segment at the link's rate, which is the time to first frame.
-@Suite("Progressive segment delivery", .serialized)
+@Suite("Progressive segment delivery", .serialized, .timeLimit(.minutes(3)))
 struct ProgressiveSegmentDeliveryTests {
 
     private func makeCache() -> SegmentCache {
@@ -58,7 +58,7 @@ struct ProgressiveSegmentDeliveryTests {
         let cache = makeCache()
         defer { cache.close() }
         let (staging, handle) = try makeStaging(cache, index: 4)
-        SegmentFileCaching.bypass(handle.fileDescriptor, when: true)
+        #expect(SegmentFileCaching.bypass(handle.fileDescriptor, when: true))
         cache.beginInProgress(index: 4, stagingPath: staging)
         let reader = try #require(ProgressiveSegmentReader(
             cache: cache, index: 4, stagingPath: staging, bypassesFileCache: true))
@@ -77,9 +77,9 @@ struct ProgressiveSegmentDeliveryTests {
         #expect(cache.fetch(index: 4, timeout: 1) == written)
     }
 
-    @Test("the muxer writes the same segment past the file cache, and a one-shot muxer keeps the cache")
-    func uncachedMuxerWritesTheSameSegment() throws {
-        func segment(uncached: Bool, oneShot: Bool = false) throws -> (bypasses: Bool, segment: Data) {
+    @Test("the muxer writes the same segments past the file cache, and a one-shot muxer keeps the cache")
+    func uncachedMuxerWritesTheSameSegments() throws {
+        func segments(uncached: Bool, oneShot: Bool = false) throws -> (uncachedFiles: Int, data: [Data]) {
             let cache = makeCache()
             defer { cache.close() }
             let source = try #require(Data(base64Encoded: AtmosDetectionProbeIntegrationTests.videoOnlyBase64,
@@ -93,20 +93,28 @@ struct ProgressiveSegmentDeliveryTests {
                 video: .init(codecpar: UnsafePointer(stream.pointee.codecpar), timeBase: stream.pointee.time_base,
                              codecTagOverride: nil),
                 audio: nil, isOneShot: oneShot, bypassesFileCache: uncached, onInitCaptured: { _ in })
+            var data: [Data] = [], written = 0
             while let next = try demuxer.readPacket() {
                 var packet: UnsafeMutablePointer<AVPacket>? = next
                 defer { trackedPacketFree(&packet) }
                 guard next.pointee.stream_index == demuxer.videoStreamIndex else { continue }
                 next.pointee.stream_index = muxer.videoOutputStreamIndex
                 #expect(muxer.writePacket(next).rc >= 0)
+                written += 1
+                guard written == 1 else { continue }
+                guard case .completed(let path, _) = muxer.cutFragmentForNextSegment(1) else {
+                    Issue.record("the first segment is cut"); continue
+                }
+                data.append(try Data(contentsOf: path))
             }
             let done = try #require(muxer.finalize())
-            return (muxer.bypassesFileCache, try Data(contentsOf: done.path))
+            data.append(try Data(contentsOf: done.path))
+            return (muxer.uncachedStagingFiles, data)
         }
-        let cached = try segment(uncached: false), uncached = try segment(uncached: true)
-        #expect(!cached.bypasses && uncached.bypasses)
-        #expect(!uncached.segment.isEmpty && uncached.segment == cached.segment)
-        #expect(try !segment(uncached: true, oneShot: true).bypasses)
+        let cached = try segments(uncached: false), uncached = try segments(uncached: true)
+        #expect(cached.uncachedFiles == 0 && uncached.uncachedFiles == 2)
+        #expect(uncached.data.count == 2 && uncached.data == cached.data)
+        #expect(try segments(uncached: true, oneShot: true).uncachedFiles == 0)
     }
 
     @Test("an abandoned segment reads as abandoned once its written bytes are drained")

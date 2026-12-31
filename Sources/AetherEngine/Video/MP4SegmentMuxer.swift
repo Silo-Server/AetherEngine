@@ -93,7 +93,8 @@ final class MP4SegmentMuxer {
     private var currentStagingPath: URL
     var stagingURL: URL { currentStagingPath }
     private var fd: Int32 = -1
-    let bypassesFileCache: Bool
+    private let bypassesFileCache: Bool
+    private(set) var uncachedStagingFiles = 0
     private var formatContext: UnsafeMutablePointer<AVFormatContext>?
     private var pb: UnsafeMutablePointer<AVIOContext>?
     private var headerWritten = false, moovFlushed = false, audioPacketWritten = false
@@ -222,7 +223,7 @@ final class MP4SegmentMuxer {
             if Self.isOutOfSpace(error) { onStorageExhausted?() }
             throw error
         }
-        SegmentFileCaching.bypass(firstFd, when: self.bypassesFileCache)
+        if SegmentFileCaching.bypass(firstFd, when: self.bypassesFileCache) { uncachedStagingFiles += 1 }
         self.fd = firstFd
 
         let counter = ByteCounter()
@@ -605,7 +606,7 @@ final class MP4SegmentMuxer {
         let nextPath = Self.stagingPath(forSegmentIndex: nextIdx, in: sessionDir)
         do {
             let nextFd = try Self.openPosix(path: nextPath)
-            SegmentFileCaching.bypass(nextFd, when: bypassesFileCache)
+            if SegmentFileCaching.bypass(nextFd, when: bypassesFileCache) { uncachedStagingFiles += 1 }
             self.fd = nextFd; self.currentStagingPath = nextPath; self.currentSegmentIndex = nextIdx
             byteCounter.fd = nextFd; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
         } catch {
