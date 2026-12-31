@@ -3,8 +3,8 @@
 import PackageDescription
 
 // A consumer of the engine with every optional component enabled, the way a host enables them. `swift
-// build` on the engine compiles its own traits, but xcodebuild has no flag for a package's traits, so CI
-// builds this package for tvOS and iOS to keep the opt-in code compiling for the device SDKs.
+// build` on the engine compiles its own traits, but xcodebuild has no flag for a package's traits, so
+// building this package for tvOS and iOS is how to check that the opt-in code compiles for the device SDKs.
 let package = Package(
     name: "AetherEngineAllTraits",
     platforms: [

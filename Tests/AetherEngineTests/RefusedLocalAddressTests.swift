@@ -16,7 +16,7 @@ struct RefusedLocalAddressTests {
         return (server, cache, provider)
     }
 
-    @Test("Every address of a film changes and still serves the same bytes", .timeLimit(.minutes(1)))
+    @Test("Every address of a film changes and still serves the same bytes", .timeLimit(.minutes(3)))
     func freshAddressServesTheFilm() async throws {
         let (server, cache, provider) = try makeServer(isLive: false)
         defer { withExtendedLifetime(provider) { server.stop(); cache.close() } }

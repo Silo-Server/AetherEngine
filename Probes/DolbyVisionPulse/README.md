@@ -25,7 +25,7 @@ A variant, `p7fel_el.mp4`, keeps the RPU constant and switches only the enhancem
 six patches. It answers a different question: whether the composed FEL pixels, not just the metadata,
 reach the panel.
 
-Nothing here is a unit test and none of it runs in CI beyond compiling. It needs a television, an
+Nothing here is a unit test and CI neither builds nor runs it. It needs a television, an
 Apple TV and a phone on a tripod.
 
 ## What is in here

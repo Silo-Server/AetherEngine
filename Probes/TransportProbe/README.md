@@ -88,8 +88,8 @@ xcodebuild test -project TransportProbe.xcodeproj -scheme TransportProbe \
 AE_PROBE_URL='…' swift test
 ```
 
-With no URL in either place the whole suite is disabled and reports as skipped, which is what lets
-CI compile it without reaching the network.
+With no URL in either place the whole suite is disabled and reports as skipped, so a
+test run finishes without reaching the network.
 
 ## Proving the probe before trusting it
 

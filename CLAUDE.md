@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code (local sessions and the GitHub review/triage bot) working in this repository.
+Guidance for Claude Code working in this repository.
 
 ## What this is
 
@@ -36,9 +36,10 @@ says nothing about the XCTest half, and an XCTest failure still ends the process
 a run through a pipe (`| tail` returns tail's exit code); read the real exit code.
 
 Five package traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`,
-`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`) are off by default. Code behind a trait must compile both ways; CI
-builds and tests the default and the all-traits configuration, and builds tvOS + visionOS
-simulators. The simulator has no hardware video decoders, so a `-12906` there is not a device finding.
+`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`) are off by default. Code behind a trait must compile both ways. CI
+tests only the default configuration and builds for the iOS and tvOS simulators, so run the
+all-traits command above when a change touches code behind a trait. The simulator has no hardware
+video decoders, so a `-12906` there is not a device finding.
 
 To verify a playback change against real media, use `aetherctl` (`swift run aetherctl`, commands in
 `docs/cli.md`), not only unit tests.
