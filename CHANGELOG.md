@@ -12,9 +12,9 @@ the public-API contract.
 
 ### Silo fork
 
-- **Reading ahead no longer pushes the host out of memory on tvOS.** The segments a session writes skip the
-  system's file cache. During a 73 Mbit/s 4K film the host's controls took 1.4 s to appear on
-  average, up to 2.7 s, while their code was read back; now 0.2 s. The read-ahead is as large as before.
+- **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
+  now skip the system's file cache. During a 73 Mbit/s 4K film the host's controls took 1.4 s to appear on average, up
+  to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The read-ahead is as large as before.
 - **A lost VOD source no longer throws away stored media.** On the native path, `.vodSourceFailed` for a dead source was
   published as soon as the reopens were spent, about 4 minutes after a refused connection, however much was stored. A
   host answers it with a new load, which starts with nothing. It now comes when 10 s of stored media are left, or

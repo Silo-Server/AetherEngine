@@ -877,6 +877,27 @@ Current rule: [architecture-software.md › Storage](architecture-software.md#st
 
 The demux thread stalled behind those appends, and video it had already parked reached the decoder late. AVPlayer also keeps its progressive-download cache in memory on tvOS.
 
+### Controls over a large film on tvOS
+
+Measured on an Apple TV 4K on 2026-12-30: the segments written while reading ahead filled the system's file cache, and the host's controls came up slowly because their code had to be read back. That is why segment files skip that cache on tvOS.
+
+Current rule: [architecture-native.md › Seeks and the segment cache](architecture-native.md#seeks-and-the-segment-cache).
+
+Source: 4K HEVC Dolby Vision in MKV at 73 Mbit/s. The time runs from the remote press to the first frame of the controls. "Pages" are the memory pages the app read back from storage during the press.
+
+| Segment files | Presses | Average | Worst | Pages at the worst |
+| --- | --- | --- | --- | --- |
+| Cached (before) | 6 | 1368 ms | 2736 ms | 1909 |
+| All uncached | 9 | 204 ms | 385 ms | 387 |
+| Uncached only when more than 3 segments ahead, with many skips | 13 | 375 ms | 1392 ms | 947 |
+
+- The first two rows are alternate plays of the same film, two each. The delay grew with the pages read back, about 1 ms each.
+- The third row is a separate run. Its two slowest presses came right after a run of skips, so the exception was dropped.
+- In a later run with every segment uncached, two presses over the film took 690 ms (7 s after it started, 721 pages) and 431 ms. The start of a film can still be slow.
+- The session wrote about 0.9 GB in the first 30 s and 1.65 GB in the first 60 s.
+- First frame after 2.95 to 3.0 s either way. Seeks landed in 0.2 to 1.3 s with every segment uncached.
+- Not measured: AirPlay, stalls on live channels, playback of several hours.
+
 ### Packet cache producer QoS
 
 Measured on an idle M1: a producer kept in the efficiency class drains about a third of what a responsive one does. So the producer's priority adapts to its reserve instead of staying demoted.

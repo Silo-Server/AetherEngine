@@ -1,12 +1,11 @@
 import Darwin
 
-/// Keeps the segments a session writes out of the system's file cache on tvOS.
+/// Asks the system not to keep a session's segment files in its file cache on tvOS.
 ///
 /// Reading ahead writes more than a gigabyte in the first minute of a large 4K
-/// film. All of it used to stay in the file cache, and the system took those
-/// pages from the host: its interface then waited up to 3 s for its own code to
-/// be read back. Leaving the first segments after each seek in the cache was
-/// not enough: a run of skips filled it again.
+/// film, and a host's controls then waited up to 2.7 s while their code was read
+/// back. Every segment needs it: with the first ones after each seek still cached,
+/// a run of skips made the controls slow again (docs/measurements.md).
 enum SegmentFileCaching {
     #if os(tvOS)
     static let isActive = true
@@ -14,9 +13,11 @@ enum SegmentFileCaching {
     static let isActive = false
     #endif
 
-    /// Reads and writes on `fd` leave nothing in the cache. What is there already is still used.
-    static func bypass(_ fd: Int32) {
-        guard isActive, fd >= 0, fcntl(fd, F_NOCACHE, 1) != 0 else { return }
-        EngineLog.emitLazy("[SegmentFileCaching] F_NOCACHE refused errno=\(errno)", category: .session)
+    /// Sets `F_NOCACHE` for reads and writes on `fd`. A refusal only means the file is cached as usual.
+    /// A segment that is mapped instead of read still passes through the cache.
+    static func bypass(_ fd: Int32, when active: Bool = isActive) {
+        guard active, fd >= 0, fcntl(fd, F_NOCACHE, 1) == -1 else { return }
+        let code = errno
+        EngineLog.emitLazy("[SegmentFileCaching] F_NOCACHE refused errno=\(code)", category: .session)
     }
 }
