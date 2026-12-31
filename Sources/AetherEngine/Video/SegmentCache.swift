@@ -1069,9 +1069,10 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
     enum Next: Equatable { case bytes(Data), finished, abandoned, cancelled }
     static let fallbackWaitSeconds: TimeInterval = 0.25
 
-    init?(cache: SegmentCache, index: Int, stagingPath: URL) {
+    init?(cache: SegmentCache, index: Int, stagingPath: URL, bypassesFileCache: Bool = SegmentFileCaching.isActive) {
         let fd = open(stagingPath.path, O_RDONLY)
         guard fd >= 0 else { return nil }
+        SegmentFileCaching.bypass(fd, when: bypassesFileCache)
         self.fd = fd; self.cache = cache; self.index = index; self.stagingPath = stagingPath
     }
     deinit { close(fd); scratch?.deallocate() }

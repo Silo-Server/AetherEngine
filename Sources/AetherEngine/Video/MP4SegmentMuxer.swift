@@ -93,6 +93,8 @@ final class MP4SegmentMuxer {
     private var currentStagingPath: URL
     var stagingURL: URL { currentStagingPath }
     private var fd: Int32 = -1
+    private let bypassesFileCache: Bool
+    private(set) var uncachedStagingFiles = 0
     private var formatContext: UnsafeMutablePointer<AVFormatContext>?
     private var pb: UnsafeMutablePointer<AVIOContext>?
     private var headerWritten = false, moovFlushed = false, audioPacketWritten = false
@@ -186,7 +188,10 @@ final class MP4SegmentMuxer {
          admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)? = nil,
          discardStaging: (@Sendable (URL) -> Void)? = nil,
          onStagingBytesWritten: (@Sendable () -> Void)? = nil,
-         isOneShot: Bool = false, onInitCaptured: @escaping (Data) -> Void) throws {
+         isOneShot: Bool = false, bypassesFileCache: Bool = SegmentFileCaching.isActive,
+         onInitCaptured: @escaping (Data) -> Void) throws {
+        // A one-shot file is read back at once and deleted.
+        self.bypassesFileCache = bypassesFileCache && !isOneShot
         self.currentSegmentIndex = initialSegmentIndex; self.sessionDir = sessionDir
         self.haveAudio = audio != nil; self.audioDelaySeconds = audioDelaySeconds
         self.audioNeedsParsedPacketForMoov = audio.map { Self.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
@@ -218,6 +223,7 @@ final class MP4SegmentMuxer {
             if Self.isOutOfSpace(error) { onStorageExhausted?() }
             throw error
         }
+        if SegmentFileCaching.bypass(firstFd, when: self.bypassesFileCache) { uncachedStagingFiles += 1 }
         self.fd = firstFd
 
         let counter = ByteCounter()
@@ -600,6 +606,7 @@ final class MP4SegmentMuxer {
         let nextPath = Self.stagingPath(forSegmentIndex: nextIdx, in: sessionDir)
         do {
             let nextFd = try Self.openPosix(path: nextPath)
+            if SegmentFileCaching.bypass(nextFd, when: bypassesFileCache) { uncachedStagingFiles += 1 }
             self.fd = nextFd; self.currentStagingPath = nextPath; self.currentSegmentIndex = nextIdx
             byteCounter.fd = nextFd; byteCounter.currentPath = nextPath; byteCounter.ownedPaths.insert(nextPath)
         } catch {
