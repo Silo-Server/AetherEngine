@@ -319,20 +319,25 @@ struct SegmentMemoryTests {
 
     // MARK: - Which titles
 
-    @Test("The largest segment comes from the index, else from the longest one at the average rate")
-    func largestSegment() {
+    @Test("A title has to fit at its busiest stretch, by the index where it places a segment, else by an estimate")
+    func busiestStretch() {
+        // 4 s, 4 s, 12 s, 4 s.
         let plan = [0, 4, 8, 20].map { (start: Int) -> HLSVideoEngine.Segment in
             let length = start == 8 ? 12 : 4
             return .init(startPts: Int64(start), endPts: Int64(start + length), startSeconds: Double(start), durationSeconds: Double(length))
         }
-        func largest(_ positions: [Int64: Int64], source: Int64?, rate: Int64) -> Int? {
-            HLSVideoEngine.largestSegmentBytes(plan: plan, keyframeBytePositions: positions, sourceBytes: source, averageBitrate: rate)
+        func busiest(_ seconds: Double, _ positions: [Int64: Int64], source: Int64? = 3000, rate: Int64 = 8000) -> Int? {
+            HLSVideoEngine.busiestStretchBytes(plan: plan, seconds: seconds, keyframeBytePositions: positions, sourceBytes: source, averageBitrate: rate)
         }
-        let positions: [Int64: Int64] = [0: 0, 4: 500, 8: 2000, 20: 2600]
-        #expect(largest(positions, source: 3000, rate: 8000) == 1500)
-        #expect(largest(positions, source: 9000, rate: 8000) == 6400, "the last one runs to the end of the file")
-        #expect(largest(positions, source: nil, rate: 8000) == 18_000, "the last one is not known, so the estimate")
-        #expect(largest([:], source: 3000, rate: 0) == nil)
+        let positions: [Int64: Int64] = [0: 0, 4: 500, 8: 2000, 20: 2600]   // 500, 1500, 600 and the rest
+        #expect(busiest(0, positions) == 1500, "the largest segment")
+        #expect(busiest(1, positions) == 2100, "the second and all of the third")
+        #expect(busiest(13, positions) == 2600, "the first three")
+        #expect(busiest(14, positions) == 2600 && busiest(100, positions) == 3000)
+        #expect(busiest(0, positions, source: 9000) == 6400, "the last one runs to the end of the file")
+        #expect(busiest(0, positions, source: nil) == 6000, "the last one at 1000 bytes a second and half again")
+        #expect(busiest(0, [0: 0, 4: 90_000], source: nil) == 90_000, "one that is not placed hides no other")
+        #expect(busiest(0, [:], rate: 0) == nil)
     }
 }
 

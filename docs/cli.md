@@ -683,7 +683,7 @@ Other lines `play` prints:
 | `--no-progressive-segments` | Sets `LoadOptions.progressiveSegmentDelivery` to false. `--progressive-segments` is still accepted, changes nothing and prints a note saying so. | on |
 | `--forward-buffer-segments N` | `LoadOptions.forwardBufferSegments`. `2700` is the opt-in whole-source prefetch. | engine default |
 | `--session-cache-mb N` | `LoadOptions.sessionCacheByteBudget`, in MiB. | engine default |
-| `--segment-memory-mb AHEAD[,PLAYED]` | `LoadOptions.segmentMemoryLimits`, in MiB. Without PLAYED, half of AHEAD. | off (files) |
+| `--segment-memory-mb AHEAD[,PLAYED[,SECONDS]]` | `LoadOptions.segmentMemoryLimits`, in MiB. Without PLAYED, half of AHEAD. SECONDS is `minimumAheadSeconds`. | off (files) |
 | `--max-concurrent-requests N` | `LoadOptions.maxConcurrentSourceRequests` (#377). See [Shared flags](#shared-flags). | engine default |
 
 **Corrections and reloads**

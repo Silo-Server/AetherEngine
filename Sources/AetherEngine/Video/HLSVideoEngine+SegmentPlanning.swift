@@ -304,19 +304,30 @@ extension HLSVideoEngine {
         return peak > 0 && peak < Double(Int64.max) ? Int64(peak) : nil
     }
 
-    /// The size of the plan's largest segment: from the index where it has byte positions, else half again what the
-    /// longest one takes at the source's average rate. Nil when neither is known.
-    static func largestSegmentBytes(plan: [Segment], keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?,
+    /// The most bytes the plan ever needs to hold one segment, the one on screen, and `seconds` after it. Segment
+    /// sizes come from the index. One it does not place counts as half again its length at the average rate. Nil when
+    /// that is not known either.
+    static func busiestStretchBytes(plan: [Segment], seconds: Double, keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?,
                                     averageBitrate: Int64) -> Int? {
-        let measured = plan.map { segment -> Int64? in
-            guard let start = keyframeBytePositions[segment.startPts],
-                  let end = keyframeBytePositions[segment.endPts] ?? (segment.endPts == plan.last?.endPts ? sourceBytes : nil),
-                  start >= 0, end > start else { return nil }
-            return end - start
+        var sizes: [Double] = []
+        for segment in plan {
+            if let start = keyframeBytePositions[segment.startPts],
+               let end = keyframeBytePositions[segment.endPts] ?? (segment.endPts == plan.last?.endPts ? sourceBytes : nil),
+               start >= 0, end > start {
+                sizes.append(Double(end - start))
+            } else if averageBitrate > 0 {
+                sizes.append(Double(averageBitrate) / 8 * segment.durationSeconds * 1.5)
+            } else { return nil }
         }
-        if !measured.isEmpty, !measured.contains(nil) { return measured.compactMap { $0 }.max().map { Int($0) } }
-        guard averageBitrate > 0, let longest = plan.map(\.durationSeconds).max() else { return nil }
-        return Int(Double(averageBitrate) / 8 * longest * 1.5)
+        guard !sizes.isEmpty else { return nil }
+        var busiest = 0.0, held = 0.0, ahead = 0.0, next = 0
+        for index in plan.indices {
+            if next == index { held += sizes[index]; next += 1 } else { ahead -= plan[index].durationSeconds }
+            while next < plan.count, ahead < seconds { held += sizes[next]; ahead += plan[next].durationSeconds; next += 1 }
+            busiest = max(busiest, held)
+            held -= sizes[index]
+        }
+        return Int(min(busiest, Double(Int.max / 2)))
     }
 
     static func collapseShortSegments(_ plan: [Segment], minDurationSeconds: Double) -> [Segment] {

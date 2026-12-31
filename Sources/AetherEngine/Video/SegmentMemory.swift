@@ -9,9 +9,13 @@ public struct SegmentMemoryLimits: Sendable, Equatable {
     public var aheadBytes: Int
     /// Media already played, or left behind by a seek. The system may take it back at any time.
     public var playedBytes: Int
+    /// How many seconds past the picture `aheadBytes` has to hold everywhere in the title, for example the host's
+    /// skip length. A title with a busier stretch than that uses files.
+    public var minimumAheadSeconds: Double
 
-    public init(aheadBytes: Int, playedBytes: Int) {
+    public init(aheadBytes: Int, playedBytes: Int, minimumAheadSeconds: Double = 0) {
         self.aheadBytes = max(1, aheadBytes); self.playedBytes = max(0, playedBytes)
+        self.minimumAheadSeconds = minimumAheadSeconds.isFinite ? max(0, minimumAheadSeconds) : 0
     }
 }
 

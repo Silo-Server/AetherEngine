@@ -2887,14 +2887,14 @@ Both are per session, not a process-wide total. Two players with a 256 MiB cap c
 `LoadOptions.segmentMemoryLimits` keeps a VOD session's fMP4 segments in memory, so that playing writes no video to storage. `nil` (default) keeps files.
 
 ```swift
-options.segmentMemoryLimits = SegmentMemoryLimits(aheadBytes: 96 << 20, playedBytes: 64 << 20)
+options.segmentMemoryLimits = SegmentMemoryLimits(aheadBytes: 96 << 20, playedBytes: 64 << 20, minimumAheadSeconds: 40)
 ```
 
 - `aheadBytes` holds the media from the picture on. The source is not read further while it is full. `playedBytes` holds what was played, and the system may take that back at any time.
-- The limits are bytes, so they mean fewer seconds at a higher bitrate. The host picks the titles they are enough for: 96 MiB are about 60 s at 13 Mbit/s and 10 s at 73.
+- The limits are bytes, so they mean fewer seconds at a higher bitrate: 96 MiB are about 60 s at 13 Mbit/s and 10 s at 73. With `minimumAheadSeconds` a title uses files unless `aheadBytes` holds that many seconds everywhere in it, its busiest scenes included. A skip of that length then stays inside the buffer.
 - A seek past what is held loads from the source, and an outage longer than the media ahead stops playback.
 - The buffer shrinks when the system reports memory pressure or the process comes close to its own limit. It never falls back to files.
-- Live, sequential-origin and software sessions ignore the option. So does a title whose bitrate is unknown or that has a segment larger than `aheadBytes`. `SessionCacheStatus.isHeldInMemory` says what a session uses.
+- Live, sequential-origin and software sessions ignore the option. So does a title whose bitrate is unknown, or that has a segment larger than `aheadBytes`. `SessionCacheStatus.isHeldInMemory` says what a session uses.
 - Subtitles, still ladders and compositor previews are as before, and previews still write small files.
 
 `LiveTelemetry` reports it once a second:

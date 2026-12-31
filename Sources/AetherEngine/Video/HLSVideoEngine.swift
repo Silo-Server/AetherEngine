@@ -1238,13 +1238,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
 
     /// The limits to keep this session's segments in memory with, or nil for files. An event playlist's producer can
-    /// neither wait nor start again, and a segment larger than the limit would be all a session holds.
+    /// neither wait nor start again, and a title has to fit at its busiest stretch.
     private func memoryLimits(plan: [Segment], keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?) -> SegmentMemoryLimits? {
         guard let limits = segmentMemoryLimits, !isLiveSession, !sequentialOrigin, !sequentialOriginPinsProducerToZero else { return nil }
-        let largest = Self.largestSegmentBytes(plan: plan, keyframeBytePositions: keyframeBytePositions,
-                                              sourceBytes: sourceBytes, averageBitrate: sourceBitrate)
-        let fits = largest.map { $0 <= limits.aheadBytes } ?? false
-        EngineLog.emitLazy("[HLSVideoEngine] segments in \(fits ? "memory" : "files"): ahead=\(limits.aheadBytes >> 20) MiB played=\(limits.playedBytes >> 20) MiB, largest segment \(largest.map { "\($0 >> 10) KiB" } ?? "unknown")", category: .session)
+        let busiest = Self.busiestStretchBytes(plan: plan, seconds: limits.minimumAheadSeconds, keyframeBytePositions: keyframeBytePositions,
+                                               sourceBytes: sourceBytes, averageBitrate: sourceBitrate)
+        let fits = busiest.map { $0 <= limits.aheadBytes } ?? false
+        EngineLog.emitLazy("[HLSVideoEngine] segments in \(fits ? "memory" : "files"): ahead=\(limits.aheadBytes >> 20) MiB played=\(limits.playedBytes >> 20) MiB, busiest \(Int(limits.minimumAheadSeconds))s take \(busiest.map { "\($0 >> 10) KiB" } ?? "an unknown size")", category: .session)
         return fits ? limits : nil
     }
 
