@@ -304,6 +304,27 @@ extension HLSVideoEngine {
         return peak > 0 && peak < Double(Int64.max) ? Int64(peak) : nil
     }
 
+    /// The most bytes of the source the plan ever needs to hold one segment, the one on screen, and `seconds` after it.
+    /// Nil when the index does not place every segment: an average says nothing about the busiest scene.
+    static func busiestStretchBytes(plan: [Segment], seconds: Double, keyframeBytePositions: [Int64: Int64], sourceBytes: Int64?) -> Int? {
+        var sizes: [Double] = []
+        for segment in plan {
+            guard let start = keyframeBytePositions[segment.startPts],
+                  let end = keyframeBytePositions[segment.endPts] ?? (segment.endPts == plan.last?.endPts ? sourceBytes : nil),
+                  start >= 0, end > start else { return nil }
+            sizes.append(Double(end - start))
+        }
+        guard !sizes.isEmpty else { return nil }
+        var busiest = 0.0, held = 0.0, ahead = 0.0, next = 0
+        for index in plan.indices {
+            if next == index { held += sizes[index]; next += 1 } else { ahead -= plan[index].durationSeconds }
+            while next < plan.count, ahead < seconds { held += sizes[next]; ahead += plan[next].durationSeconds; next += 1 }
+            busiest = max(busiest, held)
+            held -= sizes[index]
+        }
+        return Int(min(busiest, Double(Int.max / 2)))
+    }
+
     static func collapseShortSegments(_ plan: [Segment], minDurationSeconds: Double) -> [Segment] {
         guard plan.count > 1, minDurationSeconds > 0 else { return plan }
         func merge(_ a: Segment, _ b: Segment) -> Segment {

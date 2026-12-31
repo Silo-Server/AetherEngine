@@ -31,7 +31,7 @@ struct ProducerMarchCoverageTests {
         }
     }
 
-    private func makeProvider(cache: SegmentCache, recorder: Recorder, producerBase: Int) -> VideoSegmentProvider {
+    private func makeProvider(cache: SegmentCache, recorder: Recorder, producerBase: Int, writing: Int? = nil) -> VideoSegmentProvider {
         VideoSegmentProvider(
             cache: cache, segments: segments(200), codecsString: "hvc1", supplementalCodecs: nil,
             resolution: (1920, 1080), videoRange: .sdr, frameRate: 24.0, hdcpLevel: nil,
@@ -42,6 +42,7 @@ struct ProducerMarchCoverageTests {
             },
             restartActivity: { false },
             activeProducerBase: { producerBase },
+            producerWritingIndex: { writing },
             initialRestartIndex: producerBase,
             repositionWaitSlice: 0.05,
             repositionRideCapSeconds: 5.0,
@@ -121,6 +122,42 @@ struct ProducerMarchCoverageTests {
         #expect(await Self.onOwnThread { provider.mediaSegment(at: 60) != nil })
         #expect(recorder.all == [60])
         #expect(!provider.takeReadAheadRestart(60))
+    }
+
+    /// The producer never writes such a segment again, so the request waited three times eight seconds.
+    @Test("A segment the producer has already cut and that is gone restarts at once, however often it is asked for",
+          arguments: [20, 23, 15])
+    func evictedSegmentRestartsAtOnce(index: Int) async {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        cache.declareTarget(14)
+        cache.dropForRecut(index: index)
+        let recorder = Recorder(), started = ContinuousClock().now
+        let provider = VideoSegmentProvider(
+            cache: cache, segments: segments(200), codecsString: "hvc1", supplementalCodecs: nil,
+            resolution: (1920, 1080), videoRange: .sdr, frameRate: 24.0, hdcpLevel: nil, sourceBitrate: 6_000_000,
+            restartHandler: { [weak cache] idx in
+                recorder.record(idx)
+                cache?.store(index: idx, data: Data(repeating: 0x41, count: 8))
+            },
+            restartActivity: { false }, activeProducerBase: { 15 }, producerWritingIndex: { 24 }, initialRestartIndex: 15)
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: index) != nil })
+        #expect(recorder.all == [index])
+        #expect(ContinuousClock().now - started < .seconds(6), "one wait slice is eight seconds")
+    }
+
+    @Test("The segment the producer is writing is waited for")
+    func segmentBeingWrittenIsWaitedFor() async {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.03)
+            cache.store(index: 24, data: Data(repeating: 0xA3, count: 8))
+        }
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15, writing: 24)
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 24) != nil })
+        #expect(recorder.all.isEmpty)
     }
 
     @Test("AE#1217: one or two past the previous request continue the run, nothing else does")

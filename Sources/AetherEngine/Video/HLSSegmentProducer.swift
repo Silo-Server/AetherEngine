@@ -257,6 +257,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     private var pumpQoSCurrent: qos_class_t = QOS_CLASS_USER_INITIATED, pumpQoSLastSeg = Int.min, pumpEpochHighestStored = Int.min
     private let epochHighestCapturedBox = OSAllocatedUnfairLock(initialState: Int.min)
+    private let writingIndexBox: OSAllocatedUnfairLock<Int>
+    /// The segment this producer writes next: it will not write one before it. `Int.max` while it waits on segments
+    /// that are already stored.
+    var writingIndex: Int { writingIndexBox.withLock { $0 } }
+    private func noteWriting(_ index: Int) { writingIndexBox.withLock { $0 = index } }
     var epochHighestCaptured: Int { epochHighestCapturedBox.withLock { $0 } }
     private var pumpUnwinding = false, pumpQoSNextCheckNanos: UInt64 = 0
     private var pumpRelaxationRate = PumpRelaxationRateProbe(), pumpRelaxationRefused = false
@@ -315,6 +320,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         self.servesSegmentsProgressively = servesSegmentsProgressively; self.audioDelaySeconds = audioDelaySeconds
         self.audioMoovPrimeFrame = audioMoovPrimeFrame; self.audioMoovPrimeKnownUnobtainable = audioMoovPrimeKnownUnobtainable
         self.capturesAudioPrimeFrames = audio.map { MP4SegmentMuxer.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
+        self.writingIndexBox = OSAllocatedUnfairLock(initialState: baseIndex)
         self.bufferAheadSegments = bufferAheadSegments; self.prefetchDiskBudgetBytes = prefetchDiskBudgetBytes
         self.demuxer = demuxer; self.sideAudioDemuxer = sideAudioDemuxer
         if let startPts = packedSideAudioStartPts {
@@ -780,7 +786,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
             let muxer = try MP4SegmentMuxer(
                 initialSegmentIndex: initialSegmentIndex, sessionDir: cache.sessionDir,
                 video: muxerVideo, audio: muxerAudio,
-                maxBufferedFragmentSeconds: servesProgressively ? Self.progressiveFragmentSeconds : max(8.0, 2 * targetSegmentDurationSeconds),
+                // In memory the limit has to see the bytes soon, whoever reads them.
+                maxBufferedFragmentSeconds: servesProgressively || cache.memory != nil ? Self.progressiveFragmentSeconds : max(8.0, 2 * targetSegmentDurationSeconds),
                 audioMoovPrimeFrame: audioMoovPrimeFrame, audioDelaySeconds: audioDelaySeconds,
                 onStorageExhausted: { [cache] in cache.noteStorageExhausted() },
                 admitStagingBytes: { [weak self, cache] path, bytes in
@@ -789,6 +796,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 },
                 discardStaging: { [cache] path in cache.discardStagingReservation(path: path) },
                 onStagingBytesWritten: stagingGrowthReport,
+                onFileBytesWritten: { [cache] in cache.noteFileBytes($0) }, memory: cache.memory,
                 onInitCaptured: { [weak self] initBytes in
                     guard let self else { return }
                     if versionedInit {
@@ -801,7 +809,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     }
                 })
             installMuxer(muxer)
-            currentMuxerSegmentIndex = initialSegmentIndex
+            currentMuxerSegmentIndex = initialSegmentIndex; noteWriting(initialSegmentIndex)
             noteSegmentInProgress(initialSegmentIndex, muxer: muxer)
             currentMuxerVideoSource = (reconstructedVideoConfig, isAdCreative)
             muxerAudioLayout = audioMoovPrimeFrame.flatMap { AC3FrameLayout(packet: $0) }
@@ -870,7 +878,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             EngineLog.emitLazy("[HLSSegmentProducer] #358 plan indices \(folded.lowerBound)...\(folded.upperBound - 1) folded into seg-\(newIdx) (no IRAP reached their boundary)", category: .session)
         }
-        currentMuxerSegmentIndex = newIdx
+        currentMuxerSegmentIndex = newIdx; noteWriting(newIdx)
         noteSegmentInProgress(newIdx, muxer: muxer)
         if isLive {
             if !awaitLiveWindowHeadroom(head: newIdx) { return nil }
@@ -1066,7 +1074,38 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 if pumpQoSCurrent == QOS_CLASS_UTILITY { pumpRelaxationRate.reset() }
                 EngineLog.emitLazy("[HLSSegmentProducer] read-ahead limit \(limit)s: parking at seg-\(head)", category: .session)
             }
-            cache.awaitChange(timeout: 0.5, after: gen, parksPump: true, shouldWake: { self.checkShouldStop() })
+            cache.awaitChange(timeout: 0.5, after: gen, parksPump: true, isFull: true, shouldWake: { self.checkShouldStop() })
+        }
+        return false
+    }
+
+    /// Parks before the next packet while a session that keeps its segments in memory holds enough. Here and not
+    /// where the muxer writes: FFmpeg would be held inside a write. It can overshoot by a packet and the half second
+    /// the muxer keeps. This park comes before the one for segments, so it has to notice a stuck consumer itself.
+    private func awaitMemoryRelease(head: Int) -> Bool {
+        guard cache.memory != nil, onSequentialSegmentFinalized == nil, cache.memoryIsFull(head: head) else { return true }
+        if pumpQoSCurrent == QOS_CLASS_UTILITY { pumpRelaxationRate.reset() }
+        sideReaderLinkGate?.videoFetchEnded()
+        defer { sideReaderLinkGate?.videoFetchBegan() }
+        var clock = ParkClock(nowNanos: DispatchTime.now().uptimeNanoseconds)
+        var wedgeDetector = BackpressureWedgeDetector(
+            breakThresholdSeconds: Self.backpressureWedgeBreakThresholdSeconds,
+            fastBreakThresholdSeconds: Self.backpressureWedgeFastBreakThresholdSeconds,
+            initialTarget: cache.targetIndex, initialRenderedPosition: playbackPositionProvider?())
+        while !checkShouldStop() {
+            let gen = cache.changeGenerationMark()
+            guard cache.memoryIsFull(head: head) else { return true }
+            cache.awaitChange(timeout: 0.5, after: gen, parksPump: true, isFull: true, shouldWake: { self.checkShouldStop() })
+            guard let parked = clock.advance(nowNanos: DispatchTime.now().uptimeNanoseconds) else { continue }
+            if parked == 10 {
+                EngineLog.emitLazy("[HLSSegmentProducer] memory PARK head=\(head) cacheTarget=\(cache.targetIndex) held=\((cache.memory?.heldBytes ?? 0) >> 20) MiB", category: .session, level: .verbose)
+            }
+            if wedgeDetector.observe(currentTarget: cache.targetIndex, wantsToPlay: wantsToPlayProvider?() ?? true,
+                                     renderedPosition: playbackPositionProvider?(), hasStartedRendering: hasStartedRenderingProvider?() ?? true) {
+                markBackpressureWedgeBroken()
+                EngineLog.emitLazy("[HLSSegmentProducer] memory park WEDGE BROKEN head=\(head) cacheTarget=\(cache.targetIndex) parked=\(parked)s; exiting pump for host re-anchor on AVPlayer position", category: .session)
+                return false
+            }
         }
         return false
     }
@@ -1086,8 +1125,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
             + (run.breaker.map { ", seg-\($0) after it was written another way and \(dropped ? "is evicted" : "was not evicted (already asked for, or gone)")" } ?? "")
             + ")", category: .session)
         let recheckLimit = head + Self.residentRunMinimumDepth
+        noteWriting(.max)
         while !checkShouldStop() {
-            cache.awaitChange(timeout: 30.0, after: gen, shouldWake: { self.checkShouldStop() })
+            cache.awaitChange(timeout: 30.0, after: gen, isFull: true, shouldWake: { self.checkShouldStop() })
             gen = cache.changeGenerationMark()
             let window = cache.keepableResidentRun(from: head, axis: axis, through: recheckLimit)
             let holds = window.map { Self.residentRunHoldsPump(head: head, frontier: $0.frontier, lastIndex: lastIndex) } ?? false
@@ -1096,6 +1136,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if Self.residentRunParkReleases(consumerTarget: consumerTarget, firstGap: firstGap) {
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - parkedSince) / 1e9
                 EngineLog.emitLazy("[HLSSegmentProducer] AE#1109 resident run at seg-\(head) has a gap at seg-\(firstGap ?? head) after \(String(format: "%.1f", seconds))s, ahead of the consumer (cacheTarget=\(consumerTarget)); cutting from the head", category: .session)
+                noteWriting(head)
                 return true
             }
         }
@@ -1196,6 +1237,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             cache.adopt(index: idx, stagingPath: result.path, byteCount: result.bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: idx),
                         lineage: takeLineage(audioLeadIn: muxer.lastCutAudioLeadInSeconds))
+            noteWriting(idx + 1)
             if isLive { reportLiveSegmentFinalized(index: idx, nextIndex: nil) }
             else if onSequentialSegmentFinalized != nil { reportSequentialSegmentFinalized(index: idx, isFinal: true) }
         } else {
@@ -1211,7 +1253,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let idx = currentMuxerSegmentIndex
         abandonSegmentInProgress(idx)
         if let result = muxer.finalize() {
-            try? FileManager.default.removeItem(at: result.path)
+            cache.discard([result.path])
             EngineLog.emitLazy("[HLSSegmentProducer] seg-\(idx).m4s partial at teardown (\(result.bytesWritten) B) discarded, not adopted", category: .session)
         }
         installMuxer(nil)
@@ -1757,7 +1799,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     if pregateAudioReplayIndex == pregateAudioBuffer.count { pregateAudioBuffer.removeAll(); pregateAudioReplayIndex = 0 }
                     packet = entry.0; origin = entry.1; replaySample = nil; pregateAudioBufferBytes -= Int(packet.pointee.size)
                 } else {
-                    if !isLive, !awaitReadAheadLimitRelease(head: currentMuxerSegmentIndex) { exitReason = .stopRequested; break readLoop }
+                    if !isLive, !awaitReadAheadLimitRelease(head: currentMuxerSegmentIndex) || !awaitMemoryRelease(head: currentMuxerSegmentIndex) {
+                        exitReason = isBackpressureWedgeBroken() ? .backpressureWedge : .stopRequested; break readLoop
+                    }
                     guard let read = try readNextSourcePacket() else { break readLoop }
                     if checkShouldStop() { var stale: UnsafeMutablePointer<AVPacket>? = read.packet; trackedPacketFree(&stale); exitReason = .stopRequested; break readLoop }
                     packet = read.packet; origin = read.origin; replaySample = read.replaySample

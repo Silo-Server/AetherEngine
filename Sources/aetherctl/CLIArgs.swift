@@ -103,6 +103,17 @@ func sleepNanoseconds(milliseconds: Int) -> UInt64 {
     return overflow ? .max : ns
 }
 
+/// `AHEAD[,PLAYED[,SECONDS]]`, MiB and `minimumAheadSeconds`, for `LoadOptions.segmentMemoryLimits`. Without PLAYED, half as much.
+func parseSegmentMemory(_ spec: String?) -> SegmentMemoryLimits? {
+    guard let spec else { return nil }
+    let parts = spec.split(separator: ",").compactMap { Int($0) }
+    guard let ahead = parts.first, ahead > 0, parts.count == spec.split(separator: ",").count, parts.count <= 3 else {
+        cliFail("ERROR: --segment-memory-mb takes AHEAD[,PLAYED[,SECONDS]], in MiB, got '\(spec)'")
+    }
+    return SegmentMemoryLimits(aheadBytes: ahead << 20, playedBytes: (parts.count > 1 ? parts[1] : ahead / 2) << 20,
+                               minimumAheadSeconds: parts.count > 2 ? Double(parts[2]) : 0)
+}
+
 func parseTimedSpec(_ spec: String, defaultMs: Int) -> (head: String, delayMs: Int) {
     let parts = spec.split(separator: "@", maxSplits: 1).map(String.init)
     return (parts[0], parts.count == 2 ? (Int(parts[1]) ?? defaultMs) : defaultMs)

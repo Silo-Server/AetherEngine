@@ -598,9 +598,9 @@ enum CompositorPreviewBuilder {
     enum Content { case firstKeyframe, wholeSegment }
     struct Output { let file: Data; let compositionDelaySeconds: Double }
 
-    static func build(initData: Data, segmentURL: URL, durationSeconds: Double, codecTagOverride: String?,
+    static func build(initData: Data, segment: Data?, durationSeconds: Double, codecTagOverride: String?,
                       colorOverride: MP4SegmentMuxer.ColorOverride?, stagingDir: URL, content: Content = .firstKeyframe) -> Output? {
-        guard let segment = try? Data(contentsOf: segmentURL, options: .alwaysMapped) else { return nil }
+        guard let segment else { return nil }
         let demuxer = Demuxer(); defer { demuxer.close() }
         do { try demuxer.open(reader: DataIOReader(parts: [initData, segment]), formatHint: "mp4", profile: .stillExtraction) } catch { return nil }
         let videoIdx = demuxer.videoStreamIndex

@@ -54,7 +54,9 @@ public struct SessionCacheStatus: Sendable, Equatable {
     public let stagingBytes: Int
     public let freeDiskReserveBytes: Int
     public let rejectedDiskWrites: Int
-    public var currentDiskBytes: Int { currentResidentBytes + stagingBytes }
+    /// Whether the segments are held in memory (`LoadOptions.segmentMemoryLimits`) and none of them on disk.
+    public let isHeldInMemory: Bool
+    public var currentDiskBytes: Int { isHeldInMemory ? 0 : currentResidentBytes + stagingBytes }
     public let currentResidentBytes: Int
     public let currentForwardBytes: Int
     public let forwardWindowSegments: Int
@@ -77,8 +79,9 @@ public struct SessionCacheStatus: Sendable, Equatable {
         cleanupReason: SessionCacheCleanupReason?, cleanupResult: SessionCacheCleanupResult,
         lastFailure: SessionCacheFailureReason?,
         hardLimitBytes: Int? = nil, stagingBytes: Int = 0, freeDiskReserveBytes: Int = 0,
-        rejectedDiskWrites: Int = 0, diskAdmissionWaiting: Bool = false
+        rejectedDiskWrites: Int = 0, diskAdmissionWaiting: Bool = false, isHeldInMemory: Bool = false
     ) {
+        self.isHeldInMemory = isHeldInMemory
         self.hardLimitBytes = hardLimitBytes; self.stagingBytes = stagingBytes
         self.freeDiskReserveBytes = freeDiskReserveBytes; self.rejectedDiskWrites = rejectedDiskWrites
         self.route = route; self.capability = capability

@@ -127,6 +127,9 @@ func networkTelemetryFragment(_ telemetry: LiveTelemetry?) -> String {
     if let v = telemetry.networkThroughputMbps { out += fmt(" net=%.2fMbps", v) }
     if let v = telemetry.networkTransferredBytes { out += fmt(" rx=%.1fMB", Double(v) / 1_048_576) }
     out += fmt(" origin=%.1fMB", Double(telemetry.demuxerBytesFetched) / 1_048_576)
+    if telemetry.segmentFileBytesWritten > 0 || telemetry.segmentMemoryBytes != nil { out += fmt(" files=%.1fMB", Double(telemetry.segmentFileBytesWritten) / 1_048_576) }
+    if let v = telemetry.segmentMemoryBytes { out += fmt(" mem=%.1fMB", Double(v) / 1_048_576) }
+    if let v = telemetry.bufferFullWaitSeconds { out += fmt(" full=%.1fs", v) }
     if let v = telemetry.readerWindowAheadBytes { out += fmt(" ahead=%.1fMB", Double(v) / 1_048_576) }
     if let v = telemetry.displayCushionSeconds { out += fmt(" cushion=%.2fs", v) }
     if let v = telemetry.forwardBufferSeconds { out += fmt(" fwd=%.1fs", v) }

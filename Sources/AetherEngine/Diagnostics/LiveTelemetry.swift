@@ -14,6 +14,13 @@ public struct LiveTelemetry: Equatable, Sendable {
     public let relayMediaReceivedBytes: Int64?, relayMediaReceivingMs: Int64?
     public let relayMediaSegmentBytes: Int64?, relayMediaSegmentReceivingMs: Int64?, relayMediaSegmentCount: Int64?
     public let audioBridgeLiveBytes: Int, rssMb: Int
+    /// How long this load's reader has waited because enough was stored, a running wait included. It only grows, so a
+    /// difference between two ticks means the buffer was full in between. Nil where the engine does not know.
+    public let bufferFullWaitSeconds: Double?
+    /// Segment bytes this load has written to storage, and the bytes it holds in memory (nil when it uses files).
+    public let segmentFileBytesWritten: Int64, segmentMemoryBytes: Int64?
+    /// What the process may still allocate before the system ends it. Nil on macOS and in simulators.
+    public let availableMemoryBytes: Int64?
 
     public init(
         instantBitrateMbps: Double?, averageBitrateMbps: Double?, audioBridgeBitrateMbps: Double?,
@@ -27,7 +34,9 @@ public struct LiveTelemetry: Equatable, Sendable {
         serverRequestCount: Int, demuxerBytesFetched: Int64,
         relayMediaReceivedBytes: Int64? = nil, relayMediaReceivingMs: Int64? = nil,
         relayMediaSegmentBytes: Int64? = nil, relayMediaSegmentReceivingMs: Int64? = nil,
-        relayMediaSegmentCount: Int64? = nil, audioBridgeLiveBytes: Int, rssMb: Int
+        relayMediaSegmentCount: Int64? = nil, audioBridgeLiveBytes: Int, rssMb: Int,
+        bufferFullWaitSeconds: Double? = nil, segmentFileBytesWritten: Int64 = 0,
+        segmentMemoryBytes: Int64? = nil, availableMemoryBytes: Int64? = nil
     ) {
         self.instantBitrateMbps = instantBitrateMbps; self.averageBitrateMbps = averageBitrateMbps
         self.audioBridgeBitrateMbps = audioBridgeBitrateMbps; self.objectAudio = objectAudio
@@ -43,6 +52,8 @@ public struct LiveTelemetry: Equatable, Sendable {
         self.relayMediaReceivedBytes = relayMediaReceivedBytes; self.relayMediaReceivingMs = relayMediaReceivingMs
         self.relayMediaSegmentBytes = relayMediaSegmentBytes; self.relayMediaSegmentReceivingMs = relayMediaSegmentReceivingMs
         self.relayMediaSegmentCount = relayMediaSegmentCount; self.audioBridgeLiveBytes = audioBridgeLiveBytes
-        self.rssMb = rssMb
+        self.rssMb = rssMb; self.bufferFullWaitSeconds = bufferFullWaitSeconds
+        self.segmentFileBytesWritten = segmentFileBytesWritten; self.segmentMemoryBytes = segmentMemoryBytes
+        self.availableMemoryBytes = availableMemoryBytes
     }
 }
