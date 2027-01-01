@@ -15,7 +15,7 @@ enum UpscaleMatrix: Equatable, Sendable {
 }
 
 /// Layout matches `UpscaleColorParams` in `UpscaleShaderSource`.
-struct UpscaleColorParams {
+struct UpscaleColorParams: Equatable {
     var videoRange: UInt32, kr: Float, kb: Float, sitingX: Float, sitingY: Float
     init(videoRange: Bool, matrix: UpscaleMatrix, siting: ChromaSiting) {
         self.videoRange = videoRange ? 1 : 0; kr = matrix.kr; kb = matrix.kb; sitingX = siting.x; sitingY = siting.y

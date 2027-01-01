@@ -174,6 +174,9 @@ struct PerFrameBenchmark {
     static func describe(_ plan: UpscalePlan) -> String {
         var steps = ["\(plan.sourceWidth)x\(plan.sourceHeight)"]
         switch plan.scaler {
+        case .gen45Balanced:
+            steps.append("Gen 4.5 Balanced \(plan.mlOutputWidth)x\(plan.mlOutputHeight)")
+            if plan.needsMetalFX { steps.append("MetalFX \(plan.targetWidth)x\(plan.targetHeight)") }
         case .lineArt:
             steps.append("line art \(plan.mlOutputWidth)x\(plan.mlOutputHeight)")
             if plan.mlOutputWidth != plan.targetWidth || plan.mlOutputHeight != plan.targetHeight { steps.append("bilinear \(plan.targetWidth)x\(plan.targetHeight)") }

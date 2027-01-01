@@ -5304,7 +5304,17 @@ public final class AetherEngine: ObservableObject {
             pipSource.endPictureInPicture()
             isResettingPictureInPictureForStop = true; pictureInPictureActive = false; isResettingPictureInPictureForStop = false
         }
-        softwareHost?.setVideoFrameTimeObserver(nil); softwareHost?.stop(); softwarePiPSource = nil; softwareHost = nil
+        softwareHost?.setVideoFrameTimeObserver(nil); softwareHost?.stop()
+        #if !targetEnvironment(simulator)
+        // The last prediction can fail during stop, before its main-actor event
+        // runs. Preserve retirement for the next host of this same item.
+        if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *), sourceUpscalePlan?.balanced == .prepare,
+           let upscaler = softwareHost?.frameUpscaler as? FrameUpscaler,
+           upscaler.shouldRetireBalancedOnRebuild(after: softwareHost?.framePipeline) {
+            sourceUpscalePlan?.balanced = .retired
+        }
+        #endif
+        softwarePiPSource = nil; softwareHost = nil
 
         captureNormalizationGainReport()
         audioCancellables.removeAll(); audioHost?.stop(); audioHost = nil

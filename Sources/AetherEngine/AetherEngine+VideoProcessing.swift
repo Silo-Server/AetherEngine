@@ -56,7 +56,8 @@ extension AetherEngine {
                 source: source, isSDR: isSDR, isDolbyVision: dvProfile != nil, isEightBit420: isEightBit420,
                 display: display, wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,
                 mlScaleFactors: mlScaleFactors, scaler: scaler, isTenBit420: isTenBit420, fullHD: fullHD,
-                ewa: ewa, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
+                ewa: ewa, frameRate: frameRate, isInterlaced: sourceVideoScan.isInterlaced,
+                stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
         var decision = decide(options.upscaleScaler)
         if let plan = decision.plan, let settings = plan.ewa,
@@ -86,6 +87,9 @@ extension AetherEngine {
             Task { @MainActor in
                 guard let self, let host, self.softwareHost === host else { return }
                 switch event {
+                case .balancedRetired:
+                    self.sourceUpscalePlan?.balanced = .retired
+                    if self.activeUpscale?.disabledReason == nil { self.activeUpscale = nil }
                 case let .firstFrame(framePlan, degraded):
                     self.activeUpscale = UpscaleStatus.afterFirstFrame(framePlan, degraded: degraded, current: self.activeUpscale)
                 case let .degraded(framePlan, reason: _, stats: _):
@@ -98,6 +102,7 @@ extension AetherEngine {
                 }
             }
         }
+        if plan.balanced == .prepare, upscaler.didRetireBalanced { sourceUpscalePlan?.balanced = .retired }
         if let delivered = upscaler.delivered {
             activeUpscale = UpscaleStatus.afterFirstFrame(delivered.plan, degraded: delivered.degraded, current: activeUpscale)
         }
@@ -130,7 +135,8 @@ extension AetherEngine {
 
     func settleOwedUpscaleNativeReturn() {
         guard let owed = upscaleNativeReturnOwed else { return }
-        guard owed == loadGeneration else { upscaleNativeReturnOwed = nil; return }
+        // Reopening a forward-only source would restart it at the stream origin.
+        guard owed == loadGeneration, !sourceIsForwardOnly else { upscaleNativeReturnOwed = nil; return }
         guard !loadInFlight, state == .playing || state == .paused else { return }
         upscaleNativeReturnOwed = nil
         let by = nativeReturnOwedBy

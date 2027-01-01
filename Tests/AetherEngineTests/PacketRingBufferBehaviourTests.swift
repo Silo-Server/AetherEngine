@@ -36,7 +36,7 @@ struct PacketRingBufferBehaviourTests {
         try ring.append(pts: 10, isKeyframe: true, isVideo: true, bytes: Data([1, 2, 3]))
         try ring.append(pts: 10, isKeyframe: false, isVideo: false, bytes: Data([4]))
         try ring.append(pts: 10.04, isKeyframe: false, isVideo: true, bytes: Data())
-        try ring.append(pts: 10.08, isKeyframe: false, isVideo: true, bytes: Data([9, 9]))
+        try ring.append(pts: 10.08, isKeyframe: false, isVideo: true, startsVideoSeam: true, bytes: Data([9, 9]))
 
         #expect(ring.seqBounds.first == 0)
         #expect(ring.seqBounds.end == 4)
@@ -46,7 +46,9 @@ struct PacketRingBufferBehaviourTests {
         #expect(a.pts == 10 && !a.isKeyframe && !a.isVideo && a.bytes == Data([4]))
         let empty = try #require(ring.packet(atSeq: 2))
         #expect(empty.bytes.isEmpty && empty.isVideo)
-        #expect(ring.packet(atSeq: 3)?.bytes == Data([9, 9]))
+        let seam = try #require(ring.packet(atSeq: 3))
+        #expect(seam.bytes == Data([9, 9]) && seam.startsVideoSeam)
+        #expect(!v.startsVideoSeam && !a.startsVideoSeam && !empty.startsVideoSeam)
         #expect(ring.packet(atSeq: 4) == nil, "not appended yet")
         #expect(ring.packet(atSeq: -1) == nil)
     }

@@ -73,6 +73,55 @@ struct PipelinedFrameStageDeliversInOrderTests {
 
     private static func pts(_ n: Int64) -> CMTime { CMTime(value: n, timescale: 24) }
 
+    @Test func orderedInputSettlementDoesNotWaitForeverForAdmission() async throws {
+        let blocked = ProbeTestGate()
+        let pipeline = PipelinedFrameStage(depth: 1, settleTimeout: 0.05, ordersInput: true,
+            deliver: { _, _, _ in }, begin: { _, _, _ in blocked.wait(); return .passThrough })
+        defer { blocked.open() }
+        let submitting = runOnOwnThread {
+            for n in 0...SampleBufferRenderer.hardwareDecoderReorderDepth {
+                pipeline.submit(Self.frame(), pts: Self.pts(Int64(n)), hdr10Plus: nil)
+            }
+        }
+        try await waitFor { blocked.entered }
+        let settled = runOnOwnThread { pipeline.settle() }
+        let bounded = try await waitFor(upTo: .seconds(2)) { settled.isSet }
+        blocked.open()
+        try await waitFor { submitting.isSet && settled.isSet }
+        #expect(bounded)
+    }
+
+    @Test func softwareFallbackNeedsNoReordering() {
+        let delivered = Delivered()
+        let pipeline = PipelinedFrameStage(ordersInput: true,
+            deliver: { _, pts, _ in delivered.add(pts, upscaled: false) }, begin: { _, _, _ in .passThrough })
+        pipeline.usePresentationOrderInput()
+        pipeline.submit(Self.frame(), pts: Self.pts(0), hdr10Plus: nil)
+        #expect(delivered.pts == [0])
+    }
+
+    @Test func temporalFilterReceivesPresentationOrderAndFlushesOnlyAtEndOfStream() async throws {
+        let begun = Delivered(), delivered = Delivered(), generations = Generations()
+        let boundaries = ProbeTestBox<[[Int64]]>([])
+        let pipeline = PipelinedFrameStage(ordersInput: true, resetHistory: { boundaries.update { $0.append(begun.pts) } },
+            stamp: { generations.decoded },
+            isCurrent: { generations.live == $0 },
+            deliver: { _, pts, _ in delivered.add(pts, upscaled: false) },
+            begin: { _, pts, _ in begun.add(pts, upscaled: false); return .passThrough })
+        let done = runOnOwnThread {
+            for n: Int64 in [10, 12, 11] { pipeline.submit(Self.frame(), pts: Self.pts(n), hdr10Plus: nil) }
+            generations.live = 1
+            pipeline.settle()
+            generations.decoded = 1
+            for n: Int64 in [0, 8, 4, 2, 1, 3, 6, 5, 7] { pipeline.submit(Self.frame(), pts: Self.pts(n), hdr10Plus: nil) }
+            pipeline.settle(endOfStream: true)
+        }
+        try await waitFor { done.isSet }
+        #expect(begun.pts == Array(Int64(0)...8))
+        #expect(delivered.pts == begun.pts)
+        #expect(boundaries.value == [[], begun.pts])
+    }
+
     /// A pass-through frame behind a GPU frame waits for it: frames leave in the order they came in.
     @Test func issue957APassThroughFrameWaitsForTheGPUFrameAheadOfIt() async throws {
         let gate = Gate()
