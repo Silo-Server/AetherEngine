@@ -894,7 +894,11 @@ func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLa
 }
 
 /// Scaler for the upscale stage (`LoadOptions.upscaleScaler`, AE#1039).
-public enum UpscaleScaler: Sendable, Hashable { case automatic, lineArt, lanczos }
+public enum UpscaleScaler: Sendable, Hashable {
+    case automatic, lineArt, lanczos
+    /// Use the host's bundled gen45_balanced.mlmodelc for supported SD animation. Starts on automatic.
+    case gen45Balanced
+}
 
 /// libplacebo EWA Lanczos settings (`LoadOptions.ewaLanczos`).
 public struct EWALanczosSettings: Sendable, Hashable {

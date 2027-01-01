@@ -120,9 +120,10 @@ private func dispatchPlay(_ cli: inout CLIArgs) -> Int32 {
     let playFel = cli.flag("--fel")
     cfg.options.preferDualLayerDolbyVision = playFel
     cfg.options.dualLayerRoute = cli.flag("--fel-output") ? .avPlayerOutput : .softwareHost
-    let lineArt = cli.flag("--line-art")
-    cfg.options.upscalesLowResolutionVideo = cli.flag("--upscale") || lineArt
-    cfg.options.upscaleScaler = lineArt ? .lineArt : .automatic
+    let lineArt = cli.flag("--line-art"), balanced = cli.flag("--gen45-balanced")
+    if lineArt && balanced { cliFail("ERROR: --line-art and --gen45-balanced cannot be used together") }
+    cfg.options.upscalesLowResolutionVideo = cli.flag("--upscale") || lineArt || balanced
+    cfg.options.upscaleScaler = balanced ? .gen45Balanced : (lineArt ? .lineArt : .automatic)
     cfg.options.upscalesFullHDVideo = cli.flag("--upscale-fullhd")
     if let spec = cli.string("--ewa-lanczos") {
         guard let s = EWALanczosSettings(aetherctlSpec: spec) else { cliFail("ERROR: --ewa-lanczos invalid spec '\(spec)'") }

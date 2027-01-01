@@ -18,6 +18,13 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    func testGen45BalancedInputMatchesDocumentation() throws {
+        XCTAssertEqual(UpscaleRouteDecision.balancedWidth, 640)
+        XCTAssertEqual(UpscaleRouteDecision.balancedHeight, 480)
+        XCTAssertEqual(UpscaleRouteDecision.balancedMaxFPS, 30)
+        assertDocumented("Square-pixel 640x480 SDR, 8-bit 4:2:0, progressive or unknown scan, known rate up to 30 fps", try documentation())
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()

@@ -28,7 +28,10 @@ final class FrameUpscaler: @unchecked Sendable {
         func logLine(frames: Int, intervalMs: Double) -> String { String(format: "total %.1f ms (%@) over %d frames at %.1f ms interval", total, breakdown, frames, intervalMs) }
     }
 
-    enum Event: Sendable { case firstFrame(UpscalePlan, degraded: Bool), degraded(UpscalePlan, reason: String, stats: Stats), disabled(reason: String, stats: Stats) }
+    enum Event: Sendable {
+        case firstFrame(UpscalePlan, degraded: Bool), degraded(UpscalePlan, reason: String, stats: Stats), disabled(reason: String, stats: Stats)
+        case balancedRetired
+    }
     struct PictureRegion: Equatable, Sendable { var x: Int, y: Int, width: Int, height: Int }
 
     static let budgetWindow = 48, timingLinesPerStage = 10, budgetFraction = 0.9, maxConsecutiveFailures = 3
@@ -60,6 +63,7 @@ final class FrameUpscaler: @unchecked Sendable {
     var delivered: (plan: UpscalePlan, degraded: Bool)? { stateLock.withLock { state.deliveredPlan.map { ($0, state.isDegraded) } } }
     var isDegraded: Bool { stateLock.withLock { state.isDegraded } }
     var plan: UpscalePlan { processLock.withLock { stage?.plan ?? initialPlan } }
+    var didRetireBalanced: Bool { processLock.withLock { balancedRetired } }
     var abandonedMLPasses: Int { processLock.withLock { stage?.abandonedMLPasses ?? 0 } }
     var runsLineArtRestore: Bool { processLock.withLock { lineArtRestores } }
     var warmupFramesLeftForTesting: Int { processLock.withLock { warmupFramesLeft } }
@@ -71,17 +75,22 @@ final class FrameUpscaler: @unchecked Sendable {
     private var currentMLTimeout: Double { max(0.05, 3 * tracker.frameInterval) }
 
     private let gpu: GPU, initialPlan: UpscalePlan, buildQueue: DispatchQueue?, sizePolicy: UpscaleSizePolicy?
+    private let thermalOK: @Sendable () -> Bool
     private let processLock = NSLock(), completionLock = NSLock(), stateLock = NSLock()
     private var tracker: FrameStageTracker, state = Snapshot(), scaler: UpscaleScaler, ewa: EWALanczosSettings?
     private var stage: Stage?, recentTimes: [StageTimes] = [], lastBeginStart: UInt64?
+    private var readyBalanced: Stage?, balancedFallback: Stage?, balancedRetired = false
     private var fellBack = false, lastInputEightBit = true, lineArtRestores = true, degraded = false, firstFrameSent = false, rememberedOverrunNoted = false
     private var warmupFramesLeft = 0, stageFrames = 0, timingLines = 0, consecutiveFailures = 0, buildGeneration = 0
     private var totalMs = 0.0, mlPassSucceeded = false, frameIndex: Int64 = 0, _mlSubmitOverride: MLSubmit?
     private var completions: [(stage: Stage, times: StageTimes, error: Error?)] = [], _forcedCommandBufferError: Error?
 
-    init?(plan: UpscalePlan, frameInterval: Double, buildQueue: DispatchQueue? = nil, sizePolicy: UpscaleSizePolicy? = nil) {
+    init?(plan: UpscalePlan, frameInterval: Double, buildQueue: DispatchQueue? = nil, sizePolicy: UpscaleSizePolicy? = nil,
+          loadBalanced: @escaping @Sendable () throws -> Gen45Balanced = Gen45Balanced.load,
+          thermalOK: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.thermalState == .nominal }) {
         guard let gpu = GPU() else { EngineLog.emitLazy("[Upscale] stage unavailable: no Metal device or kernels", category: .swPlayback); return nil }
-        self.gpu = gpu; initialPlan = plan; self.buildQueue = buildQueue; self.sizePolicy = sizePolicy
+        self.gpu = gpu; initialPlan = plan; self.buildQueue = buildQueue; self.sizePolicy = sizePolicy; self.thermalOK = thermalOK
+        balancedRetired = plan.balanced == .retired
         scaler = plan.scaler; ewa = sizePolicy?.ewa ?? plan.ewa; tracker = FrameStageTracker(frameInterval: frameInterval)
         let mlOnly = Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
         if plan.scaler == .lineArt, let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameInterval, rung: .restore) {
@@ -90,6 +99,7 @@ final class FrameUpscaler: @unchecked Sendable {
                                   overrun.meanMs, overrun.frameInterval * 1000), category: .swPlayback)
         }
         if mlOnly { degraded = true; state.isDegraded = true; EngineLog.emitLazy("[Upscale] MetalFX unavailable on this device, starting ML only", category: .swPlayback) }
+        if let balanced = plan.gen45BalancedPlan, !mlOnly { prepareBalanced(balanced, load: loadBalanced) }
         guard let buildQueue else {
             do { stage = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: lineArtRestores) }
             catch { EngineLog.emitLazy("[Upscale] stage unavailable: \(error)", category: .swPlayback); return nil }
@@ -98,12 +108,86 @@ final class FrameUpscaler: @unchecked Sendable {
         buildAsync(plan, mlOnly: mlOnly, restores: lineArtRestores, on: buildQueue, generation: 0)
     }
 
+    private func prepareBalanced(_ plan: UpscalePlan, load: @escaping @Sendable () throws -> Gen45Balanced) {
+        let gpu = self.gpu
+        // Specialization can take seconds. Do not delay the startup scaler or another player's stage build.
+        Gen45Balanced.preparationQueue.async { [weak self] in
+            guard self?.thermalOK() == true else { return }
+            do {
+                let model = try load()
+                guard self != nil else { return }
+                let built = try Stage(plan: plan, gpu: gpu, balanced: model)
+                guard let self else { return }
+                processLock.withLock {
+                    // A failed VT session can replace the automatic stage without changing the picture.
+                    guard !isDisabled, !balancedRetired else { return }
+                    readyBalanced = built
+                }
+            } catch { EngineLog.emitLazy("[Upscale] Gen 4.5 Balanced unavailable (\(error)), staying on automatic", category: .swPlayback) }
+        }
+    }
+
+    private func updateBalanced(for input: CVPixelBuffer, picture: PictureRegion) {
+        guard readyBalanced != nil || balancedFallback != nil else { return }
+        guard thermalOK(),
+              tracker.frameInterval >= 1 / UpscaleRouteDecision.balancedMaxFPS - 0.0005,
+              picture.x == 0, picture.y == 0, picture.width == CVPixelBufferGetWidth(input), picture.height == CVPixelBufferGetHeight(input),
+              (CVBufferCopyAttachment(input, kCVImageBufferFieldCountKey, nil) as? NSNumber)?.intValue ?? 1 == 1,
+              !degraded else { retireBalanced(reason: "thermal state, cadence or picture changed"); return }
+        guard let ready = readyBalanced, let current = stage, current.plan.balanced == .prepare else { return }
+        balancedFallback = current; stage = ready; readyBalanced = nil
+        resetForScalerChange()
+    }
+
+    private func retireBalanced(reason: String) {
+        guard !balancedRetired else { return }
+        balancedRetired = true; readyBalanced = nil
+        if let fallback = balancedFallback { stage = fallback; balancedFallback = nil }
+        resetForScalerChange()
+        let handler = stateLock.withLock { state.deliveredPlan = nil; return state.onEvent }
+        handler?(.balancedRetired)
+        EngineLog.emitLazy("[Upscale] Gen 4.5 Balanced stopped (\(reason)), returning to automatic", category: .swPlayback)
+    }
+
+    // The decoder can resolve a transfer or pixel aspect the container did not declare.
+    // Keep its buffer and attachments intact when the fitted SDR plan no longer matches.
+    private func matchesBalancedProbe(_ input: CVPixelBuffer, picture: PictureRegion) -> Bool {
+        let trc = CVBufferCopyAttachment(input, kCVImageBufferTransferFunctionKey, nil) as? String
+        guard trc != kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String,
+              trc != kCVImageBufferTransferFunction_ITU_R_2100_HLG as String else { return false }
+        if picture.width == initialPlan.sourceWidth, picture.height == initialPlan.sourceHeight {
+            let sar = Self.pixelAspect(of: input)
+            return lastInputEightBit && sar.0 == sar.1
+        }
+        return true
+    }
+
+    private func resetForScalerChange() {
+        firstFrameSent = false; stageFrames = 0; timingLines = 0; consecutiveFailures = 0
+        recentTimes.removeAll(); warmupFramesLeft = 0
+    }
+
     private func buildAsync(_ plan: UpscalePlan, mlOnly: Bool, restores: Bool = true, on queue: DispatchQueue, generation: Int) {
         let gpu = self.gpu
         queue.async { [weak self] in
             let t0 = DispatchTime.now().uptimeNanoseconds
+            // On a cold Apple TV, starting VT alongside Core ML can leave the first several seconds
+            // unscaled. Give the renderer a fitted picture while both neural models initialize.
+            if plan.balanced == .prepare, plan.mlScale != nil, !mlOnly, gpu.metalFXAvailable,
+               let interim = try? Stage(plan: Self.metalFXOnlyPlan(plan), gpu: gpu) {
+                self?.installInterim(interim, generation: generation)
+            }
             let built = Result { UncheckedSendable(try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: restores)) }
             self?.install(built, ms: MetalFrameIO.elapsedMs(since: t0), generation: generation)
+        }
+    }
+
+    private func installInterim(_ interim: Stage, generation: Int) {
+        processLock.withLock {
+            guard generation == buildGeneration, !isDisabled, stage == nil,
+                  MetalFXCostMemory.overrun(covering: interim.plan, frameInterval: tracker.frameInterval) == nil else { return }
+            stage = interim
+            EngineLog.emitLazy("[Upscale] MetalFX ready while VideoToolbox and Gen 4.5 Balanced prepare", category: .swPlayback)
         }
     }
 
@@ -113,8 +197,15 @@ final class FrameUpscaler: @unchecked Sendable {
             switch built {
             case let .success(b):
                 guard !isDisabled else { b.value.release(); return }
-                stage = b.value; EngineLog.emitLazy(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
-            case let .failure(e): disable(reason: "stage not built: \(e)")
+                if balancedFallback != nil { balancedFallback = b.value }
+                else {
+                    if stage != nil { resetForScalerChange() }
+                    stage = b.value
+                }
+                EngineLog.emitLazy(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
+            case let .failure(e):
+                if stage == nil { disable(reason: "stage not built: \(e)") }
+                else { EngineLog.emitLazy("[Upscale] VideoToolbox unavailable, retaining MetalFX fallback", category: .swPlayback) }
             }
         }
     }
@@ -134,14 +225,21 @@ final class FrameUpscaler: @unchecked Sendable {
             guard let built = stage else { tracker.notePassThrough("stage still building", tag: "Upscale"); return .passThrough }
             let format = CVPixelBufferGetPixelFormatType(input)
             lastInputEightBit = !MetalFrameIO.isTenBit(format) && FrameChain.supportedFormats.contains(format)
-            if built.plan.scaler != .automatic {
+            let picture = Self.pictureRegion(of: input)
+            if initialPlan.balanced != .off, !matchesBalancedProbe(input, picture: picture) {
+                retireBalanced(reason: "decoded format or pixel aspect changed")
+                tracker.notePassThrough("decoded frame no longer matches the SDR plan", tag: "Upscale")
+                return .passThrough
+            }
+            if built.plan.scaler == .lineArt || built.plan.scaler == .lanczos {
                 guard FrameChain.supportedFormats.contains(format) else { tracker.notePassThrough("pixel format \(MetalFrameIO.fourCC(format)) is not 8 or 10-bit 4:2:0", tag: "Upscale"); return .passThrough }
             } else if !lastInputEightBit { tracker.notePassThrough("pixel format \(MetalFrameIO.fourCC(format)) is not 8-bit 4:2:0", tag: "Upscale"); return .passThrough }
-            let picture = Self.pictureRegion(of: input)
             if picture.width != built.plan.sourceWidth || picture.height != built.plan.sourceHeight {
+                if initialPlan.balanced == .prepare { retireBalanced(reason: "source size changed") }
                 guard rebuild(for: input, width: picture.width, height: picture.height) else { return .passThrough }
             }
             applyRememberedOverrun()
+            updateBalanced(for: input, picture: picture)
             guard !isDisabled, let stage else { return .passThrough }
             tracker.clearNote()
 
@@ -168,7 +266,7 @@ final class FrameUpscaler: @unchecked Sendable {
     private func afterML(_ result: Result<UncheckedSendable<CVPixelBuffer>, Error>, stage ran: Stage, original: CVPixelBuffer,
                          picture: PictureRegion, times: StageTimes, start: UInt64) -> PipelinedFrameStage.Begun {
         processLock.withLock {
-            guard ran === stage, !isDisabled else { return .passThrough }
+            guard (ran === stage || ran === balancedFallback), !isDisabled else { return .passThrough }
             var times = times
             do {
                 let enc = try ran.encodeAfterML(original, picture: picture, mlOut: try result.get().value, times: &times)
@@ -213,9 +311,7 @@ final class FrameUpscaler: @unchecked Sendable {
         guard UpscaleRouteDecision.sizeAllowed(width: width, height: height, scaler: scaler) else {
             tracker.notePassThrough("\(width)x\(height) is " + (scaler == .automatic ? "not below 1080p" : "larger than 1920x1080"), tag: "Upscale"); return false
         }
-        let par = CVBufferCopyAttachment(input, kCVImageBufferPixelAspectRatioKey, nil) as? [String: Any]
-        let sar = ((par?[kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String] as? NSNumber)?.intValue ?? 1,
-                   (par?[kCVImageBufferPixelAspectRatioVerticalSpacingKey as String] as? NSNumber)?.intValue ?? 1)
+        let sar = Self.pixelAspect(of: input)
         let display = CGSize(width: initialPlan.displayWidth, height: initialPlan.displayHeight)
         guard var plan = UpscaleRouteDecision.makePlan(source: SourceGeometry(width: width, height: height, sarNum: sar.0, sarDen: sar.1),
                                                        display: display, mlScaleFactors: Self.mlScaleFactors, scaler: scaler),
@@ -232,6 +328,7 @@ final class FrameUpscaler: @unchecked Sendable {
         do {
             let mlOnly = (degraded && plan.mlScale != nil) || Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
             let rebuilt = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: lineArtRestores)
+            buildGeneration += 1
             stage?.release(); stage = rebuilt; firstFrameSent = false; stageFrames = 0; timingLines = 0
             let built = rebuilt.plan
             EngineLog.emitLazy("[Upscale] input size changed: \(width)x\(height) -> \(built.targetWidth)x\(built.targetHeight)"
@@ -239,6 +336,12 @@ final class FrameUpscaler: @unchecked Sendable {
                            + (degraded && !built.needsMetalFX ? ", ML only (degraded)" : ""), category: .swPlayback)
             return true
         } catch { disable(reason: "rebuild for \(width)x\(height) failed: \(error)"); return false }
+    }
+
+    private static func pixelAspect(of input: CVPixelBuffer) -> (Int, Int) {
+        let par = CVBufferCopyAttachment(input, kCVImageBufferPixelAspectRatioKey, nil) as? [String: Any]
+        return ((par?[kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String] as? NSNumber)?.intValue ?? 1,
+                (par?[kCVImageBufferPixelAspectRatioVerticalSpacingKey as String] as? NSNumber)?.intValue ?? 1)
     }
 
     static func pictureRegion(of buffer: CVPixelBuffer) -> PictureRegion {
@@ -275,7 +378,13 @@ final class FrameUpscaler: @unchecked Sendable {
             state.stats.maxMs = max(state.stats.maxMs, times.total); state.stats.stageMeanMs = windowMean
             return state.onEvent
         }
-        if !firstFrameSent { firstFrameSent = true; stateLock.withLock { state.deliveredPlan = stage.plan }; handler?(.firstFrame(stage.plan, degraded: degraded)) }
+        if !firstFrameSent {
+            firstFrameSent = true
+            if stage.plan.scaler == .gen45Balanced { EngineLog.emitLazy("[Upscale] first Gen 4.5 Balanced frame", category: .swPlayback) }
+            let reduced = degraded || balancedRetired
+            stateLock.withLock { state.deliveredPlan = stage.plan; state.isDegraded = reduced }
+            handler?(.firstFrame(stage.plan, degraded: reduced))
+        }
         stageFrames += 1
         if stageFrames % Self.budgetWindow == 0, timingLines < Self.timingLinesPerStage {
             timingLines += 1; EngineLog.emitLazy("[Upscale] timing: " + windowMean.logLine(frames: recentTimes.count, intervalMs: tracker.frameInterval * 1000), category: .swPlayback)
@@ -283,7 +392,8 @@ final class FrameUpscaler: @unchecked Sendable {
         let budgetMs = Self.budgetFraction * tracker.frameInterval * 1000
         guard recentTimes.count == Self.budgetWindow, windowMean.total > budgetMs else { return }
         let over = String(format: "%.2f ms mean over %d frames against %.2f ms", windowMean.total, Self.budgetWindow, budgetMs)
-        if stage.plan.scaler == .lineArt, lineArtRestores { dropLineArtRestore(over: over, window: windowMean, plan: stage.plan) }
+        if stage.plan.scaler == .gen45Balanced { retireBalanced(reason: "over budget, " + over) }
+        else if stage.plan.scaler == .lineArt, lineArtRestores { dropLineArtRestore(over: over, window: windowMean, plan: stage.plan) }
         else if stage.plan.scaler == .lineArt { fallBackFromLineArt(over: over, window: windowMean, plan: stage.plan) }
         else if stage.plan.ewa != nil { fallBackFromEWA(over: over, window: windowMean, plan: stage.plan) }
         else if !degraded, stage.plan.mlScale != nil, stage.plan.needsMetalFX { degrade(over: over, window: windowMean, stage: stage) }
@@ -334,6 +444,7 @@ final class FrameUpscaler: @unchecked Sendable {
     }
     private func applyRememberedOverrun() {
         guard !degraded, let stage, stage.plan.needsMetalFX, let overrun = MetalFXCostMemory.overrun(covering: stage.plan, frameInterval: tracker.frameInterval) else { return }
+        if stage.plan.scaler == .gen45Balanced { retireBalanced(reason: "previous MetalFX overrun"); applyRememberedOverrun(); return }
         let full = stage.plan, size = "\(full.targetWidth)x\(full.targetHeight)"
         guard full.mlScale != nil, let plan = stage.dropMetalFX() else { disable(reason: "MetalFX too slow on this device at \(size)"); return }
         let reason = String(format: "MetalFX to %@ overran on this device earlier (%.1f ms at %.1f ms)", size, overrun.meanMs, overrun.frameInterval * 1000)
@@ -343,6 +454,7 @@ final class FrameUpscaler: @unchecked Sendable {
     private func recordFailure(_ error: Error) {
         if tracker.handleBackgroundRefusal(error, tag: "Upscale") { return }
         consecutiveFailures += 1; stateLock.withLock { state.stats.failures += 1 }
+        if balancedFallback != nil { retireBalanced(reason: "\(error)"); return }
         if let timeout = error as? MLTimeout, timeout.outstanding > MLScaler.maxAbandoned {
             disable(reason: "too many ML timeouts, \(timeout.outstanding) passes never completed"); return
         }
@@ -371,6 +483,7 @@ final class FrameUpscaler: @unchecked Sendable {
                               reason, stats.framesUpscaled, stats.failures, stats.meanMs, stats.maxMs)
                        + (stats.framesUpscaled > 0 ? " (\(stats.stageMeanMs.breakdown))" : ""), category: .swPlayback)
         handler?(.disabled(reason: reason, stats: stats)); stage?.release()
+        readyBalanced = nil; balancedFallback = nil
     }
 }
 
@@ -523,11 +636,12 @@ private final class Stage {
     }
 
     private(set) var plan: UpscalePlan
-    private let gpu: GPU, direct: DirectScaler?, ml: MLScaler?, kernels: UpscaleKernels?
+    private let gpu: GPU, direct: DirectScaler?, ml: MLScaler?, kernels: UpscaleKernels?, balanced: Gen45Balanced?
     private var scaler: AnyObject?, rgba: MTLTexture?, scaled: MTLTexture?, sourcePAR: (Int, Int)?, outputPool = MetalPixelBufferPool()
 
-    init(plan: UpscalePlan, gpu: GPU, mlOnly: Bool = false, restores: Bool = true) throws {
-        self.gpu = gpu
+    init(plan: UpscalePlan, gpu: GPU, mlOnly: Bool = false, restores: Bool = true, balanced: Gen45Balanced? = nil) throws {
+        self.gpu = gpu; self.balanced = balanced
+        guard (plan.scaler == .gen45Balanced) == (balanced != nil) else { throw MetalStageError("missing Balanced model") }
         let sw = plan.sourceWidth, sh = plan.sourceHeight, tw = plan.targetWidth, th = plan.targetHeight
         var planned = plan, builtEWA: EWAPlaneScaler?
         if plan.scaler == .lanczos, let s = plan.ewa {
@@ -547,15 +661,17 @@ private final class Stage {
         direct = nil; let k = try gpu.upscaleKernels(); kernels = k
         ml = try plan.mlScale.map { try MLScaler(width: sw, height: sh, scale: $0, gpu: gpu, kernels: k) }
         if mlOnly, let ml { self.plan = Self.mlOnlyPlan(plan, ml: ml); sourcePAR = Self.pixelAspect(of: plan); return }
-        let inW = ml?.outputWidth ?? sw, inH = ml?.outputHeight ?? sh
-        guard inW != tw || inH != th else { guard ml != nil else { throw MetalStageError("plan scales nothing") }; return }
+        let inW = balanced == nil ? (ml?.outputWidth ?? sw) : plan.mlOutputWidth
+        let inH = balanced == nil ? (ml?.outputHeight ?? sh) : plan.mlOutputHeight
+        guard inW != tw || inH != th else { guard ml != nil || balanced != nil else { throw MetalStageError("plan scales nothing") }; return }
         guard #available(tvOS 27.2, *), MTLFXSpatialScalerDescriptor.supportsDevice(gpu.device) else { throw MetalStageError("MetalFX spatial scaling unsupported") }
         let d = MTLFXSpatialScalerDescriptor()
-        d.colorTextureFormat = .rgba8Unorm; d.outputTextureFormat = .rgba8Unorm; d.colorProcessingMode = .perceptual
+        let rgbFormat: MTLPixelFormat = balanced == nil ? .rgba8Unorm : .bgra8Unorm
+        d.colorTextureFormat = rgbFormat; d.outputTextureFormat = rgbFormat; d.colorProcessingMode = .perceptual
         d.inputWidth = inW; d.inputHeight = inH; d.outputWidth = tw; d.outputHeight = th
         guard let s = d.makeSpatialScaler(device: gpu.device) else { throw MetalStageError("MetalFX scaler \(inW)x\(inH) -> \(tw)x\(th) not built") }
-        let rgba = try MetalFrameIO.privateTexture(gpu.device, width: inW, height: inH, format: .rgba8Unorm, usage: s.colorTextureUsage.union(.shaderWrite))
-        let scaled = try MetalFrameIO.privateTexture(gpu.device, width: tw, height: th, format: .rgba8Unorm, usage: s.outputTextureUsage.union(.shaderRead))
+        let rgba = balanced == nil ? try MetalFrameIO.privateTexture(gpu.device, width: inW, height: inH, format: rgbFormat, usage: s.colorTextureUsage.union(.shaderWrite)) : nil
+        let scaled = try MetalFrameIO.privateTexture(gpu.device, width: tw, height: th, format: rgbFormat, usage: s.outputTextureUsage.union(.shaderRead))
         s.colorTexture = rgba; s.outputTexture = scaled; s.inputContentWidth = inW; s.inputContentHeight = inH
         scaler = s; self.rgba = rgba; self.scaled = scaled
     }
@@ -563,7 +679,7 @@ private final class Stage {
     deinit { release() }
     func release() { ml?.end() }
     var abandonedMLPasses: Int { ml?.abandonedCount ?? 0 }
-    var runsMLOffThread: Bool { ml != nil }
+    var runsMLOffThread: Bool { ml != nil || balanced != nil }
     var runsMLOnly: Bool { ml != nil && scaler == nil }
     func dropMetalFX() -> UpscalePlan? {
         guard let ml, scaler != nil else { return nil }
@@ -597,8 +713,65 @@ private final class Stage {
     func startML(_ original: CVPixelBuffer, picture: FrameUpscaler.PictureRegion, frameIndex: Int64, timeout: Double,
                  submit: FrameUpscaler.MLSubmit?, times: FrameUpscaler.StageTimes,
                  done: @escaping @Sendable (Result<UncheckedSendable<CVPixelBuffer>, Error>, FrameUpscaler.StageTimes) -> Void) {
+        if let balanced, let kernels {
+            do {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let rgb = try balanced.inputBuffer()
+                let work = try gpu.withIO { io in
+                    io.flush(); let lease = io.lease()
+                    let (y, c) = try io.twoPlanes(original, tenBit: false, in: lease)
+                    let dest = try Self.bgra(rgb, io: io, lease: lease)
+                    lease.hold(original)
+                    guard let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw MetalStageError("no encoder") }
+                    var color = Self.color(of: original)
+                    enc.setBytes(&color, length: MemoryLayout<UpscaleColorParams>.size, index: 0)
+                    io.dispatch(enc, kernels.toRGBA, textures: [y, c, dest], grid: (dest.width, dest.height)); enc.endEncoding()
+                    return MetalFrameIO.work(cb, lease: lease, label: "Balanced input")
+                }
+                let input = UncheckedSendable(rgb)
+                work.commandBuffer.addCompletedHandler { _ in
+                    do {
+                        _ = try work.finish()
+                        var t = times; t.copy = MetalFrameIO.elapsedMs(since: start)
+                        balanced.start(input.value, timeout: timeout, times: t, done: done)
+                    } catch { done(.failure(error), times) }
+                }
+                work.commandBuffer.commit()
+            } catch { done(.failure(error), times) }
+            return
+        }
         guard let ml else { done(.failure(MetalStageError("plan has no ML pass")), times); return }
         ml.start(original, picture: picture, frameIndex: frameIndex, timeout: timeout, submit: submit, times: times, done: done)
+    }
+
+    private static func color(of original: CVPixelBuffer) -> UpscaleColorParams {
+        UpscaleColorParams(videoRange: MetalFrameIO.isVideoRange(CVPixelBufferGetPixelFormatType(original)),
+                           matrix: UpscaleMatrix.of(original), siting: ChromaSiting.of(original))
+    }
+
+    private static func bgra(_ image: CVPixelBuffer, io: MetalFrameIO, lease: MetalTextureLease) throws -> MTLTexture {
+        guard let t = io.texture(image, plane: 0, format: .bgra8Unorm, width: CVPixelBufferGetWidth(image),
+                                 height: CVPixelBufferGetHeight(image), in: lease) else { throw MetalStageError("no BGRA texture") }
+        lease.hold(image); return t
+    }
+
+    private func encodeBalanced(_ image: CVPixelBuffer, original: CVPixelBuffer, output: CVPixelBuffer, kernels: UpscaleKernels) throws -> EncodedGPUWork {
+        let (lease, rgb, y, c) = try gpu.withIO { io in
+            io.flush(); let lease = io.lease()
+            let rgb = try Self.bgra(image, io: io, lease: lease)
+            let (y, c) = try io.twoPlanes(output, tenBit: false, in: lease)
+            return (lease, rgb, y, c)
+        }
+        guard let cb = gpu.queue.makeCommandBuffer() else { throw MetalStageError("no command buffer") }
+        var result = rgb
+        if #available(tvOS 27.2, *), let fx = scaler as? any MTLFXSpatialScaler, let scaled {
+            fx.colorTexture = rgb; fx.encode(commandBuffer: cb); result = scaled
+        }
+        guard let enc = cb.makeComputeCommandEncoder() else { throw MetalStageError("no encoder") }
+        var color = Self.color(of: original)
+        enc.setBytes(&color, length: MemoryLayout<UpscaleColorParams>.size, index: 0)
+        gpu.io.dispatch(enc, kernels.toNV12, textures: [result, y, c], grid: (result.width / 2, result.height / 2)); enc.endEncoding()
+        return MetalFrameIO.work(cb, lease: lease, label: "Balanced output")
     }
 
     func encodeAfterML(_ original: CVPixelBuffer, picture: FrameUpscaler.PictureRegion, mlOut: CVPixelBuffer?,
@@ -606,6 +779,11 @@ private final class Stage {
         guard let kernels else { throw MetalStageError("plan has no kernels") }
         let format = CVPixelBufferGetPixelFormatType(original), t0 = DispatchTime.now().uptimeNanoseconds
         let output = try outputPool.buffer(width: plan.targetWidth, height: plan.targetHeight, format: format)
+        if balanced != nil, let mlOut {
+            let work = try encodeBalanced(mlOut, original: original, output: output, kernels: kernels)
+            times.metal = MetalFrameIO.elapsedMs(since: t0)
+            return (attach(to: output, from: original, times: &times), work)
+        }
         let (lease, origY, origC, oy, oc, mlY, mlC) = try gpu.withIO { io -> (MetalTextureLease, MTLTexture, MTLTexture, MTLTexture, MTLTexture, MTLTexture, MTLTexture) in
             io.flush(); let l = io.lease()
             let (origY, origC) = try io.twoPlanes(original, tenBit: false, in: l), (oy, oc) = try io.twoPlanes(output, tenBit: false, in: l)
@@ -619,7 +797,7 @@ private final class Stage {
             MLEdgeParams(srcOriginX: UInt32(ox), srcOriginY: UInt32(oy), srcW: UInt32(sw), srcH: UInt32(sh), cropX: UInt32(cx), cropY: UInt32(cy), band: UInt32(band), pad: 0)
         }
         if #available(tvOS 27.2, *), let scaler = scaler as? any MTLFXSpatialScaler, let rgba, let scaled {
-            var color = UpscaleColorParams(videoRange: format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, matrix: UpscaleMatrix.of(original), siting: ChromaSiting.of(original))
+            var color = Self.color(of: original)
             var e = edge(picture.x, picture.y, picture.width, picture.height, crop.x, crop.y, (mlOut != nil && rgba.width > 2 * mlEdgeBand && rgba.height > 2 * mlEdgeBand) ? mlEdgeBand : 0)
             guard let enc = cb.makeComputeCommandEncoder() else { throw MetalStageError("no encoder") }
             enc.setBytes(&color, length: MemoryLayout<UpscaleColorParams>.size, index: 0); enc.setBytes(&e, length: MemoryLayout<MLEdgeParams>.size, index: 1)

@@ -11,17 +11,28 @@ struct UpscalePlan: Hashable, Sendable {
     var sourceWidth: Int, sourceHeight: Int, mlScale: Float?, mlOutputWidth: Int, mlOutputHeight: Int
     var targetWidth: Int, targetHeight: Int, displayWidth: Int, displayHeight: Int
     var scaler: UpscaleScaler = .automatic, ewa: EWALanczosSettings?
+    // The startup route is also the fallback. Only a delivered prediction reports the new scaler.
+    enum Balanced: Hashable, Sendable { case off, prepare, retired }
+    var balanced: Balanced = .off
+    var gen45BalancedPlan: UpscalePlan? {
+        guard balanced == .prepare, scaler == .automatic else { return nil }
+        var p = self
+        p.balanced = .off; p.scaler = .gen45Balanced; p.mlScale = nil
+        p.mlOutputWidth = sourceWidth * 2; p.mlOutputHeight = sourceHeight * 2
+        return p
+    }
     func ewaIfRepeating(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
         settings.flatMap { EWATaps.repeats(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetWidth: targetWidth, targetHeight: targetHeight) ? $0 : nil }
     }
-    var needsMetalFX: Bool { scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight) }
+    var needsMetalFX: Bool { (scaler == .automatic || scaler == .gen45Balanced) && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight) }
     var scalesUpOnly: Bool { targetWidth >= sourceWidth && targetHeight >= sourceHeight }
 }
 
 struct UpscaleSizePolicy: Equatable, Sendable {
     var lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings?
     init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings? = nil) {
-        self.lowResolution = lowResolution; self.requested = requested; self.fullHD = fullHD; self.ewa = ewa
+        self.lowResolution = lowResolution; self.requested = requested == .gen45Balanced ? .automatic : requested
+        self.fullHD = fullHD; self.ewa = ewa
     }
     init(_ o: LoadOptions) { self.init(lowResolution: o.upscalesLowResolutionVideo, requested: o.upscaleScaler, fullHD: o.upscalesFullHDVideo, ewa: o.ewaLanczos) }
     func scaler(width: Int, height: Int) -> UpscaleScaler? {
@@ -60,25 +71,28 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     static let sdMaxWidth = 1024, sdMaxHeight = 576
+    static let balancedWidth = 640, balancedHeight = 480, balancedMaxFPS = 30.0
 
     static func decide(
         preference: Bool, osSupportsStage: Bool, metalFXSupported: Bool, source: SourceGeometry, isSDR: Bool,
         isDolbyVision: Bool, isEightBit420: Bool, display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float], scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false,
-        fullHD: Bool = false, ewa: EWALanczosSettings? = nil, stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
+        fullHD: Bool = false, ewa: EWALanczosSettings? = nil, frameRate: Double? = nil, isInterlaced: Bool = false,
+        stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
         guard osSupportsStage else { return .notTaken(.unsupportedOS) }
         guard isSDR, !isDolbyVision else { return .notTaken(.hdrOrDolbyVision) }
-        let sized = UpscaleSizePolicy(lowResolution: preference, requested: requested, fullHD: fullHD).scaler(width: source.width, height: source.height)
-        switch sized ?? (preference ? requested : .lanczos) {
-        case .automatic: guard isEightBit420 else { return .notTaken(.notEightBit420) }
+        let policy = UpscaleSizePolicy(lowResolution: preference, requested: requested, fullHD: fullHD)
+        let sized = policy.scaler(width: source.width, height: source.height)
+        switch sized ?? (preference ? policy.requested : .lanczos) {
+        case .automatic, .gen45Balanced: guard isEightBit420 else { return .notTaken(.notEightBit420) }
         case .lineArt, .lanczos: guard isEightBit420 || isTenBit420 else { return .notTaken(.notFourTwoZero) }
         }
         guard source.width > 0, source.height > 0 else { return .notTaken(.geometryUnknown) }
         guard let scaler = sized else {
             return .notTaken(sizeAllowed(width: source.width, height: source.height, scaler: .lanczos)
-                ? (preference ? .notBelow1080p : .belowFullHD) : (preference && requested == .automatic && !fullHD ? .notBelow1080p : .largerThan1080p))
+                ? (preference ? .notBelow1080p : .belowFullHD) : (preference && policy.requested == .automatic && !fullHD ? .notBelow1080p : .largerThan1080p))
         }
         guard var plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
               plan.targetWidth > source.width || plan.targetHeight > source.height, scaler != .lanczos || plan.scalesUpOnly else { return .notTaken(.displayNotLarger) }
@@ -86,6 +100,12 @@ enum UpscaleRouteDecision: Equatable {
         if scaler == .automatic, !metalFXSupported, plan.needsMetalFX, plan.mlScale == nil { return .notTaken(.metalFXUnsupported) }
         guard !wirelessAirPlayRoute else { return .notTaken(.wirelessAirPlayRoute) }
         guard !demuxedAudioLive else { return .notTaken(.demuxedAudioLive) }
+        if requested == .gen45Balanced, scaler == .automatic, !isInterlaced, let frameRate, frameRate > 0, frameRate <= balancedMaxFPS,
+           source.width == balancedWidth, source.height == balancedHeight, source.effectiveSAR.num == source.effectiveSAR.den,
+           plan.targetWidth >= 2 * balancedWidth, plan.targetHeight >= 2 * balancedHeight,
+           metalFXSupported || (plan.targetWidth == 2 * balancedWidth && plan.targetHeight == 2 * balancedHeight) {
+            plan.balanced = .prepare
+        }
         return stageFailedEarlier(plan) ? .notTaken(.stageFailedEarlier) : .taken(plan)
     }
 
@@ -154,6 +174,7 @@ enum UpscaleRouteDecision: Equatable {
             return "[Upscale] taken: \(p.sourceWidth)x\(p.sourceHeight) -> \(p.targetWidth)x\(p.targetHeight) (line art 2x to \(p.mlOutputWidth)x\(p.mlOutputHeight)\(rest))"
         case let .taken(p):
             let stages = [p.mlScale.map { "ML \(String(format: "%g", $0))x to \(p.mlOutputWidth)x\(p.mlOutputHeight)" }, p.needsMetalFX ? "MetalFX" : nil].compactMap { $0 }.joined(separator: ", then ")
+                + (p.balanced == .prepare ? ", preparing Gen 4.5 Balanced" : "")
             return "[Upscale] taken: \(p.sourceWidth)x\(p.sourceHeight) -> \(p.targetWidth)x\(p.targetHeight) (\(stages))"
         case let .notTaken(reason): return "[Upscale] not taken (\(reason.text))"
         }

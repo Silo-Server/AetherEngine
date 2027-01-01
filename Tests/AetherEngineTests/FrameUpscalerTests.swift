@@ -17,15 +17,18 @@ private enum UpscalerGate {
     /// AE#957: the A12's plan (720p, VT 1.5x, then MetalFX to 2160p) builds: a VT session and MetalFX.
     /// Enough for the tests that fake or fail every ML pass. GitHub's runner VMs report support and still
     /// refuse some sessions ("Fail to create effect configuration" for 2x at 720p), so building decides.
-    static let mlStageBuilds: Bool = {
+    static let mlStageBuilds = canBuildMLStage(width: 1280, height: 720, factor: 1.5)
+    static let balancedStartupBuilds = canBuildMLStage(width: 640, height: 480, factor: 2)
+
+    private static func canBuildMLStage(width: Int, height: Int, factor: Float) -> Bool {
         guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), gpuAvailable,
               VTLowLatencySuperResolutionScalerConfiguration.isSupported,
               let plan = UpscaleRouteDecision.makePlan(
-                  source: SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1),
-                  display: CGSize(width: 3840, height: 2160), mlScaleFactors: { _, _ in [1.5] })
+                  source: SourceGeometry(width: width, height: height, sarNum: 1, sarDen: 1),
+                  display: CGSize(width: 3840, height: 2160), mlScaleFactors: { _, _ in [factor] })
         else { return false }
         return FrameUpscaler(plan: plan, frameInterval: 1.0 / 24) != nil
-    }()
+    }
 
     /// `isSupported` is true on GitHub's macOS runner VMs, yet every real ML pass fails there, so one
     /// real pass decides.
@@ -70,6 +73,158 @@ struct FrameUpscalerTests {
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     private func upscaler(_ plan: UpscalePlan, frameInterval: Double = 1.0 / 24) throws -> FrameUpscaler {
         try #require(FrameUpscaler(plan: plan, frameInterval: frameInterval))
+    }
+
+    private static func redPrediction(_ backing: CVPixelBuffer) -> CVPixelBuffer {
+        CVPixelBufferLockBaseAddress(backing, [])
+        defer { CVPixelBufferUnlockBaseAddress(backing, []) }
+        let words = CVPixelBufferGetBytesPerRow(backing) * CVPixelBufferGetHeight(backing) / 4
+        CVPixelBufferGetBaseAddress(backing)!.assumingMemoryBound(to: UInt32.self).update(repeating: 0xffff0000, count: words)
+        return backing
+    }
+
+    @Test(arguments: [false, true])
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func balancedReplacesEveryPixelThenFallsBackOnHeatOrFailure(heat: Bool) throws {
+        let hot = TestFlag(), fail = TestFlag()
+        var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
+        p.balanced = .prepare
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1, loadBalanced: {
+            try Gen45Balanced { input, backing in
+                if fail.isSet { throw TestFrames.Failure() }
+                // Turn black into red. A bypass anywhere, including a VT-style edge band, leaves black.
+                CVPixelBufferLockBaseAddress(input, .readOnly)
+                let first = CVPixelBufferGetBaseAddress(input)!.load(as: UInt8.self)
+                CVPixelBufferUnlockBaseAddress(input, .readOnly)
+                guard first == 0 else { throw TestFrames.Failure() }
+                return Self.redPrediction(backing)
+            }
+        }, thermalOK: { !hot.isSet })
+        let up = try #require(candidate)
+        Gen45Balanced.preparationQueue.sync {}
+        #expect(up.delivered == nil)
+        let input = try TestFrames.nv12(640, 480, y: 16, c: 128)
+        let output = try #require(up.upscale(input))
+        #expect(up.delivered?.plan.scaler == .gen45Balanced)
+        let planes = TestFrames.planeRange(output)
+        #expect(planes.y == 63...63 && planes.c == 102...240)
+        #expect(CVBufferCopyAttachment(output, kCVImageBufferYCbCrMatrixKey, nil) as? String == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+        if heat { hot.set() } else {
+            fail.set()
+            #expect(up.upscale(input) == nil)
+        }
+        let fallback = try #require(up.upscale(input))
+        #expect(TestFrames.planeRange(fallback).y == 16...16)
+        #expect(up.delivered?.plan.scaler == .automatic && up.isDegraded && !up.isDisabled)
+        #expect(up.stats.failures == (heat ? 0 : 1))
+    }
+
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func missingBalancedModelStillDeliversAutomaticFrames() throws {
+        var p = try plan(640, 480, display: CGSize(width: 1920, height: 1080), ml: [])
+        p.balanced = .prepare
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1.0 / 24, loadBalanced: { throw TestFrames.Failure() })
+        let up = try #require(candidate)
+        Gen45Balanced.preparationQueue.sync {}
+        let output = try #require(up.upscale(try TestFrames.nv12(640, 480)))
+        #expect(CVPixelBufferGetWidth(output) == 1440 && CVPixelBufferGetHeight(output) == 1080)
+        #expect(up.delivered?.plan.scaler == .automatic)
+        #expect(!up.isDisabled && up.stats.failures == 0)
+    }
+
+    @Test(arguments: ["nonSquare", "pq", "hlg", "tenBit"])
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func decodedMetadataOverridesTheBalancedProbe(_ change: String) throws {
+        var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
+        p.balanced = .prepare
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1, loadBalanced: {
+            try Gen45Balanced { _, backing in Self.redPrediction(backing) }
+        }, thermalOK: { true })
+        let up = try #require(candidate)
+        Gen45Balanced.preparationQueue.sync {}
+        let square = try TestFrames.nv12(640, 480)
+        _ = try #require(up.upscale(square))
+        #expect(up.delivered?.plan.scaler == .gen45Balanced)
+        let changed: CVPixelBuffer
+        if change == "tenBit" {
+            changed = try TestFrames.buffer(640, 480, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        } else if change == "nonSquare" {
+            changed = try TestFrames.nv12(640, 480, par: (4, 3))
+        } else {
+            changed = try TestFrames.nv12(640, 480)
+            CVBufferSetAttachment(changed, kCVImageBufferTransferFunctionKey, change == "pq" ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+        }
+        #expect(up.upscale(changed) == nil)
+        #expect(up.delivered == nil)
+        #expect(up.didRetireBalanced)
+        // An audio switch rebuilds the host from the saved session plan without probing again.
+        p.balanced = .retired
+        let rebuilt = try #require(UpscaleRouteDecision.forRebuild(sessionPlan: p, optionOn: true, disabled: nil).plan)
+        let loadedAgain = TestFlag()
+        let replacement = FrameUpscaler(plan: rebuilt, frameInterval: 1, loadBalanced: {
+            loadedAgain.set(); throw TestFrames.Failure()
+        }, thermalOK: { true })
+        let next = try #require(replacement)
+        Gen45Balanced.preparationQueue.sync {}
+        #expect(!loadedAgain.isSet)
+        #expect(next.upscale(changed) == nil)
+        _ = try #require(up.upscale(square))
+        #expect(up.delivered?.plan.scaler == .automatic && !up.isDisabled)
+    }
+
+    @Test(.enabled(if: UpscalerGate.balancedStartupBuilds))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func videoToolboxRefusalDuringPreparationStillAllowsBalanced() throws {
+        defer { FrameUpscaler.resetMLRefusalMemoryForTesting() }
+        var p = try plan(640, 480, ml: [2])
+        p.balanced = .prepare
+        let gate = ProbeTestGate()
+        defer { gate.open() }
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1, loadBalanced: {
+            gate.wait()
+            return try Gen45Balanced { _, backing in Self.redPrediction(backing) }
+        }, thermalOK: { true })
+        let up = try #require(candidate)
+        let input = try TestFrames.nv12(640, 480)
+        up.mlSubmitOverride = { _, done in done(TestFrames.Failure()) }
+        for _ in 0..<FrameUpscaler.maxConsecutiveFailures { #expect(up.upscale(input) == nil) }
+        #expect(up.plan.mlScale == nil && !up.isDisabled)
+        gate.open()
+        Gen45Balanced.preparationQueue.sync {}
+        _ = try #require(up.upscale(input))
+        #expect(up.delivered?.plan.scaler == .gen45Balanced && !up.isDegraded)
+    }
+
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func stalledPredictionReleasesItsSlotAndCannotReactivateBalanced() async throws {
+        let held = ProbeTestBox<CheckedContinuation<Void, Never>?>(nil)
+        let cancelled = TestFlag()
+        var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
+        p.balanced = .prepare
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1.0 / 24, loadBalanced: {
+            try Gen45Balanced { _, backing in
+                await withCheckedContinuation { c in held.update { $0 = c } }
+                if Task.isCancelled { cancelled.set() }
+                return Self.redPrediction(backing)
+            }
+        }, thermalOK: { true })
+        let up = try #require(candidate)
+        Gen45Balanced.preparationQueue.sync {}
+        let input = UncheckedSendable(try TestFrames.nv12(640, 480, y: 16, c: 128))
+        let job = ProbeTestJob { up.upscale(input.value) == nil }
+        try await waitFor { held.value != nil }
+        let release = try #require(held.value)
+        defer { held.update { $0?.resume(); $0 = nil } }
+        let timedOut = try await job.outcome().get()
+        #expect(timedOut && up.didRetireBalanced)
+        #expect(up.delivered == nil)
+        held.update { $0 = nil }; release.resume()
+        try await waitFor { cancelled.isSet }
+        let output = try #require(up.upscale(input.value))
+        #expect(TestFrames.planeRange(output).y == 16...16)
+        #expect(up.delivered?.plan.scaler == .automatic && up.stats.failures == 1)
     }
 
     @Test(.enabled(if: UpscalerGate.mlAvailable))

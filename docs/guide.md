@@ -906,6 +906,7 @@ Everything here is off (or keeps its old behaviour) until you set it. The option
 ```swift
 LoadOptions(upscalesLowResolutionVideo: true)                        // SDR below 1080p, to the display's size
 LoadOptions(upscalesLowResolutionVideo: true, upscaleScaler: .lineArt) // animation only, also takes 1080p and 10-bit SDR
+LoadOptions(upscalesLowResolutionVideo: true, upscaleScaler: .gen45Balanced) // 640x480 SDR up to 30 fps, Core ML model in the app bundle
 LoadOptions(upscalesFullHDVideo: true)                               // SDR 1080p, Lanczos-3 to the display's size
 LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings()) // the same, with libplacebo's ewa_lanczos
 player.$activeUpscale   // UpscaleStatus?: what the stage is doing, nil while none runs
@@ -914,6 +915,8 @@ player.$activeUpscale   // UpscaleStatus?: what the stage is doing, nil while no
 SDR video below 1080p is scaled up to the display's native size (#846). SD (DVD, SD broadcast) runs VideoToolbox super resolution and MetalFX, which clean up its compression damage. 720p runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, which scored far higher there at a tenth of the cost (AE#1229).
 
 `.lineArt` runs a network made for drawn content instead (AE#1039). Set it per title, from the genre or a per-show switch: on live action it looks wrong.
+
+`.gen45Balanced` runs a 2x Core ML model from the app bundle (`gen45_balanced.mlpackage` added to the app target) on eligible square-pixel 640x480 SDR video up to 30 fps, with MetalFX scaling to larger displays. AetherEngine does not include or download weights. Playback starts on the automatic route while the model prepares, and other sources follow their usual routes.
 
 `upscalesFullHDVideo` covers 1080p, which an Apple TV otherwise scales to a 4K display bilinearly. It runs Lanczos-3, which is cheap and keeps visibly more detail. It is a separate switch because it puts most of a library on the software path.
 

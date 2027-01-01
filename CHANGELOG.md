@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Silo fork
 
+- **Opt-in `UpscaleScaler.gen45Balanced` adds 2x Core ML scaling for eligible 640x480 SDR video using a model from the app bundle.** Upscaling stays off by default. Enable it with `upscalesLowResolutionVideo = true`, `upscaleScaler = .gen45Balanced`, and `gen45_balanced.mlpackage` in the app target. AetherEngine does not include or download weights. Eligible sources up to 30 fps fall back to the automatic route on thermal pressure, frame rates above 30 fps, budget overruns, or prediction errors. `aetherctl play --gen45-balanced` exercises the route.
+
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
