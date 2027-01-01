@@ -220,6 +220,14 @@ struct UpscaleRouteDecisionTests {
         #expect(engine.upscaleNativeReturnOwed == engine.loadGeneration)
     }
 
+    @Test @MainActor func disabledStageCannotReopenAForwardOnlyStream() throws {
+        let engine = try AetherEngine()
+        engine.isSourceSeekable = false
+        engine.upscaleNativeReturnOwed = engine.loadGeneration
+        engine.settleOwedUpscaleNativeReturn()
+        #expect(engine.upscaleNativeReturnOwed == nil)
+    }
+
     @Test func disabledStageReturnsOnlyAURLVODSessionItAloneMovedToNative() {
         #expect(AetherEngine.upscaleDisableReturnsToNative(softwareOnlyForUpscale: true, isCustomSource: false, isLive: false))
         #expect(!AetherEngine.upscaleDisableReturnsToNative(softwareOnlyForUpscale: false, isCustomSource: false, isLive: false))

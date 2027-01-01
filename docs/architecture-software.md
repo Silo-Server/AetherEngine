@@ -352,7 +352,7 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 - Frame-budget overruns, errors, timeouts, thermal state above `.nominal`, frame rates above 30 fps, cropped or interlaced frames, and size changes stop `.gen45Balanced`, clear `$activeUpscale` until the next upscaled frame, and return to the automatic route (a size change re-evaluates automatic sizing). Decoded frames that prove to be HDR, non-8-bit, or non-square at 640x480 stop `.gen45Balanced` and pass through unscaled. At stop, the engine checks for a failed last prediction or work still unsettled after 0.5 s, so a host rebuilt for the same item does not start another `.gen45Balanced` model until a fresh load.
 - Three ML failures in a row drop the VideoToolbox pass: MetalFX alone to the same target (AE#957). If the pass never delivered a frame, `MLRefusalMemory` stops offering ML factors for the process. An A12 Apple TV on tvOS 27.2 reports VT super resolution and fails every pass ([measurements](measurements.md#upscale-stage-on-the-a12-ae957)).
 - A further overrun, or three failures in a row of anything else, disables the stage for the session.
-- If only the stage had put a URL VOD session on the software path, the session is then rebuilt on the native path (`upscaleDisableReturnsToNative`).
+- If only the stage had put a seekable URL VOD session on the software path, the session is then rebuilt on the native path (`upscaleDisableReturnsToNative`).
 
 `$activeUpscale` publishes what runs. See [api.md, `upscalesLowResolutionVideo`](api.md#upscaleslowresolutionvideo). To time each plan on a device, [`aetherctl bench`](cli.md#bench) runs the real stage (`UpscaleBenchmarkStage`) for 480p and 720p automatic, 720p MetalFX only, both line-art rungs at 1080p, Lanczos at 1080p, and EWA Lanczos at 1080p, 1916x1036 and 1904x800 (one case per kernel).
 
@@ -420,7 +420,7 @@ A title whose processing gave up earlier in this process (`VideoProcessingFailur
 
 **Budget.** The upscaler's: over a 48-frame window the mean time a frame holds the decoder's thread must stay under 90% of the frame interval. There is no lighter rung, so an overrun, three failures in a row, or a frame carrying HDR10+ disables it for the session. A display applies HDR10+ to the picture it receives, so a mapped picture would be mapped twice.
 
-- If only the processing had put a URL VOD session on the software path, the session is then rebuilt on the native path, by the upscaler's rule (`upscaleDisableReturnsToNative`).
+- If only the processing had put a seekable URL VOD session on the software path, the session is then rebuilt on the native path, by the upscaler's rule (`upscaleDisableReturnsToNative`).
 
 ### Dolby Vision Profile 7 FEL
 

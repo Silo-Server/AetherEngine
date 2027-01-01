@@ -135,7 +135,8 @@ extension AetherEngine {
 
     func settleOwedUpscaleNativeReturn() {
         guard let owed = upscaleNativeReturnOwed else { return }
-        guard owed == loadGeneration else { upscaleNativeReturnOwed = nil; return }
+        // Reopening a forward-only source would restart it at the stream origin.
+        guard owed == loadGeneration, !sourceIsForwardOnly else { upscaleNativeReturnOwed = nil; return }
         guard !loadInFlight, state == .playing || state == .paused else { return }
         upscaleNativeReturnOwed = nil
         let by = nativeReturnOwedBy
