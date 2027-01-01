@@ -55,6 +55,10 @@ final class PipelinedFrameStage: @unchecked Sendable {
     private let deliveryQueue = DispatchQueue(label: "AetherEngine.PipelinedFrameStage.delivery", qos: .userInteractive)
     private let lock = NSLock()
     private var entries: [Entry] = [], delivering = false
+    private let inputQueue: DispatchQueue?
+    private let resetHistory: (@Sendable () -> Void)?
+    private var reorderDepth = SampleBufferRenderer.hardwareDecoderReorderDepth
+    private var pendingInput: [Entry] = []
 
     private final class Entry: @unchecked Sendable {
         let original: CVPixelBuffer, pts: CMTime, hdr10Plus: Data?, generation: UInt64
@@ -64,25 +68,50 @@ final class PipelinedFrameStage: @unchecked Sendable {
         }
     }
 
-    init(depth: Int = defaultDepth, settleTimeout: Double = PipelinedFrameStage.settleTimeout,
+    init(depth: Int = defaultDepth, settleTimeout: Double = PipelinedFrameStage.settleTimeout, ordersInput: Bool = false,
+         resetHistory: (@Sendable () -> Void)? = nil,
          stamp: @escaping @Sendable () -> UInt64 = { 0 }, isCurrent: @escaping @Sendable (UInt64) -> Bool = { _ in true },
          deliver: @escaping DecodedFrameHandler, begin: @escaping (CVPixelBuffer, CMTime, Data?) -> Begun) {
-        self.depth = max(1, depth); self.settleTimeout = settleTimeout
+        self.depth = max(1, depth); self.settleTimeout = settleTimeout; self.resetHistory = resetHistory
+        inputQueue = ordersInput ? DispatchQueue(label: "AetherEngine.PipelinedFrameStage.input", qos: .userInteractive) : nil
         self.deliver = deliver; self.begin = begin; self.stamp = stamp; self.isCurrent = isCurrent
         slots = DispatchSemaphore(value: self.depth)
     }
 
     var frameHandler: DecodedFrameHandler { { [self] b, p, h in submit(b, pts: p, hdr10Plus: h) } }
     var inFlight: Int { lock.withLock { entries.count } }
+    var hasUnsettledWork: Bool { undelivered.wait(timeout: .now()) == .timedOut }
+
+    // Open can fall back to a decoder that already outputs presentation order.
+    // Configure this before feeding any packets, while the handler is still idle.
+    var ordersInput: Bool { inputQueue?.sync { reorderDepth > 0 } ?? false }
+    var usesHistory: Bool { resetHistory != nil }
+    func usePresentationOrderInput() { inputQueue?.sync { reorderDepth = 0 } }
 
     func submit(_ buffer: CVPixelBuffer, pts: CMTime, hdr10Plus: Data?) {
         let generation = stamp()
         guard isCurrent(generation) else { return }
-        let start = DispatchTime.now().uptimeNanoseconds
-        slots.wait(); undelivered.enter()
         let entry = Entry(original: buffer, pts: pts, hdr10Plus: hdr10Plus, generation: generation)
+        guard let inputQueue else { start(entry); return }
+        // A hardware decoder may return B pictures in decode order. Only a temporal
+        // stage needs the renderer's bounded reorder window before GPU submission.
+        inputQueue.sync {
+            guard reorderDepth > 0 else { start(entry); return }
+            guard pts.isNumeric, isCurrent(generation) else { return }
+            if pendingInput.first?.generation != generation { pendingInput.removeAll(keepingCapacity: true) }
+            let i = pendingInput.firstIndex { $0.pts > pts } ?? pendingInput.endIndex
+            pendingInput.insert(entry, at: i)
+            if pendingInput.count > reorderDepth { start(pendingInput.removeFirst()) }
+        }
+    }
+
+    private func start(_ entry: Entry, deadline: DispatchTime = .distantFuture) {
+        let start = DispatchTime.now().uptimeNanoseconds
+        guard slots.wait(timeout: deadline) == .success else { return }
+        guard (deadline == .distantFuture || DispatchTime.now() < deadline), isCurrent(entry.generation) else { slots.signal(); return }
+        undelivered.enter()
         let alone: Bool = lock.withLock { let a = entries.isEmpty && !delivering; entries.append(entry); return a }
-        handle(begin(buffer, pts, hdr10Plus), entry: entry, start: start, inline: alone, allowLater: true)
+        handle(begin(entry.original, entry.pts, entry.hdr10Plus), entry: entry, start: start, inline: alone, allowLater: true)
     }
 
     private func handle(_ step: Begun, entry: Entry, start: UInt64, inline: Bool, allowLater: Bool) {
@@ -104,8 +133,26 @@ final class PipelinedFrameStage: @unchecked Sendable {
         }
     }
 
-    func settle() {
-        if undelivered.wait(timeout: .now() + settleTimeout) == .timedOut {
+    func settle(endOfStream: Bool = false) {
+        let deadline = DispatchTime.now() + settleTimeout
+        if let inputQueue {
+            // Keep backpressure on submitters, but never wait past the deadline for
+            // admission or inline delivery. Reserve the tail before waiting on it.
+            undelivered.enter()
+            inputQueue.async { [self] in
+                defer {
+                    pendingInput.removeAll(keepingCapacity: true)
+                    resetHistory?()
+                    undelivered.leave()
+                }
+                guard endOfStream else { return }
+                for entry in pendingInput {
+                    guard DispatchTime.now() < deadline else { break }
+                    if isCurrent(entry.generation) { start(entry, deadline: deadline) }
+                }
+            }
+        } else { resetHistory?() }
+        if undelivered.wait(timeout: deadline) == .timedOut {
             EngineLog.emitLazy("[FramePipeline] settle: \(inFlight) frame(s) still in flight after \(settleTimeout) s", category: .swPlayback)
         }
     }

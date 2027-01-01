@@ -916,7 +916,7 @@ SDR video below 1080p is scaled up to the display's native size (#846). SD (DVD,
 
 `.lineArt` runs a network made for drawn content instead (AE#1039). Set it per title, from the genre or a per-show switch: on live action it looks wrong.
 
-`.gen45Balanced` runs a 2x Core ML model from the app bundle (`gen45_balanced.mlpackage` added to the app target) on eligible square-pixel 640x480 SDR video up to 30 fps, with MetalFX scaling to larger displays. AetherEngine does not include or download weights. Playback starts on the automatic route while the model prepares, and other sources follow their usual routes.
+`.gen45Balanced` runs a 2x Core ML model from the app bundle (`gen45_balanced.mlpackage` added to the app target) on eligible square-pixel 640x480 SDR video up to 30 fps, with MetalFX scaling to larger displays. AetherEngine does not include or download weights. Playback starts on the automatic route while the model prepares, and other sources follow their usual routes. While `.gen45Balanced` is active, a Metal input filter smooths small luma changes across consecutive frames before scaling while preserving current chroma and local fades, with no extra options.
 
 `upscalesFullHDVideo` covers 1080p, which an Apple TV otherwise scales to a 4K display bilinearly. It runs Lanczos-3, which is cheap and keeps visibly more detail. It is a separate switch because it puts most of a library on the software path.
 

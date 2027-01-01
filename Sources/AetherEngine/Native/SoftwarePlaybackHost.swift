@@ -277,7 +277,7 @@ private final class DemuxContext: @unchecked Sendable {
         }
     }
     func drainEndOfStream(audio: (any SoftwareAudioProducing)?) {
-        videoDecoder.drainForEndOfStream(); videoDecoder.flush(); framePipeline?.settle(); audio?.flush(); renderer.drainReorderBuffer()
+        videoDecoder.drainForEndOfStream(); videoDecoder.flush(); framePipeline?.settle(endOfStream: true); audio?.flush(); renderer.drainReorderBuffer()
     }
 }
 
@@ -1114,15 +1114,22 @@ final class SoftwarePlaybackHost {
         if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *),
            let stage = FrameUpscaler(plan: plan, frameInterval: interval, buildQueue: FrameUpscaler.stageBuildQueue, sizePolicy: upscaleSizePolicy) {
             frameUpscaler = stage
-            return installFramePipeline(handler) { buffer, pts, _ in stage.begin(buffer, pts: pts) }
+            let temporal = plan.balanced == .prepare
+            let reset: (@Sendable () -> Void)? = temporal ? { @Sendable in stage.resetHistory() } : nil
+            return installFramePipeline(handler, ordersInput: temporal && decoder is HardwareVideoDecoder,
+                                        resetHistory: reset) { buffer, pts, _ in
+                stage.begin(buffer, pts: pts)
+            }
         }
         #endif
         return handler
     }
 
-    private func installFramePipeline(_ handler: @escaping DecodedFrameHandler,
+    private func installFramePipeline(_ handler: @escaping DecodedFrameHandler, ordersInput: Bool = false,
+                                      resetHistory: (@Sendable () -> Void)? = nil,
                                       begin: @escaping (CVPixelBuffer, CMTime, Data?) -> PipelinedFrameStage.Begun) -> DecodedFrameHandler {
         let pipeline = PipelinedFrameStage(
+            ordersInput: ordersInput, resetHistory: resetHistory,
             stamp: { [weak self] in self?.decodeGeneration ?? 0 },
             isCurrent: { [weak self] in self?.seekGeneration == $0 },
             deliver: handler, begin: begin)
@@ -1229,7 +1236,6 @@ final class SoftwarePlaybackHost {
         }
 
         let detectedFPS = AetherEngine.detectFrameRate(stream: vStream)
-        renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: usesHardwareVideoDecoder))
         felFrameRate = decodesDualLayer ? (detectedFPS.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 24) : nil
         renderer.setFELLookahead(enabled: decodesDualLayer, frameRate: detectedFPS)
         renderer.setArrivalOrderHandover(frameRate: decodesDualLayer ? detectedFPS : nil)
@@ -1287,7 +1293,7 @@ final class SoftwarePlaybackHost {
                 },
                 stream: vStream, onFrame: onFrame)
             videoDecoder = opened.decoder
-            renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: videoDecoder is HardwareVideoDecoder))
+            if opened.usedFallback { framePipeline?.usePresentationOrderInput() }
             if let reason = opened.preferredFailureDescription {
                 EngineLog.emitLazy("[SWHost] hardware open failed; using libavcodec: \(reason)", category: .swPlayback)
             }
@@ -1295,6 +1301,9 @@ final class SoftwarePlaybackHost {
             try videoDecoder.open(stream: vStream, onFrame: onFrame)
         }
 
+        // If the temporal stage already reordered hardware output, only hold the
+        // renderer's usual one-frame lookahead for the next presentation timestamp.
+        renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: usesHardwareVideoDecoder && framePipeline?.ordersInput != true))
         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in if let self, !self.stripsHDR10Plus { self.onFirstHDR10PlusDetected?() } }
         videoDecoder.onDecodedFormat = { [weak self] in self?.onDecodedVideoFormat?($0) }
         videoDecoder.onA53Captions = { [weak self] in self?.onA53Captions?($0, $1) }
@@ -2172,13 +2181,16 @@ final class SoftwarePlaybackHost {
             if (isVideo || isAudio || altTB != nil), packet.pointee.pts == Int64.min, packet.pointee.dts != Int64.min {
                 packet.pointee.pts = packet.pointee.dts
             }
+            var startsVideoSeam = false
             foldPacketTimestamps(packet, isVideo: isVideo, isAudio: isAudio, alternateAudioTB: altTB,
                                  videoTB: videoTimeBaseSeconds, audioTB: audioTimeBaseSeconds,
-                                 fold: &timelineFold, loggedSeamCount: &loggedSeamCount, route: "reader")
+                                 fold: &timelineFold, loggedSeamCount: &loggedSeamCount, route: "reader",
+                                 onVideoSeam: { startsVideoSeam = true })
 
             func appendToRing(pts: Double, isKeyframe: Bool, isVideo: Bool) {
                 guard let data = packet.pointee.data, packet.pointee.size > 0 else { return }
                 try? ring.append(pts: pts, isKeyframe: isKeyframe, isVideo: isVideo, streamIndex: streamIdx,
+                                 startsVideoSeam: startsVideoSeam,
                                  bytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
                 condition.lock(); condition.broadcast(); condition.unlock()
             }
@@ -2458,6 +2470,12 @@ final class SoftwarePlaybackHost {
                 if !ctx.feederMayRun || feedsSoundAlone() || ctx.seekGeneration != generation || readCursor() != cursor || cursor < ring.seqBounds.first { return true }
             } else if cursor < ctx.audioLookahead.current { advanceCursor(cursor); return true }
 
+            // A reader can be far ahead. End temporal history only when the feeder
+            // reaches the first picture whose timestamp was folded across the seam.
+            if pkt.startsVideoSeam, ctx.framePipeline?.usesHistory == true {
+                guard ctx.seekGeneration == generation, readCursor() == cursor else { return true }
+                ctx.drainEndOfStream(audio: nil)
+            }
             // Read before the checks: a seek in between flushes the decoder, which then refuses this packet.
             let videoEpoch = ctx.videoDecoder.feedEpoch
             guard ctx.seekGeneration == generation, readCursor() == cursor else { return true }

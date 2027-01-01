@@ -2,6 +2,7 @@
 import CoreML
 import CoreVideo
 import Foundation
+import Metal
 
 /// One model per upscaler. Core ML's async prediction API can overlap the two pipeline slots.
 /// Each slot owns both image buffers until its prediction returns, even after a timeout.
@@ -55,6 +56,122 @@ final class Gen45Balanced: @unchecked Sendable {
     }
 
     func inputBuffer() throws -> CVPixelBuffer { try pooledBuffer(inputs) }
+
+    // Operate in source coordinates, before the neural network can turn a tiny compression
+    // change into a different line. Keep previous pixels on the GPU, never a decoder buffer.
+    final class InputFilter: @unchecked Sendable {
+        struct Sample {
+            let index: Int64, generation: UInt64, seconds: Double, interval: Double
+        }
+        private struct Signal: Equatable {
+            let color: UpscaleColorParams
+            let transfer, primaries: String?
+
+            init(_ input: CVPixelBuffer, _ color: UpscaleColorParams) {
+                self.color = color
+                transfer = CVBufferCopyAttachment(input, kCVImageBufferTransferFunctionKey, nil) as? String
+                primaries = CVBufferCopyAttachment(input, kCVImageBufferColorPrimariesKey, nil) as? String
+            }
+        }
+        private static let cache = MetalPipelineCache<MTLComputePipelineState>()
+        private let queue = DispatchQueue(label: "AetherEngine.Gen45Balanced.input", qos: .userInitiated)
+        private let pipeline: MTLComputePipelineState
+        private var history: MTLTexture, next: MTLTexture
+        private var previous: (sample: Sample, signal: Signal)?
+
+        init(device: MTLDevice) throws {
+            pipeline = try Self.cache.resolve(device: device) {
+                let library = try device.makeLibrary(source: UpscaleShaderSource.source + Self.shader, options: nil)
+                guard let fn = library.makeFunction(name: "balancedInput") else { throw MetalStageError("no Balanced input kernel") }
+                return try device.makeComputePipelineState(function: fn)
+            }
+            history = try MetalFrameIO.privateTexture(device, width: width, height: height)
+            next = try MetalFrameIO.privateTexture(device, width: width, height: height)
+        }
+
+        // Only input conversion is serial. A rejected GPU write must never become history
+        // for an already waiting frame. Both Core ML predictions may still be in flight.
+        func submit(_ prepare: @escaping @Sendable (InputFilter) throws -> (Pixel, EncodedGPUWork),
+                    done: @escaping @Sendable (Result<Pixel, Error>) -> Void) {
+            queue.async { [self] in
+                do {
+                    let (pixel, work) = try prepare(self)
+                    _ = try work.commitAndWait()
+                    swap(&history, &next)
+                    done(.success(pixel))
+                } catch {
+                    previous = nil
+                    done(.failure(error))
+                }
+            }
+        }
+
+        func encode(_ sample: Sample, input: CVPixelBuffer, color: UpscaleColorParams, io: MetalFrameIO, command: MTLCommandBuffer,
+                    luma: MTLTexture, chroma: MTLTexture, output: MTLTexture) throws {
+            dispatchPrecondition(condition: .onQueue(queue))
+            guard let enc = command.makeComputeCommandEncoder() else { throw MetalStageError("no encoder") }
+            let signal = Signal(input, color)
+            var params = color, useHistory: UInt32 = 0
+            if let previous, previous.signal == signal, previous.sample.generation == sample.generation,
+               previous.sample.index + 1 == sample.index,
+               abs(sample.seconds - previous.sample.seconds - sample.interval) < sample.interval * 0.5 {
+                useHistory = 1
+            }
+            enc.setBytes(&params, length: MemoryLayout<UpscaleColorParams>.size, index: 0)
+            enc.setBytes(&useHistory, length: MemoryLayout<UInt32>.size, index: 1)
+            io.dispatch(enc, pipeline, textures: [luma, chroma, output, history, next], grid: (width, height))
+            enc.endEncoding()
+            previous = (sample, signal)
+        }
+
+        private static let shader = """
+        kernel void balancedInput(constant UpscaleColorParams &p [[buffer(0)]], constant uint &reuse [[buffer(1)]],
+                texture2d<float, access::read> y [[texture(0)]], texture2d<float, access::sample> uv [[texture(1)]],
+                texture2d<float, access::write> rgb [[texture(2)]], texture2d<float, access::read> history [[texture(3)]],
+                texture2d<float, access::write> next [[texture(4)]], uint2 pos [[thread_position_in_grid]]) {
+            if (pos.x >= y.get_width() || pos.y >= y.get_height()) return;
+            constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+            float2 c = uv.sample(linear, chromaSitingSamplePos(float2(pos), float2(p.sitingX, p.sitingY))).rg;
+            float raw = y.read(pos).r;
+            float3 value = float3(raw, c);
+            // The fourth half-float stores the exact 8-bit code and the direction
+            // of its last step. Quarter levels are exact over the whole 0...255 range.
+            float code = round(raw * 255.0f), direction = 0.0f;
+            if (reuse != 0) {
+                float4 center = history.read(pos);
+                float3 old = center.rgb;
+                float step = code - round(center.a);
+                direction = sign(step);
+                float change = 0.0f;
+                bool reversing = false;
+                uint matching = 0;
+                for (int j = -1; j <= 1; ++j) {
+                    for (int i = -1; i <= 1; ++i) {
+                        uint2 q = uint2(clamp(int2(pos) + int2(i, j), int2(0), int2(y.get_width(), y.get_height()) - 1));
+                        float now = y.read(q).r * 255.0f;
+                        float4 prior = history.read(q);
+                        change += abs(now - prior.r);
+                        float d = round(now) - round(prior.a);
+                        float previousDirection = prior.a - round(prior.a);
+                        reversing = reversing || d * step < 0.0f || d * previousDirection < 0.0f;
+                        matching += uint(d * step > 0.0f);
+                    }
+                }
+                // Neighbours can fade at different rates. Follow a coherent change
+                // supported by two neighbours unless a changing pixel just reversed.
+                bool fading = !reversing && matching >= 3;
+                float3 delta = abs(value * 255.0f - old);
+                float stable = 1.0f - smoothstep(6.0f, 15.0f, change / 9.0f);
+                stable *= 1.0f - smoothstep(12.0f, 28.0f, delta.x);
+                stable *= 1.0f - smoothstep(5.0f, 15.0f, max(delta.y, delta.z));
+                // Use chroma as a motion cue, but keep the current colour through hue changes.
+                if (!fading && delta.x > 0.01f) value.x = mix(value.x, old.x / 255.0f, 0.8f * stable);
+            }
+            next.write(float4(value * 255.0f, code + direction * 0.25f), pos);
+            rgb.write(float4(decodeNV12(value.x, value.yz, p), 1.0f), pos);
+        }
+        """
+    }
 
     func start(_ rgb: CVPixelBuffer, timeout: Double, times: FrameUpscaler.StageTimes, done: @escaping Completion) {
         let request = Request(done), input = Pixel(rgb), start = DispatchTime.now().uptimeNanoseconds

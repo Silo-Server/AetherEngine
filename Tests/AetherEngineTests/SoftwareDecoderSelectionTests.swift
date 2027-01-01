@@ -10,6 +10,18 @@ import AetherLibavcodec
 @Suite("SoftwarePlaybackHost decoder selection")
 struct SoftwareDecoderSelectionTests {
 
+    @MainActor @Test(.timeLimit(.minutes(3)))
+    func balancedHEVCKeepsHardwareSessionRecovery() throws {
+        let host = SoftwarePlaybackHost()
+        let source = SourceGeometry(width: 640, height: 480, sarNum: 1, sarDen: 1)
+        let plan = try #require(UpscaleRouteDecision.makePlan(
+            source: source, display: CGSize(width: 1920, height: 1080), mlScaleFactors: { _, _ in [2] }))
+        host.upscalePlan = plan
+        #expect(host.selectVideoDecoder(codecID: AV_CODEC_ID_HEVC, canHardwareDecode: true, dvProfile: nil) is HardwareVideoDecoder)
+        host.upscalePlan?.balanced = .prepare
+        #expect(host.selectVideoDecoder(codecID: AV_CODEC_ID_HEVC, canHardwareDecode: true, dvProfile: nil) is HardwareVideoDecoder)
+    }
+
     @MainActor
     @Test("P7 FEL with default options keeps the base layer on HardwareVideoDecoder: dual-layer is opt-in")
     func felDefaultIsOptIn() {

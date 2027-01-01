@@ -19,6 +19,14 @@ private enum UpscalerGate {
     /// refuse some sessions ("Fail to create effect configuration" for 2x at 720p), so building decides.
     static let mlStageBuilds = canBuildMLStage(width: 1280, height: 720, factor: 1.5)
     static let balancedStartupBuilds = canBuildMLStage(width: 640, height: 480, factor: 2)
+    static let balancedFallbackBuilds: Bool = {
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), gpuAvailable,
+              let plan = UpscaleRouteDecision.makePlan(
+                  source: SourceGeometry(width: 640, height: 480, sarNum: 1, sarDen: 1),
+                  display: CGSize(width: 1280, height: 960), mlScaleFactors: { _, _ in [] })
+        else { return false }
+        return FrameUpscaler(plan: plan, frameInterval: 1.0 / 24) != nil
+    }()
 
     private static func canBuildMLStage(width: Int, height: Int, factor: Float) -> Bool {
         guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), gpuAvailable,
@@ -83,7 +91,7 @@ struct FrameUpscalerTests {
         return backing
     }
 
-    @Test(arguments: [false, true])
+    @Test(.enabled(if: UpscalerGate.balancedFallbackBuilds), arguments: [false, true])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func balancedReplacesEveryPixelThenFallsBackOnHeatOrFailure(heat: Bool) throws {
         let hot = TestFlag(), fail = TestFlag()
@@ -119,7 +127,88 @@ struct FrameUpscalerTests {
         #expect(up.stats.failures == (heat ? 0 : 1))
     }
 
-    @Test
+    @Test(.enabled(if: UpscalerGate.balancedFallbackBuilds))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func balancedSteadiesTextureWithoutTrailingMotionOrCarryingAcrossASeek() async throws {
+        let samples = ProbeTestBox<[[Int]]>([])
+        var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
+        p.balanced = .prepare
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1.0 / 24, loadBalanced: {
+            try Gen45Balanced { input, backing in
+                CVPixelBufferLockBaseAddress(input, .readOnly)
+                let row = CVPixelBufferGetBaseAddress(input)!.advanced(by: 80 * CVPixelBufferGetBytesPerRow(input))
+                    .assumingMemoryBound(to: UInt8.self)
+                samples.update { $0.append([400, 50, 250, 251, 200, 150, 100, 220, 230, 240, 175].map { Int(row[$0 * 4]) }) }
+                CVPixelBufferUnlockBaseAddress(input, .readOnly)
+                return Self.redPrediction(backing)
+            }
+        }, thermalOK: { true })
+        let up = try #require(candidate)
+        Gen45Balanced.preparationQueue.sync {}
+        let frames = FrameLog()
+        let pipeline = PipelinedFrameStage(resetHistory: { up.resetHistory() },
+            deliver: { buffer, pts, _ in frames.add(pts.value, width: CVPixelBufferGetWidth(buffer)) },
+            begin: { buffer, pts, _ in up.begin(buffer, pts: pts) })
+        // The first three pictures have alternating noise. Pixel 250 is beside a moving
+        // boundary, while pixel 50 is in a stationary patch with the same source values.
+        let ticks: [Int64] = [0, 1, 2, 3, 4, 5, 120]
+        let inputs = try zip(ticks, [0, 6, -6, 6, 0, -6, 6]).enumerated().map { n, pair in
+            let (tick, noise) = pair
+            let input = try TestFrames.nv12(640, 480, c: 128)
+            TestFrames.paintLuma(input) { x, y in
+                if x > 350 { return UInt8(30 + n * 32) } // identifies an out-of-order prediction
+                if x > 250 { return tick == 1 ? 210 : 36 }
+                if (236...244).contains(x) {
+                    let variation = n > 0 && !y.isMultiple(of: 2) ? 1 : 0
+                    return UInt8(32 + ((240...241).contains(x) ? n * 10 + variation : 0))
+                }
+                // The background of a fading stroke can stay at the same code for two frames.
+                if (226...234).contains(x) { return UInt8(185 - ((230...231).contains(x) ? n * 10 : n / 2)) }
+                if (216...224).contains(x) { return UInt8(16 + n * ((220...221).contains(x) ? 10 : 1)) }
+                if (190...210).contains(x) { return UInt8(96 + n * 8) } // a smooth fade
+                if (170...180).contains(x) { return n.isMultiple(of: 2) ? 100 : 106 }
+                if (140...160).contains(x) { return UInt8(70 + n * 7 / 2) }
+                if (90...110).contains(x) { return 130 }
+                return UInt8((x.isMultiple(of: 2) ? 100 : 160) + ((x + y).isMultiple(of: 2) ? noise : -noise))
+            }
+            CVPixelBufferLockBaseAddress(input, [])
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(input, 1)
+            let uv = CVPixelBufferGetBaseAddressOfPlane(input, 1)!.assumingMemoryBound(to: UInt8.self)
+            for y in 36...44 { for x in 46...54 { uv[y * stride + x * 2] = UInt8(112 + n * 8) } }
+            for y in 36...44 { uv[y * stride + 240] = UInt8(128 - n * 5) }
+            CVBufferSetAttachment(input, kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocation_Left, .shouldPropagate)
+            CVPixelBufferUnlockBaseAddress(input, [])
+            if tick >= 4 { CVBufferSetAttachment(input, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate) }
+            if tick >= 5 { CVBufferSetAttachment(input, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_SMPTE_C, .shouldPropagate) }
+            return UncheckedSendable(input)
+        }
+        Thread.detachNewThread {
+            for (tick, input) in zip(ticks, inputs) {
+                if tick == 3 { pipeline.settle() }
+                pipeline.submit(input.value, pts: CMTime(value: tick, timescale: 24), hdr10Plus: nil)
+            }
+        }
+        try await waitFor { frames.pts.count == ticks.count }
+        #expect(frames.pts == ticks && frames.widths.allSatisfy { $0 == 1280 })
+        let values = samples.value.sorted { $0[0] < $1[0] }
+        try #require(values.count == ticks.count)
+        #expect(values[1...2].allSatisfy { abs($0[1] - values[0][1]) <= 3 })
+        #expect(values[1][2] >= 104 && values[2][2] <= 92)
+        #expect(values[0][3] == values[2][3] && values[1][3] > 220)
+        #expect((1...2).allSatisfy { (8...10).contains(values[$0][4] - values[$0 - 1][4]) })
+        #expect((1...2).allSatisfy { (3...5).contains(values[$0][5] - values[$0 - 1][5]) })
+        #expect((1...2).allSatisfy { (16...18).contains(values[$0][6] - values[$0 - 1][6]) })
+        #expect((1...2).allSatisfy { (11...12).contains(values[$0][7] - values[$0 - 1][7]) })
+        #expect((1...2).allSatisfy { (11...12).contains(values[$0 - 1][8] - values[$0][8]) })
+        // Increasing luma and decreasing Cb nearly cancel in blue. A luma lag reverses the fade.
+        #expect((1...2).allSatisfy { (0...2).contains(values[$0][9] - values[$0 - 1][9]) })
+        // A patch that changes together but immediately reverses is flicker, not a continuing fade.
+        #expect(abs(values[1][10] - values[2][10]) <= 2)
+        // A seek to an adjacent PTS, transfer and primaries changes and a timestamp gap each reset the history.
+        #expect(values[3...].map { $0[1] } == [105, 98, 91, 105])
+    }
+
+    @Test(.enabled(if: UpscalerGate.balancedFallbackBuilds))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func missingBalancedModelStillDeliversAutomaticFrames() throws {
         var p = try plan(640, 480, display: CGSize(width: 1920, height: 1080), ml: [])
@@ -133,7 +222,7 @@ struct FrameUpscalerTests {
         #expect(!up.isDisabled && up.stats.failures == 0)
     }
 
-    @Test(arguments: ["nonSquare", "pq", "hlg", "tenBit"])
+    @Test(.enabled(if: UpscalerGate.balancedFallbackBuilds), arguments: ["nonSquare", "pq", "hlg", "tenBit", "hdTenBit"])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func decodedMetadataOverridesTheBalancedProbe(_ change: String) throws {
         var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
@@ -147,8 +236,9 @@ struct FrameUpscalerTests {
         _ = try #require(up.upscale(square))
         #expect(up.delivered?.plan.scaler == .gen45Balanced)
         let changed: CVPixelBuffer
-        if change == "tenBit" {
-            changed = try TestFrames.buffer(640, 480, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        if change == "tenBit" || change == "hdTenBit" {
+            let hd = change == "hdTenBit"
+            changed = try TestFrames.buffer(hd ? 1280 : 640, hd ? 720 : 480, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
         } else if change == "nonSquare" {
             changed = try TestFrames.nv12(640, 480, par: (4, 3))
         } else {
@@ -173,7 +263,7 @@ struct FrameUpscalerTests {
         #expect(up.delivered?.plan.scaler == .automatic && !up.isDisabled)
     }
 
-    @Test(.enabled(if: UpscalerGate.balancedStartupBuilds))
+    @Test(.enabled(if: UpscalerGate.balancedStartupBuilds && UpscalerGate.balancedFallbackBuilds))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func videoToolboxRefusalDuringPreparationStillAllowsBalanced() throws {
         defer { FrameUpscaler.resetMLRefusalMemoryForTesting() }
@@ -196,14 +286,14 @@ struct FrameUpscalerTests {
         #expect(up.delivered?.plan.scaler == .gen45Balanced && !up.isDegraded)
     }
 
-    @Test
+    @Test(.enabled(if: UpscalerGate.balancedFallbackBuilds), arguments: [4.0, 24.0])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func stalledPredictionReleasesItsSlotAndCannotReactivateBalanced() async throws {
+    func stalledPredictionReleasesItsSlotAndCannotReactivateBalanced(fps: Double) async throws {
         let held = ProbeTestBox<CheckedContinuation<Void, Never>?>(nil)
         let cancelled = TestFlag()
         var p = try plan(640, 480, display: CGSize(width: 1280, height: 960), ml: [])
         p.balanced = .prepare
-        let candidate = FrameUpscaler(plan: p, frameInterval: 1.0 / 24, loadBalanced: {
+        let candidate = FrameUpscaler(plan: p, frameInterval: 1.0 / fps, loadBalanced: {
             try Gen45Balanced { _, backing in
                 await withCheckedContinuation { c in held.update { $0 = c } }
                 if Task.isCancelled { cancelled.set() }
@@ -213,12 +303,22 @@ struct FrameUpscalerTests {
         let up = try #require(candidate)
         Gen45Balanced.preparationQueue.sync {}
         let input = UncheckedSendable(try TestFrames.nv12(640, 480, y: 16, c: 128))
-        let job = ProbeTestJob { up.upscale(input.value) == nil }
+        let frames = FrameLog()
+        let pipeline = PipelinedFrameStage(deliver: { frame, pts, _ in frames.add(pts.value, width: CVPixelBufferGetWidth(frame)) },
+            begin: { buffer, pts, _ in up.begin(buffer, pts: pts) })
+        let job = ProbeTestJob {
+            pipeline.submit(input.value, pts: .zero, hdr10Plus: nil)
+            pipeline.settle()
+        }
         try await waitFor { held.value != nil }
         let release = try #require(held.value)
         defer { held.update { $0?.resume(); $0 = nil } }
-        let timedOut = try await job.outcome().get()
-        #expect(timedOut && up.didRetireBalanced)
+        try await job.outcome().get()
+        // A host rebuild must stay off Balanced even when the frame deadline
+        // extends beyond the pipeline's settlement deadline.
+        #expect(up.shouldRetireBalancedOnRebuild(after: pipeline))
+        try await waitFor { frames.widths == [640] }
+        #expect(up.didRetireBalanced && up.stats.failures == 1)
         #expect(up.delivered == nil)
         held.update { $0 = nil }; release.resume()
         try await waitFor { cancelled.isSet }

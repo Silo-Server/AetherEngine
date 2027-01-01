@@ -61,7 +61,10 @@ private protocol StillIndexItem { var pts: Double { get }; var isKeyframe: Bool 
 /// Keyframe-indexed disk-spooled DVR ring buffer (PERF-101 / SEG-106 / VPERF-101 / SEG-105).
 /// Lock order: `writeLock` (disk appends) -> `state` (in-memory index/chunks/read handles).
 final class PacketRingBuffer: @unchecked Sendable {
-    struct Packet { let pts: Double; let isKeyframe: Bool; let isVideo: Bool; let bytes: Data; var streamIndex: Int32 = -1 }
+    struct Packet {
+        let pts: Double, isKeyframe: Bool, isVideo: Bool, bytes: Data
+        var streamIndex: Int32 = -1, startsVideoSeam = false
+    }
     typealias WriteAll = @Sendable (_ fd: Int32, _ bytes: UnsafeRawBufferPointer, _ offset: off_t) throws -> Void
     enum Failure: Error, Equatable { case closed, packetTooLarge, capacityExceeded }
     static let minimumLiveByteBudget = 64 << 20
@@ -71,7 +74,7 @@ final class PacketRingBuffer: @unchecked Sendable {
     /// Flat 24-byte index record (pinned by `MemoryLayout<Entry>.stride == 24` tests).
     struct Entry: StillIndexItem {
         let pts: Double, offset: UInt32, length: UInt32, chunk: UInt32, flags: UInt8, stream: Int16
-        static let keyframeFlag: UInt8 = 1, videoFlag: UInt8 = 2
+        static let keyframeFlag: UInt8 = 1, videoFlag: UInt8 = 2, videoSeamFlag: UInt8 = 4
         var isKeyframe: Bool { flags & Self.keyframeFlag != 0 }
         var isVideo: Bool { flags & Self.videoFlag != 0 }
     }
@@ -176,11 +179,11 @@ final class PacketRingBuffer: @unchecked Sendable {
             if marker >= 0 { Darwin.close(marker) }
         }
     }
-    func append(pts: Double, isKeyframe: Bool, isVideo: Bool, streamIndex: Int32 = -1, bytes: Data) throws {
-        try bytes.withUnsafeBytes { try append(pts: pts, isKeyframe: isKeyframe, isVideo: isVideo, streamIndex: streamIndex, bytes: $0) }
+    func append(pts: Double, isKeyframe: Bool, isVideo: Bool, streamIndex: Int32 = -1, startsVideoSeam: Bool = false, bytes: Data) throws {
+        try bytes.withUnsafeBytes { try append(pts: pts, isKeyframe: isKeyframe, isVideo: isVideo, streamIndex: streamIndex, startsVideoSeam: startsVideoSeam, bytes: $0) }
     }
 
-    func append(pts: Double, isKeyframe: Bool, isVideo: Bool, streamIndex: Int32 = -1, bytes: UnsafeRawBufferPointer) throws {
+    func append(pts: Double, isKeyframe: Bool, isVideo: Bool, streamIndex: Int32 = -1, startsVideoSeam: Bool = false, bytes: UnsafeRawBufferPointer) throws {
         guard bytes.count <= Int(UInt32.max / 2) else { throw Failure.packetTooLarge }
         writeLock.lock(); defer { writeLock.unlock() }
         let limits = strictRetention ? retentionPolicy.snapshot : nil
@@ -213,6 +216,7 @@ final class PacketRingBuffer: @unchecked Sendable {
         }
         tailOffset = placement.offset + bytes.count
         let flags: UInt8 = (isKeyframe ? Entry.keyframeFlag : 0) | (isVideo ? Entry.videoFlag : 0)
+            | (isVideo && startsVideoSeam ? Entry.videoSeamFlag : 0)
         let entry = Entry(pts: pts, offset: UInt32(placement.offset), length: UInt32(bytes.count),
                           chunk: placement.chunk, flags: flags, stream: Int16(clamping: streamIndex < 0 ? -1 : streamIndex))
         let evictWindow = limits?.windowSeconds ?? (strictRetention && limits != nil ? playbackCushionSeconds : windowSeconds)
@@ -358,7 +362,8 @@ final class PacketRingBuffer: @unchecked Sendable {
     private func readPacket(for entry: Entry, handle: inout ChunkHandle?) -> Packet? {
         if handle?.id != entry.chunk { handle = state.withLockUnchecked { $0.cachedReadHandle(entry.chunk) } ?? openReadHandle(entry.chunk) }
         guard let fd = handle?.fd, let bytes = Self.read(fd, offset: entry.offset, length: entry.length) else { return nil }
-        return Packet(pts: entry.pts, isKeyframe: entry.isKeyframe, isVideo: entry.isVideo, bytes: bytes, streamIndex: Int32(entry.stream))
+        return Packet(pts: entry.pts, isKeyframe: entry.isKeyframe, isVideo: entry.isVideo, bytes: bytes,
+                      streamIndex: Int32(entry.stream), startsVideoSeam: entry.flags & Entry.videoSeamFlag != 0)
     }
     private func writeLocked(_ bytes: UnsafeRawBufferPointer) throws -> (chunk: UInt32, offset: Int) {
         if tail == nil || (tailOffset > 0 && tailOffset + bytes.count > chunkTargetBytes) { try rollChunkLocked() }
