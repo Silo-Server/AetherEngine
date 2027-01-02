@@ -136,7 +136,7 @@ struct EAC3JOCObjectsProbeTests {
     /// repeated until the probe has to decide.
     @Test("objects on any one speaker keep Atmos",
           .enabled(if: FileManager.default.fileExists(atPath: EAC3JOCObjectsProbeTests.channelVoices.path)),
-          .timeLimit(.minutes(3)))
+          .timeLimit(.minutes(3)), .offCooperativePool)
     func everySpeakerCounts() async throws {
         await AtmosDecoderPrimer.shared.ensurePrimed()
         let frames = try Self.eac3Frames(of: Self.channelVoices)

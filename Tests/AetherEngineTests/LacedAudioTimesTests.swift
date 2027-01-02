@@ -7,7 +7,7 @@ import AetherLibavutil
 /// AE#1366: MakeMKV packs 16 TrueHD units of 0.833 ms into one Matroska block, and only the first keeps a time.
 /// The producer makes up the others in whole milliseconds, 20 % too fast, and the bridge took the lead that built
 /// up for lost audio. The units have to be TrueHD: FFmpeg works out the times of laced PCM itself.
-@Suite("Audio laced into one Matroska block", .timeLimit(.minutes(3)))
+@Suite("Audio laced into one Matroska block", .timeLimit(.minutes(3)), .offCooperativePool)
 struct LacedAudioTimesTests {
     private static let unitSamples = 40, unitsPerBlock = 16, seconds = 5
     private static var blocks: Int { seconds * 48_000 / (unitSamples * unitsPerBlock) }
