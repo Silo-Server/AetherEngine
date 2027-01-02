@@ -277,13 +277,14 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private let restartHandler: ((Int) -> Void)?, continuousFoldHandler: ((Int) -> Void)?
     private let unrecoverableGapHandler: ((Int) -> Void)?, restartActivity: (() -> Bool)?
     private let sourceFirstDataSeconds: (() -> Double?)?
-    private let activeProducerBase: (() -> Int?)?, producerFinished: (() -> Bool)?, sourceBytesFetched: (() -> Int64)?
+    private let activeProducerBase: (() -> Int?)?, activeWriteFront: (() -> Int)?, producerFinished: (() -> Bool)?, sourceBytesFetched: (() -> Int64)?
     private let decidesForwardWaitByMarchRate: Bool; let segmentsStartOnRandomAccess: Bool
 
     private var _marchRateSettleSeconds: TimeInterval; private let marchRateBurstWindowSeconds: TimeInterval
     private var _lastJump: (index: Int, time: Double)? = nil, _marchTracker = MarchRateTracker()
     private var _marchStoreCount = 0, _marchRevisitDecisions = 0, _lastRestartCostSeconds: Double? = nil
     private var _targetBeforeChange = -1, _forwardMissIndex = Int.min, _forwardMissFront = Int.min, _lastRestartIndex = 0
+    private var _restartSerial: UInt64 = 0
 
     private let repositionWaitSlice: TimeInterval, sparseHoleWaitSlice: TimeInterval
     private let repositionRideCapSeconds: TimeInterval, forwardBackpressureWaitSeconds: TimeInterval
@@ -349,7 +350,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
          blockingReloadOverride: Bool? = nil, liveCadencePolicy: LiveCadencePolicy? = nil,
          restartHandler: ((Int) -> Void)? = nil, continuousFoldHandler: ((Int) -> Void)? = nil,
          unrecoverableGapHandler: ((Int) -> Void)? = nil, restartActivity: (() -> Bool)? = nil,
-         activeProducerBase: (() -> Int?)? = nil, producerFinished: (() -> Bool)? = nil,
+         activeProducerBase: (() -> Int?)? = nil, activeWriteFront: (() -> Int)? = nil, producerFinished: (() -> Bool)? = nil,
          sourceBytesFetched: (() -> Int64)? = nil, sourceFirstDataSeconds: (() -> Double?)? = nil, decidesForwardWaitByMarchRate: Bool = true,
          segmentsStartOnRandomAccess: Bool = false, marchRateSettleSeconds: TimeInterval = 0.7,
          marchRateBurstWindowSeconds: TimeInterval = 1.5, initialRestartIndex: Int = 0,
@@ -378,7 +379,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.jocObjectsProbe = jocObjectsProbe; self.videoLayout = videoLayout
         self.restartHandler = restartHandler; self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler; self.restartActivity = restartActivity
-        self.activeProducerBase = activeProducerBase; self.producerFinished = producerFinished
+        self.activeProducerBase = activeProducerBase; self.activeWriteFront = activeWriteFront; self.producerFinished = producerFinished
         self.sourceBytesFetched = sourceBytesFetched; self.sourceFirstDataSeconds = sourceFirstDataSeconds; self.decidesForwardWaitByMarchRate = decidesForwardWaitByMarchRate
         self.segmentsStartOnRandomAccess = segmentsStartOnRandomAccess
         self._marchRateSettleSeconds = marchRateSettleSeconds; self.marchRateBurstWindowSeconds = marchRateBurstWindowSeconds
@@ -882,15 +883,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
 
         let range = cache.indexRange()
-        let highWater = cache.highestStoredIndex
-        switch classifyServeMiss(index: index, range: range, highWater: highWater) {
+        let highWater = writeFront, serial = restartSerial
+        switch classifyServeMiss(index: index, range: range, highWater: highWater, serial: serial) {
         case .immediate(let source):
             return logServed(index: index, source: source, totalStart: totalStart, restarted: false)
         case .restart(let marchProvenDead, let marchTooSlow):
             if let restart = restartHandler {
                 let source = runRepositionLoop(index: index, range: range, highWater: highWater,
                                                marchProvenDead: marchProvenDead, marchTooSlow: marchTooSlow,
-                                               restart: restart)
+                                               serial: serial, restart: restart)
                 return logServed(index: index, source: source, totalStart: totalStart, restarted: true)
             }
             let source = cache.fetchSource(index: index, timeout: forwardBackpressureWaitSeconds,
@@ -900,14 +901,14 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             let source = cache.fetchSource(index: index, timeout: forwardBackpressureWaitSeconds,
                                            progressive: fetchesProgressively)
             if tookForwardWait {
-                if source == nil { recordForwardWaitMiss(index: index, front: activeMarchFront) }
+                if source == nil { recordForwardWaitMiss(index: index, front: activeMarchFront, serial: serial) }
                 else { clearForwardWaitMiss() }
             }
             return logServed(index: index, source: source, totalStart: totalStart, restarted: false)
         }
     }
 
-    private func classifyServeMiss(index: Int, range: (Int, Int)?, highWater: Int) -> ServeMissOutcome {
+    private func classifyServeMiss(index: Int, range: (Int, Int)?, highWater: Int, serial: UInt64) -> ServeMissOutcome {
         let staleBelowProducer = index < lastRestartIndex - 2
         let producerPassedAndPruned = highWater > index && (range.map { index < $0.0 || index > $0.1 } ?? true)
         if staleBelowProducer || producerPassedAndPruned {
@@ -982,7 +983,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     case .restart:
                         marchTooSlow = true
                     case .timedOut:
-                        recordForwardWaitMiss(index: index, front: activeMarchFront)
+                        recordForwardWaitMiss(index: index, front: activeMarchFront, serial: serial)
                         return .immediate(nil)
                     case .closed:
                         return .immediate(nil)
@@ -997,7 +998,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     }
 
     private func runRepositionLoop(index: Int, range: (Int, Int)?, highWater: Int,
-                                   marchProvenDead: Bool, marchTooSlow: Bool,
+                                   marchProvenDead: Bool, marchTooSlow: Bool, serial: UInt64,
                                    restart: (Int) -> Void) -> SegmentSource? {
         let rideDeadline = DispatchTime.now() + repositionRideCapSeconds
         var attempt = 0
@@ -1007,7 +1008,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             if restartActivity?() == true {
                 if DispatchTime.now() > rideDeadline { break }
             } else {
-                let producerCovers = !marchProvenDead && !marchTooSlow && activeProducerCovers(index)
+                // What the request found out about a producer says nothing about the one that replaced it.
+                let judged = (marchProvenDead || marchTooSlow) && restartSerial == serial
+                let producerCovers = !judged && activeProducerCovers(index)
                 let isLatestTarget = cache.targetIndex == index
                 let orphanBackstop = attempt == Self.repositionMaxWaits - 1
                     && !firedThisCall && !producerCovers && isLatestTarget
@@ -1016,7 +1019,6 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                         "[HLSVideoEngine] seg\(index): out-of-range fetch (cache.range=\(range.map { "\($0.0)..\($0.1)" } ?? "empty") highWater=\(highWater) attempt=\(attempt + 1)/\(Self.repositionMaxWaits)), restarting producer",
                         category: .session)
                     lastRestartIndex = index
-                    clearForwardWaitMiss()
                     firedAt = DispatchTime.now()
                     noteRestartReason(index)
                     restart(index)
@@ -1042,7 +1044,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         producerFinished || (lastMissIndex == index && lastMissFront == marchFront)
     }
 
-    private func recordForwardWaitMiss(index: Int, front: Int) { withState { () -> Void in _forwardMissIndex = index; _forwardMissFront = front } }
+    /// `serial` is from before the wait: a producer that took over during it did not miss anything yet.
+    private func recordForwardWaitMiss(index: Int, front: Int, serial: UInt64) {
+        withState { () -> Void in if _restartSerial == serial { _forwardMissIndex = index; _forwardMissFront = front } }
+    }
     private func clearForwardWaitMiss() { withState { () -> Void in _forwardMissIndex = .min; _forwardMissFront = .min } }
 
     // MARK: - March Rate Policy
@@ -1150,7 +1155,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             return .stock
         }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
-        let highWater = cache.highestStoredIndex, parkedSinceStore = cache.parkedSinceLastStore, restartIndex = lastRestartIndex
+        let highWater = writeFront, parkedSinceStore = cache.parkedSinceLastStore, restartIndex = lastRestartIndex
         let (estimate, lastStore, measuredCost): ((rate: Double, source: MarchRateTracker.Source)?, MarchRateTracker.Sample?, Double?) = withState {
             (_marchTracker.estimate(activeAnchor: restartIndex), _marchTracker.lastSample, _lastRestartCostSeconds)
         }
@@ -1188,12 +1193,22 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     static func residentBackwardTargetKeepsProducer(index: Int, residentFrontier: Int, activeMarchFront: Int, prefetchDepth: Int) -> Bool {
         residentFrontier >= activeMarchFront || residentFrontier - index >= prefetchDepth
     }
+    /// The producer at `index` takes over from here. Only the session knows this moment: a restart asked for may be
+    /// queued behind another one or dropped, and a revive is not asked for here at all (AE#1494).
+    func producerRestarts(at index: Int) {
+        withState { _restartSerial &+= 1; _lastRestartIndex = index; _forwardMissIndex = .min; _forwardMissFront = .min }
+    }
+    private var restartSerial: UInt64 { withState { _restartSerial } }
     private func activeProducerCovers(_ index: Int) -> Bool {
-        activeProducerBase?().map { Self.producerMarchCovers(index: index, base: $0, front: activeMarchFront) } ?? false
+        activeProducerBase?().map { Self.producerMarchCovers(index: index, base: $0, front: writeFront) } ?? false
     }
     static func producerMarchCovers(index: Int, base: Int, front: Int) -> Bool { base <= index && index <= max(base, front) + forwardWaitWindow }
-    private var activeMarchFront: Int { max(cache.highestStoredIndex, lastRestartIndex) }
-    func activeMarchCovers(_ index: Int) -> Bool { index >= lastRestartIndex && index <= activeMarchFront + Self.forwardWaitWindow }
+    /// How far the running producer itself has written. The cache's mark also counts what others stored, and protects it.
+    private var writeFront: Int { activeWriteFront?() ?? cache.highestStoredIndex }
+    /// `lastRestartIndex` can name a restart that is still queued.
+    private var marchBase: Int { activeProducerBase?() ?? lastRestartIndex }
+    private var activeMarchFront: Int { max(writeFront, marchBase) }
+    func activeMarchCovers(_ index: Int) -> Bool { Self.producerMarchCovers(index: index, base: marchBase, front: writeFront) }
     private var currentSegmentCount: Int { isLive ? withState { segments.count } : segments.count }
     var segmentCount: Int { currentSegmentCount }
 

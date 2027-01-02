@@ -1495,6 +1495,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             unrecoverableGapHandler: isLiveSession ? nil : { [weak self] _ in self?.surfaceVODSourceFailure(FFmpegErr.eio, "Source segment could not be produced") },
             restartActivity: isLiveSession ? nil : { [weak self] in self?.restartInFlight ?? false },
             activeProducerBase: isLiveSession ? nil : { [weak self] in self?.currentProducerBaseIndex },
+            activeWriteFront: isLiveSession ? nil : { [weak self] in self?.producer?.epochHighestCaptured ?? .min },
             producerFinished: isLiveSession ? nil : { [weak self] in self?.currentProducerFinished ?? false },
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in self?.demuxerBytesFetched ?? 0 },
             sourceFirstDataSeconds: isLiveSession ? nil : { [weak self] in self?.demuxerFirstDataSeconds },
@@ -2616,6 +2617,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             if let freshDemuxer { unregisterRestartReopenDemuxer(freshDemuxer); freshDemuxer.close() }
             EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(idx) failed: \(error)", category: .session); return
         }
+        // Before the new pump writes, and after the old one is done.
+        provider?.producerRestarts(at: idx)
         let installed = withSession { s -> Bool in
             if let freshDemuxer, s.restartReopenDemuxer === freshDemuxer { s.restartReopenDemuxer = nil }
             guard s.sessionEpoch == prep.epoch else { return false }
