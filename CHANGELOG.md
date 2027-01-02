@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Silo fork
 
+- **TrueHD sound stays on time after a seek, and VC-1 and live broadcasts decode more cleanly.** FFmpeg now comes from
+  FFmpegBuild-SPM 4.5.0. TrueHD tracks could play up to a tenth of a second early after a seek or resume. Live
+  channels with interactive TV data streams open without waiting on them, and VC-1 on Apple Silicon loses the black
+  specks in bright areas. GPU deinterlacing sends both fields together and improves `deinterlaceDecomb` on moving text.
+  The bundle also brings dav1d 1.6.0, faster software decoding on Intel Macs and software H.266 (VVC) decoding.
+  [libzvbi 0.2.47](https://github.com/superuser404notfound/FFmpegBuild/releases/tag/4.5.0) fixes two out-of-bounds
+  writes, both with bytes that come from the broadcast. SwiftPM downloads one release's frameworks. Hosts that also
+  list `FFmpegBuild` directly need to switch that dependency to `FFmpegBuild-SPM`.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
