@@ -318,7 +318,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     var sequentialStartupComfort: TimeInterval = VideoSegmentProvider.sequentialStartupComfortSeconds
     private var targetDeclaredByURLPath: Int? = nil, _progressiveChunkCount: UInt64 = 0, _mediaFetchCount: UInt64 = 0
 
-    private struct RequestRunState: Sendable { var lastRequestIndex: Int?; var continuingRequests = Set<Int>(), readAheadRestarts = Set<Int>() }
+    /// The requests up to two before the newest one, as bits of `newest - index`: which ones AVPlayer has not received
+    /// in full, and which of those continued the run. `run` counts the jumps.
+    private struct RequestRunState: Sendable {
+        var newest: Int?, run: UInt64 = 0, open: UInt8 = 0, continuing: UInt8 = 0, readAheadRestarts = Set<Int>()
+        func bit(_ index: Int) -> UInt8 { newest.map { (0...2).contains($0 - index) ? 1 << ($0 - index) : 0 } ?? 0 }
+    }
     private let requestRunState = OSAllocatedUnfairLock(initialState: RequestRunState())
 
     private func withState<T>(_ body: () -> T) -> T { stateLock.lock(); defer { stateLock.unlock() }; return body() }
@@ -740,7 +745,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     var consumerTargetFold: (index: Int, folds: Int) { let i = cache.targetIndex; return (i, cache.foldCount(i)) }
     func videoReach(at index: Int) -> SegmentCache.VideoReach? { cache.videoReach(index) }
     func hasStoredSegment(at index: Int) -> Bool { cache.peekURL(index: index) != nil }
-    func didServeMediaSegment(index: Int, delivered: Bool) {
+    func didServeMediaSegment(index: Int, delivered: Bool, run: UInt64) {
+        // AVPlayer asks again for a segment whose body broke off. One that arrives after a jump ends no request made
+        // since.
+        if delivered { requestRunState.withLock { if $0.run == run { $0.open &= ~$0.bit(index) } } }
         segmentServedHandler?(index, delivered, delivered ? cache.audioLeadIn(index) : nil)
     }
     static func placesSegmentAnew(index: Int, previousTarget: Int) -> Bool { index != previousTarget }
@@ -809,11 +817,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     func mediaSegment(at index: Int) -> Data? { mediaSegment(at: index, onSlow: nil) }
     func mediaSegment(at index: Int, onSlow: (@Sendable () -> Void)?) -> Data? {
-        Self.drain(mediaSegmentSource(at: index, onSlow: onSlow))
+        _ = noteSegmentRequest(index)
+        return Self.drain(mediaSegmentSource(at: index, onSlow: onSlow))
     }
 
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource? {
-        noteRequest(index)
         guard let onSlow, !isLive else { return serveSource(at: index) }
         let signal = SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: onSlow)
         defer { signal.complete() }
@@ -822,21 +830,26 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     static func requestContinuesRun(index: Int, previous: Int) -> Bool { index > previous && index - previous <= 2 }
 
-    private func noteRequest(_ index: Int) {
+    /// AVPlayer can have two requests out, and it asks again for one that ran out of time. That retry is no jump back
+    /// from the newer request (AE#1496).
+    func noteSegmentRequest(_ index: Int) -> UInt64 {
         requestRunState.withLock { s in
-            if let last = s.lastRequestIndex, Self.requestContinuesRun(index: index, previous: last) {
-                if s.continuingRequests.count > 32 { s.continuingRequests.removeAll() }
-                s.continuingRequests.insert(index)
+            guard s.open & s.bit(index) == 0 else { return s.run }
+            if let newest = s.newest, Self.requestContinuesRun(index: index, previous: newest) {
+                // A request AVPlayer left behind drops out, or a later jump back to it would pass for a retry.
+                s.open = s.open << (index - newest) & 0b111 | 1
+                s.continuing = s.continuing << (index - newest) & 0b111 | 1
             } else {
-                s.continuingRequests.remove(index)
+                s.run &+= 1; s.open = 1; s.continuing = 0
             }
-            s.lastRequestIndex = index
+            s.newest = index
+            return s.run
         }
     }
 
     private func noteRestartReason(_ index: Int) {
         requestRunState.withLock { s -> Void in
-            guard s.continuingRequests.contains(index) else { return }
+            guard s.open & s.continuing & s.bit(index) != 0 else { return }
             if s.readAheadRestarts.count > 32 { s.readAheadRestarts.removeAll() }
             s.readAheadRestarts.insert(index)
         }

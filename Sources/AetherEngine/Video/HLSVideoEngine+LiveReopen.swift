@@ -58,27 +58,26 @@ struct RefusingSourceReviveBudget {
 
 /// Collapses burst seek restarts to one in-flight + one pending, with authoritative slot priority (#35, #79, #178).
 struct RestartCoalescer {
-    private var inFlight = false, pending: Int? = nil, pendingAuthoritative = false
-    var isInFlight: Bool { inFlight }
+    /// `isSeek` is false when playback goes on meanwhile. It belongs to this request and goes with it when a newer one
+    /// takes its place.
+    struct Restart: Sendable { let index: Int, authoritative: Bool, isSeek: Bool }
+    private(set) var running: Restart?
+    private var pending: Restart?
+    var isInFlight: Bool { running != nil }
 
-    mutating func begin(_ idx: Int, authoritative: Bool = false) -> Bool {
-        if inFlight {
-            if authoritative { pending = idx; pendingAuthoritative = true }
-            else if !pendingAuthoritative { pending = idx }
-            return false
-        }
-        inFlight = true; return true
+    mutating func begin(_ idx: Int, authoritative: Bool = false, isSeek: Bool = true) -> Bool {
+        let restart = Restart(index: idx, authoritative: authoritative, isSeek: isSeek)
+        guard isInFlight else { running = restart; return true }
+        if authoritative || pending?.authoritative != true { pending = restart }
+        return false
     }
 
-    mutating func clearSupersededAuthoritativePending() {
-        guard pendingAuthoritative else { return }
-        pending = nil; pendingAuthoritative = false
-    }
+    mutating func clearSupersededAuthoritativePending() { if pending?.authoritative == true { pending = nil } }
 
     mutating func next(justRan idx: Int) -> Int? {
-        defer { pending = nil; pendingAuthoritative = false }
-        if let p = pending, p != idx { return p }
-        inFlight = false; return nil
+        running = pending?.index == idx ? nil : pending
+        pending = nil
+        return running?.index
     }
 }
 

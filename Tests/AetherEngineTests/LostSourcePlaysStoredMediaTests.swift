@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import AetherEngine
 
@@ -190,5 +191,19 @@ struct LostSourcePlaysStoredMediaTests {
         recorder.position = 60
         engine.handleVODReadErrorExit(-5)
         #expect(recorder.seeks == [true, false])
+    }
+
+    /// The host would show the playhead as the seek's target, and wait for a landing there.
+    @Test("A revive queued behind a seek does not take the seek's place")
+    func reviveBehindASeekIsNotReported() {
+        let recorder = Recorder(), (engine, cache) = session(recorder, revives: 2)
+        defer { cache.close() }
+        let reported = OSAllocatedUnfairLock<[Double?]>(initialState: [])
+        engine.onSeekStateChanged = { [weak engine] inFlight, target in
+            let isFirst = reported.withLock { $0.append(inFlight ? target : nil); return $0.count == 1 }
+            if isFirst { engine?.requestRestart(at: 2, authoritative: true, keepsPlaying: true) }
+        }
+        engine.requestRestart(at: 15)
+        #expect(reported.withLock { $0 } == [60, nil])
     }
 }

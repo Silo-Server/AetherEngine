@@ -131,4 +131,85 @@ struct ProducerMarchCoverageTests {
         #expect(!VideoSegmentProvider.requestContinuesRun(index: 32, previous: 32))
         #expect(!VideoSegmentProvider.requestContinuesRun(index: 15, previous: 136))
     }
+
+    /// Nothing serves these requests, so each one fires a restart and runs out of time, as during an outage. Seg58 is
+    /// stored, and a band from an earlier seek keeps the producer out of reach.
+    private func outageProvider(_ restarts: RestartReasons) -> (VideoSegmentProvider, SegmentCache) {
+        let cache = SegmentCache(forwardWindow: 120, backwardWindow: 120)
+        for index in [58] + Array(150...160) { cache.store(index: index, data: Data([1])) }
+        let provider = VideoSegmentProvider(
+            cache: cache, segments: segments(200), codecsString: "hvc1", supplementalCodecs: nil,
+            resolution: (1920, 1080), videoRange: .sdr, frameRate: 24.0, hdcpLevel: nil, sourceBitrate: 6_000_000,
+            restartHandler: { restarts.record($0) }, restartActivity: { false }, activeProducerBase: { 150 },
+            initialRestartIndex: 150, repositionWaitSlice: 0.01, sparseHoleWaitSlice: 0.01, forwardBackpressureWaitSeconds: 0.01)
+        restarts.provider = provider
+        return (provider, cache)
+    }
+
+    private final class RestartReasons: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired: [(index: Int, isReadAhead: Bool)] = []
+        weak var provider: VideoSegmentProvider?
+        func record(_ index: Int) {
+            let isReadAhead = provider?.takeReadAheadRestart(index) ?? false
+            lock.withLock { fired.append((index, isReadAhead)) }
+        }
+        var indexes: [Int] { lock.withLock { fired.map(\.index) } }
+        var readAhead: [Int] { lock.withLock { fired.filter(\.isReadAhead).map(\.index) } }
+    }
+
+    private func request(_ indexes: [Int], of provider: VideoSegmentProvider) async {
+        for index in indexes { #expect(await Self.onOwnThread { provider.mediaSegment(at: index) == nil }) }
+    }
+
+    @Test("AE#1494: a segment served straight from its file is part of the run")
+    func fileServeContinuesTheRun() async {
+        let restarts = RestartReasons(), (provider, cache) = outageProvider(restarts)
+        defer { cache.close() }
+        let run = provider.noteSegmentRequest(58)
+        #expect(provider.mediaSegmentURL(at: 58) != nil)
+        provider.didServeMediaSegment(index: 58, delivered: true, run: run)
+        await request([59], of: provider)
+        #expect(restarts.readAhead == [59])
+    }
+
+    @Test("AE#1496: with two requests out, a retry of either one is no jump")
+    func retryOfAnUnfinishedRequestIsNoJump() async {
+        let restarts = RestartReasons(), (provider, cache) = outageProvider(restarts)
+        defer { cache.close() }
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 58) != nil })
+        await request([59, 60, 61, 60], of: provider)
+        provider.didServeMediaSegment(index: 60, delivered: false, run: provider.noteSegmentRequest(60))
+        await request([61, 60], of: provider)
+        #expect(restarts.indexes == [59, 60, 61, 60, 61, 60])
+        #expect(restarts.readAhead == restarts.indexes)
+    }
+
+    @Test("A jump back to a segment that arrived, or that a jump left behind, is still a jump")
+    func jumpBackIsStillAJump() async {
+        let restarts = RestartReasons(), (provider, cache) = outageProvider(restarts)
+        defer { cache.close() }
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 58) != nil })
+        await request([59, 60, 61], of: provider)
+        for index in 59...61 {
+            provider.didServeMediaSegment(index: index, delivered: true, run: provider.noteSegmentRequest(index))
+        }
+        await request([60, 61, 100, 60], of: provider)
+        #expect(Set(restarts.indexes) == [59, 60, 61, 100])
+        #expect(restarts.readAhead == [59, 60, 61, 61], "neither later restart at 60 continued the run")
+    }
+
+    /// The send of a large segment can go on while the player has already jumped away and come back.
+    @Test("A delivery from before a jump does not end the same segment's new request")
+    func lateDeliveryLeavesTheNewRequestOpen() async {
+        let restarts = RestartReasons(), (provider, cache) = outageProvider(restarts)
+        defer { cache.close() }
+        await request([59, 60], of: provider)
+        let earlier = provider.noteSegmentRequest(60)
+        await request([40, 59, 60], of: provider)
+        provider.didServeMediaSegment(index: 60, delivered: true, run: earlier)
+        await request([61, 60], of: provider)
+        #expect(restarts.indexes.last == 60)
+        #expect(restarts.readAhead == [60, 60, 61, 60])
+    }
 }
