@@ -2404,6 +2404,8 @@ public final class AetherEngine: ObservableObject {
         recordStartupCheckpoint(.routed, generation: startupGen)
         do {
             try await loadRemoteHLS(url: url, options: options, startPosition: startPosition, generation: gen)
+        } catch let rejection as RemoteMasterRejection {
+            throw rejection
         } catch is CancellationError {
             throw CancellationError()
         } catch {

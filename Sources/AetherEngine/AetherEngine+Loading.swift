@@ -649,6 +649,11 @@ extension AetherEngine {
 // MARK: - Remote HLS Loader
 
 extension AetherEngine {
+    struct RemoteMasterRejection: LocalizedError {
+        let info: PlaybackErrorInfo
+        var errorDescription: String? { info.message }
+    }
+
     func loadRemoteHLS(url: URL, options: LoadOptions, startPosition: Double? = nil, generation: UInt64? = nil) async throws {
         if let generation { try checkLoadCurrent(generation) }
         releaseRendererChannelPreference(reason: "remote HLS load")
@@ -687,7 +692,7 @@ extension AetherEngine {
                 declaresHLSPlaylistMIMEType: options.hlsPlaylistProvenByBody,
                 armIngestFallback: RemoteHLSIngestFallback.shouldArm(isLive: options.isLive, fallbackEnabled: options.nativeRemoteHLSIngestFallback),
                 readinessDeadline: RemoteHLSReadinessDeadline.resolvedBudgetSeconds(requested: options.nativeRemoteHLSReadinessBudgetSeconds),
-                readsBackAudioTracks: true, liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
+                isRemoteHLS: true, liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
         binding.canReleaseHeldFills = true
         if host.isReady, !binding.didReleaseHeldFills, let provider = remoteHLSSubtitleProxy?.provider { binding.didReleaseHeldFills = true; provider.releaseHeldFills() }
 
@@ -695,6 +700,8 @@ extension AetherEngine {
         attachTimelineGapObserver(host: host, options: options, expectedGeneration: bypassGeneration)
         publishRemoteHLSSubtitleTracks(host: host)
         await activateNativeAudioSession("remote HLS bypass, no play gate"); try checkLoadCurrent(bypassGeneration)
+        // A provisional host handles the throw, an established one handles the delegate event.
+        if let failure = host.failure, failure.kind == .masterPlaylistRejected { throw RemoteMasterRejection(info: failure) }
         if Self.loadPerformsAutostart(options) { host.play() }
         startMemoryProbe(); startLiveTelemetrySampler()
     }

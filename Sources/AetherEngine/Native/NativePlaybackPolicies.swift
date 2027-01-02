@@ -161,7 +161,7 @@ public enum ItemFailureDisposition: Sendable, Equatable {
 
 enum ItemFailureRoute: Equatable {
     case readinessGate, originRefusal, displayRejection(code: Int), stereoRefusal, softwarePath
-    case surface, confirmAfterPlayback, reviveEndFailure, confirmStartupEndFailure
+    case surface, remoteMasterRejection, confirmAfterPlayback, reviveEndFailure, confirmStartupEndFailure
 
     var disposition: ItemFailureDisposition {
         switch self {
@@ -170,7 +170,7 @@ enum ItemFailureRoute: Equatable {
         case .displayRejection: return .absorbed(.displayRejection)
         case .stereoRefusal: return .absorbed(.stereoRefusal)
         case .softwarePath: return .absorbed(.softwarePath)
-        case .surface: return .surfaced
+        case .surface, .remoteMasterRejection: return .surfaced
         case .confirmAfterPlayback, .reviveEndFailure, .confirmStartupEndFailure: return .confirming
         }
     }

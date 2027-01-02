@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Silo fork
 
+- **A remote HLS stream that AVPlayer refuses now fails at once.** When AVPlayer rejects the server's master
+  playlist, the refusal used to go unanswered for 45 seconds. The engine now reports `.masterPlaylistRejected`
+  right away, even on a paused resume or behind a relay, so the app can switch to another stream.
+  The original deadline still applies if the app misses the refusal.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

@@ -131,7 +131,7 @@ final class NativeAVPlayerHost {
     private var prematureEndRecoveryAttempts: Int = 0, lastPrematureEndRecoveryPlayhead: Double? = nil
     private var prematureEndRecoveryInFlight = false, publishedClockPeak: (seconds: Double, uptimeNanos: UInt64)? = nil
     private var carriageProbeEvidence: RemoteHLSIngestFallback.CarriageEvidence = .pending
-    private var readinessDeadlineSeconds: Double? = nil, seekGeneration: UInt64 = 0, mountSeekPending = false
+    private var seekGeneration: UInt64 = 0, mountSeekPending = false
     private var pendingExternalMetadata: [AVMetadataItem] = [], pendingNowPlayingInfo: [String: Any] = [:]
     private var timeObserver: Any? = nil, timeControlObservation: NSKeyValueObservation? = nil
     private var observations: [NSKeyValueObservation] = [], notificationObservers: [NSObjectProtocol] = []
@@ -153,6 +153,7 @@ final class NativeAVPlayerHost {
     nonisolated static let liveJoinHoldWitnessSamples: Int = 20
 
     #if DEBUG
+    var readinessDeadlineForTesting: Task<Void, Never>? { tasks.readinessDeadline }
     var prematureEndReadForTesting: (@MainActor () async -> PrematureEndReading)?
     var prematureEndUptimeForTesting: UInt64?
     var prematureEndAttemptsForTesting: Int { prematureEndRecoveryAttempts }
@@ -269,7 +270,7 @@ final class NativeAVPlayerHost {
         var audioIsAtmosStreamCopy: Bool = false
         var nativeVideoFrameDiagnostics: Bool = false
         var nativeVideoFrameRecovery: Bool = false
-        var readsBackAudioTracks: Bool = false
+        var isRemoteHLS: Bool = false
         var liveRebufferResumeSeconds: Double?
         var playlistType: HLSPlaylistType? = nil
     }
@@ -301,7 +302,7 @@ final class NativeAVPlayerHost {
             hostDelegate?.playbackHost(self, didUpdateClock: startPosition, renderedTime: startPosition, bufferedPosition: nil)
         }
         surfaceEndFailures = contract.surfaceEndFailures; ingestFallbackArmed = contract.armIngestFallback
-        readinessDeadlineSeconds = contract.readinessDeadline; isLiveSession = contract.isLive
+        isLiveSession = contract.isLive
         liveJoin = LiveJoinState(armed: contract.isLive && contract.liveJoinStartsImmediately)
         liveRebufferResumeTarget = Self.liveRebufferResumeTarget(
             isLive: contract.isLive, requested: contract.liveRebufferResumeSeconds,
@@ -696,6 +697,7 @@ final class NativeAVPlayerHost {
             let withheld = iFramePlaylistWithheld?() ?? false
             if MasterFallbackDecision.isMasterRejection(
                 nsError, mediaErrorCodes: item.errorLog()?.events.map(\.errorStatusCode) ?? [], iFramePlaylistWithheld: withheld) {
+                if sessionContract.isRemoteHLS { return .remoteMasterRejection }
                 return .displayRejection(code: MasterFallbackDecision.rejectionCode(for: nsError, iFramePlaylistWithheld: withheld))
             }
         }
@@ -706,8 +708,13 @@ final class NativeAVPlayerHost {
 
     private func handleItemFailed(_ desc: String, item: AVPlayerItem,
                                   event: ItemFailureEvent = .statusFailed, error: NSError? = nil) {
-        guard playerItem === item else { return }
-        let route = failureRoute(for: item, event: event)
+        guard playerItem === item, !sessionContract.isRemoteHLS || failure == nil else { return }
+        var route = failureRoute(for: item, event: event)
+        // The notification can carry the refusal before item.error is set.
+        if sessionContract.isRemoteHLS, route == .surface, let error, item.error == nil,
+           classifyStartupFailure(of: item, error: error) == .remoteMasterRejection {
+            route = .remoteMasterRejection
+        }
         if route == .reviveEndFailure {
             endFailureCount += 1; hostDelegate?.playbackHost(self, didRecordEndFailure: endFailureCount); return
         }
@@ -732,6 +739,13 @@ final class NativeAVPlayerHost {
         case .originRefusal:
             log("origin refused the native mount (\(failureError?.domain ?? "?")/\(failureError?.code ?? 0)); handing the session to the live ingest (AE#363)")
             remoteHLSOriginRefused = true; hostDelegate?.playbackHostDidRefuseRemoteHLSOrigin(self)
+        case .remoteMasterRejection:
+            tasks.carriageProbe?.cancel()
+            tasks.carriageWatchdog?.cancel()
+            ingestFallbackArmed = false
+            let info = PlaybackErrorInfo(kind: .masterPlaylistRejected, message: desc, underlying: failureError)
+            failure = info
+            hostDelegate?.playbackHost(self, didFailWith: info)
         case .displayRejection(let rejection):
             log("startup .failed is a master rejection (code=\(rejection)); signalling engine for media fallback instead of surfacing")
             let info = DisplayRejection(code: rejection, message: desc, domain: failureError?.domain)
@@ -1534,7 +1548,7 @@ final class NativeAVPlayerHost {
         publishedClockPeak = nil; didSampleSettledRoute = false; detectedVideoFormat = nil; detectedVideoFrameRate = nil
         detectedVideoCodecName = nil; detectedVideoDescription = nil; detectedAudioTracks = []
         ingestFallbackArmed = false; remoteHLSVideoCarriageRejected = false; remoteHLSOriginRefused = false
-        carriageProbeEvidence = .pending; readinessDeadlineSeconds = nil; hasEverPlayed = false
+        carriageProbeEvidence = .pending; hasEverPlayed = false
         if inPlaceSwap { isReady = false; return }
         firstPlayAsked = false; playIntent = false; avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil)
         playerItem = nil; isReady = false; currentTime = 0; renderedTime = 0; duration = 0; rate = 0
@@ -1607,18 +1621,22 @@ final class NativeAVPlayerHost {
         playerItem?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
     }
 
+    var waitForReadinessTick: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+
     private func startReadinessDeadline(item: AVPlayerItem, budgetSeconds: Double) {
-        let sid = sessionID
+        let sid = sessionID, wait = waitForReadinessTick
         tasks.readinessDeadline = Task { @MainActor [weak self] in
             var deadline = RemoteHLSReadinessDeadline(budgetSeconds: budgetSeconds, tickSeconds: Self.carriageWatchdogTickSeconds)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(Self.carriageWatchdogTickSeconds * 1_000_000_000))
+                await wait(Self.carriageWatchdogTickSeconds)
                 guard let self, !Task.isCancelled, self.sessionID == sid, self.playerItem === item else { return }
-                switch deadline.tick(isReady: self.isReady, carriageRerouted: self.remoteHLSVideoCarriageRejected, hasFailed: self.failure != nil) {
+                // The host can miss a refusal while committing the load. Keep its original deadline.
+                let failed = self.failure.map { $0.kind != .masterPlaylistRejected } ?? false
+                switch deadline.tick(isReady: self.isReady, carriageRerouted: self.remoteHLSVideoCarriageRejected, hasFailed: failed) {
                 case .keepWaiting: continue
                 case .disarm: return
                 case .fail:
-                    self.log("readiness deadline: no track, no readiness and no failure in \(Int(budgetSeconds.rounded()))s; surfacing a terminal state (#334)", sid: sid)
+                    self.log("readiness deadline: item still not ready after \(Int(budgetSeconds.rounded()))s; surfacing a terminal state (#334)", sid: sid)
                     let info = PlaybackErrorInfo(kind: .noPlayableTrackWithinBudget, message: RemoteHLSReadinessDeadline.failureMessage(budgetSeconds: budgetSeconds))
                     self.failure = info; self.hostDelegate?.playbackHost(self, didFailWith: info); return
                 }
@@ -1693,7 +1711,7 @@ final class NativeAVPlayerHost {
 
     private func publishDetectedAudioTracks(from item: AVPlayerItem) async {
         let sid = sessionID
-        guard sid != 0, playerItem === item, sessionContract.readsBackAudioTracks else { return }
+        guard sid != 0, playerItem === item, sessionContract.isRemoteHLS else { return }
         var selectedOptionLanguage: String?
         if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
            let option = item.currentMediaSelection.selectedMediaOption(in: group) {
