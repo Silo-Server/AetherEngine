@@ -400,6 +400,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("of 576 lines or fewer", docs)
     }
 
+    func testSoftwareClockPositionMatchesDocumentation() throws {
+        XCTAssertEqual(AudioOutput.anchorSettles, 1)
+        XCTAssertEqual(AudioOutput.anchorSlack, 0.05)
+        assertDocumented("For one second after starting, commands accept readings within 50 ms", try documentation())
+    }
+
     func testRebufferProgressNumbersMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)

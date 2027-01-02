@@ -96,7 +96,7 @@ final class AudioPlaybackHost {
         switch RendererClockResume.onPlay(hostPaused: pausedByHost, clockArmed: f.clockArmed && demuxLoopStarted,
                                           synchronizerRate: audioOutput?.rate ?? 0, rebuffering: false, parkedAtEndOfMedia: didParkClockAtEnd) {
         case .resumeHostPause: pausedByHost = false; if f.clockArmed { audioOutput?.setRate(f.lastRate) }
-        case .restartStalledClock: if let aOut = audioOutput { aOut.seekClock(to: aOut.currentTime, rate: f.lastRate) }
+        case .restartStalledClock: if let aOut = audioOutput { aOut.seekClock(to: aOut.resumeTime, rate: f.lastRate) }
         case .none: break
         }
         if !demuxLoopStarted { demuxLoopStarted = true; startDemuxLoop() }

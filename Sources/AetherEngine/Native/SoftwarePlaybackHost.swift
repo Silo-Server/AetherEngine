@@ -1455,8 +1455,9 @@ final class SoftwarePlaybackHost {
             if clockArmed { audioOutput?.setRate(lastRate) }
         case .restartStalledClock:
             if let aOut = audioOutput {
-                EngineLog.emitLazy("[SWHost] AE#549: the clock stopped without a pause of ours; restarting at \(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) (was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))", category: .swPlayback)
-                aOut.seekClock(to: aOut.currentTime, rate: lastRate)
+                let start = aOut.resumeTime
+                EngineLog.emitLazy("[SWHost] AE#549: the clock stopped without a pause of ours; restarting at \(String(format: "%.3f", start.seconds))s rate=\(lastRate) (was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))", category: .swPlayback)
+                aOut.seekClock(to: start, rate: lastRate)
             }
         case .none: break
         }

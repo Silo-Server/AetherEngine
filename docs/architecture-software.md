@@ -204,7 +204,7 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 **Explicit pause.** The software host's `pause()` also calls `AudioOutput.setPlaybackEnabled(false)`, which owns every clock write under the output lock. Stale feeder arms, rebuffer releases and preroll completions then cannot start the clock, even without a command revision.
 
-- A paused seek still moves its anchor, at zero rate.
+- A paused seek moves the clock anchor at zero rate. Pause, Play and speed changes keep that anchor while the synchronizer still reports the old position. For one second after starting, commands accept readings within 50 ms of the expected pace, including a slightly early first audio packet, and reject readings outside it (AE#1474).
 - Internal buffering pauses leave this transport intent alone.
 - Only `play()` re-enables it. Enabling alone neither starts a clock with no anchor nor advances the command revision. So when play arrived before the feeder published its arm latch, a pending arm correction can still supply the first start.
 
