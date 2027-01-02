@@ -195,7 +195,7 @@ After arming, a rate correction runs on the main actor next to those transport c
 - ignores a stopped or seeking session,
 - leaves end-of-media tail playback to its owner, unless the host app explicitly paused.
 
-**Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction.
+**Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction. On VOD the same check keeps a pending rebuffer pause from stopping a seek that just landed.
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
 - A paused intent cancels a pending preroll start, even while the synchronizer still reports rate zero.

@@ -183,12 +183,26 @@ private final class DemuxContext: @unchecked Sendable {
     }
     func applyRebufferAction(
         _ action: AudioLookaheadPolicy.ClockAction, rebuffering: inout Bool, progress: RebufferProgress,
-        tracker: inout RebufferProgressTracker, audioOutput aOut: AudioOutput,
+        tracker: inout RebufferProgressTracker, audioOutput aOut: AudioOutput, vodGeneration: UInt64? = nil,
         pauseLog: () -> String, resumeLog: () -> String
     ) {
+        // Play or a speed change can restart the clock before the hold has filled.
+        let reassert = vodGeneration != nil && rebuffering && action == .none && aOut.isCommandedToRun
+        if action == .pauseForRebuffer || reassert {
+            if let vodGeneration {
+                // A seek landing after the generation check must win the clock write.
+                let revision = aOut.clockCommandRevision
+                guard seekGeneration == vodGeneration else { return }
+                #if DEBUG
+                host?.beforeVODRebufferPauseForTesting?(reassert)
+                #endif
+                aOut.setRate(0, ifRevision: revision)
+                guard seekGeneration == vodGeneration else { return } // Do not publish the old hold either.
+            } else { aOut.pause() }
+        }
         switch action {
         case .pauseForRebuffer:
-            rebuffering = true; aOut.pause(); tracker.publish(progress, flag: true, via: self); EngineLog.emitLazy(pauseLog(), category: .swPlayback)
+            rebuffering = true; tracker.publish(progress, flag: true, via: self); EngineLog.emitLazy(pauseLog(), category: .swPlayback)
         case .resume:
             rebuffering = false; aOut.setRate(currentRate); tracker.publish(progress, flag: false, via: self); EngineLog.emitLazy(resumeLog(), category: .swPlayback)
         case .none:
@@ -1749,6 +1763,7 @@ final class SoftwarePlaybackHost {
     func setResumeRate(_ rate: Float) { if rate != 0 { lastRate = rate } }
 
     #if DEBUG
+    nonisolated(unsafe) var beforeVODRebufferPauseForTesting: (@Sendable (Bool) -> Void)?
     func stallClockForTesting() -> Bool { guard let aOut = audioOutput, clockArmed else { return false }; aOut.pause(); return true }
     var clockRateForTesting: Float? { audioOutput?.rate }
     func installClockOutputForTesting(_ output: AudioOutput, armed: Bool = false) {
@@ -2710,13 +2725,11 @@ final class SoftwarePlaybackHost {
                 guard pauseArmOpen, ctx.loopsMayRun || rebuffering else { return }
                 action = AudioLookaheadPolicy.clockAction(rebuffering: rebuffering, lastFedAudioPTS: fed,
                                                           clockSeconds: clock, atRingEnd: true, sourceEnded: false)
-                // Play or a speed change can restart the clock before the hold has filled.
-                if rebuffering, action == .none, aOut.isCommandedToRun { aOut.pause() }
             }
             ctx.applyRebufferAction(
                 action, rebuffering: &rebuffering,
                 progress: AudioLookaheadPolicy.rebufferProgress(lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: clock),
-                tracker: &progressTracker, audioOutput: aOut,
+                tracker: &progressTracker, audioOutput: aOut, vodGeneration: ctx.isLive ? nil : parkedSeekGeneration,
                 pauseLog: { "[SWHost] audio lead exhausted (\(String(format: "%.2f", lead))s); pausing clock for rebuffer" },
                 resumeLog: { "[SWHost] rebuffered to \(String(format: "%.2f", lead))s audio lead; resuming clock" })
         }

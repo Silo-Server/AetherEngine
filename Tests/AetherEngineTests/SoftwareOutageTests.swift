@@ -124,6 +124,37 @@ struct SoftwareOutageTests {
         reader.release()
         try await waitFor { !host.isRebuffering || host.failure != nil }
         #expect(host.failure == nil)
-        try await waitFor { host.currentTime > stopped + 0.75 || host.didReachEnd }
+        try await waitFor { host.currentTime > stopped + 0.75 || (host.didReachEnd && host.rate == 0) }
+        #expect(host.currentTime > stopped + 0.75)
+    }
+
+    @Test("AE#1401 an outage pause cannot stop a newer seek", arguments: [false, true])
+    @MainActor func seekDuringPause(reassert: Bool) async throws {
+        let host = SoftwarePlaybackHost(reposition: { _, _, _, _, _ in .landed })
+        let reader = Reader(), pause = ProbeTestGate()
+        defer { pause.open(); reader.release(); host.stop() }
+        let events = OSAllocatedUnfairLock<[ClockHoldEvent]>(initialState: [])
+        host.onClockHoldTransition = { transition in events.withLock { $0.append(transition.event) } }
+        host.beforeVODRebufferPauseForTesting = { repeated in
+            if repeated == reassert { pause.wait() }
+        }
+        try await start(host, reader: reader)
+        if reassert {
+            try await waitFor { host.isRebuffering }
+            host.pause()
+            host.play()
+        }
+        try await waitFor { pause.entered }
+        let outcome = await host.seek(to: 3.5)
+        try #require(outcome == .landed)
+        // Only releases after the landing belong to the new clock.
+        events.withLock { $0.removeAll() }
+        pause.open()
+        reader.release()
+        try await waitFor {
+            host.currentTime > 4 || host.failure != nil || events.withLock { $0.contains(.released(.cancelled)) }
+        }
+        #expect(host.failure == nil)
+        #expect(host.currentTime > 4)
     }
 }
