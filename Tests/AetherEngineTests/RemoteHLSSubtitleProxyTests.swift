@@ -458,10 +458,13 @@ struct RemoteHLSSubtitleProxyTests {
             segmentURL: try #require(URL(string: "\(base)/seg_00000.m4s")),
             initURL: try #require(URL(string: "\(base)/init.mp4")), segmentStart: 0)
 
+        // The busy test pool queued the first read for up to 4.4 s. Give the probe its own
+        // priority on the provider's I/O executor and count dispatch time too.
         let started = Date()
-        let anchor = await RemoteHLSTimestampAnchor.probe(target,
-                                                          credentials: CredentialScope(headers: [:], anchors: []),
-                                                          authorization: nil, budget: budget)
+        let anchor = await BlockingWork.detached(priority: .userInitiated) {
+            await RemoteHLSTimestampAnchor.probe(target, credentials: CredentialScope(headers: [:], anchors: []),
+                                                  authorization: nil, budget: budget)
+        }.value
         let elapsed = Date().timeIntervalSince(started)
 
         #expect(anchor == nil)

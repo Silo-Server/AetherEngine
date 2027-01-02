@@ -235,12 +235,12 @@ enum ProbeTestFixtures {
     }
 
     /// Remux the existing synthetic fixtures in memory; no CLI, downloaded media or global hooks.
-    static func combined() throws -> Data {
+    static func combined(videoData: Data? = nil, audioData: Data? = nil) throws -> Data {
         let video = Demuxer()
         let audio = Demuxer()
         defer { video.close(); audio.close() }
-        try video.open(reader: DataIOReader(data: hdr10Plus()), formatHint: "mp4")
-        try audio.open(reader: DataIOReader(data: eac3()), formatHint: "mp4")
+        try video.open(reader: DataIOReader(data: videoData ?? hdr10Plus()), formatHint: "mp4")
+        try audio.open(reader: DataIOReader(data: audioData ?? eac3()), formatHint: "mp4")
         let videoStream = try #require(video.stream(at: video.videoStreamIndex))
         let audioStream = try #require(audio.stream(at: audio.audioStreamIndex))
 

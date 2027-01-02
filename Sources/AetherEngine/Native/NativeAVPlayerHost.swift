@@ -154,6 +154,7 @@ final class NativeAVPlayerHost {
 
     #if DEBUG
     var readinessDeadlineForTesting: Task<Void, Never>? { tasks.readinessDeadline }
+    var readbackTracksForTesting: ((AVPlayerItem) -> [AVPlayerItemTrack])?
     var prematureEndReadForTesting: (@MainActor () async -> PrematureEndReading)?
     var prematureEndUptimeForTesting: UInt64?
     var prematureEndAttemptsForTesting: Int { prematureEndRecoveryAttempts }
@@ -421,6 +422,17 @@ final class NativeAVPlayerHost {
                 self.resumeLiveRebufferIfDeepEnough()
             }
         })
+        if contract.isRemoteHLS {
+            // A paused start has no play callback to pick up tracks that appear after readiness.
+            observations.append(item.observe(\.tracks, options: []) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self, self.sessionID == sid, self.isReady, self.failure == nil,
+                          let current = self.playerItem else { return }
+                    if self.detectedVideoFormat == nil { await self.publishDetectedVideoFormat(from: current) }
+                    if self.detectedAudioTracks.isEmpty { await self.publishDetectedAudioTracks(from: current) }
+                }
+            })
+        }
         observations.append(item.observe(\.status, options: []) { [weak self] item, _ in
             let status = item.status, nsErr = item.error as NSError?
             let desc = item.error?.localizedDescription ?? "AVPlayerItem failed (no description)"
@@ -1676,10 +1688,17 @@ final class NativeAVPlayerHost {
         }
     }
 
+    private func readbackTracks(_ item: AVPlayerItem) -> [AVPlayerItemTrack] {
+        #if DEBUG
+        if let readbackTracksForTesting { return readbackTracksForTesting(item) }
+        #endif
+        return item.tracks
+    }
+
     private func publishDetectedVideoFormat(from item: AVPlayerItem) async {
         let sid = sessionID
         guard sid != 0, playerItem === item else { return }
-        for itemTrack in item.tracks {
+        for itemTrack in readbackTracks(item) {
             guard let assetTrack = itemTrack.assetTrack, assetTrack.mediaType == .video,
                   let cm = await Self.formatDescriptions(of: assetTrack).first else { continue }
             let rate = (try? await assetTrack.load(.nominalFrameRate)).map(Double.init)
@@ -1712,14 +1731,16 @@ final class NativeAVPlayerHost {
     private func publishDetectedAudioTracks(from item: AVPlayerItem) async {
         let sid = sessionID
         guard sid != 0, playerItem === item, sessionContract.isRemoteHLS else { return }
+        let audioTracks = readbackTracks(item).filter { $0.assetTrack?.mediaType == .audio }
+        guard !audioTracks.isEmpty else { return }
         var selectedOptionLanguage: String?
         if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
            let option = item.currentMediaSelection.selectedMediaOption(in: group) {
             selectedOptionLanguage = option.extendedLanguageTag
         }
         var readings: [RemoteHLSStreamDescription.AudioReading] = []
-        for itemTrack in item.tracks {
-            guard let assetTrack = itemTrack.assetTrack, assetTrack.mediaType == .audio,
+        for itemTrack in audioTracks {
+            guard let assetTrack = itemTrack.assetTrack,
                   let cm = await Self.formatDescriptions(of: assetTrack).first else { continue }
             let extTag = try? await assetTrack.load(.extendedLanguageTag), langCode = try? await assetTrack.load(.languageCode)
             let lang = [extTag ?? nil, langCode ?? nil, selectedOptionLanguage].compactMap { $0 }.first { !$0.isEmpty && $0 != "und" }
@@ -1728,7 +1749,7 @@ final class NativeAVPlayerHost {
             }
         }
         guard sessionID == sid, playerItem === item else { return }
-        if detectedAudioTracks != readings {
+        if !readings.isEmpty, detectedAudioTracks != readings {
             detectedAudioTracks = readings; hostDelegate?.playbackHost(self, didDetectAudioTracks: readings)
         }
     }
