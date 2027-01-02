@@ -644,7 +644,7 @@ final class SoftwarePlaybackHost {
                 guard let self, !self.stopRequested, self.dvrRing === ring, self.seekGeneration == generation,
                       self.readFeedCursor() == old, old < ring.seqBounds.first,
                       PausedFirstFrame.loopsMayRun(isPlaying: self.isPlaying, pausedBeforeFirstFrame: self.pausedBeforeFirstFrame) else { return nil }
-                return self.ringFloorSessionSeconds
+                return self.ringRecoverySessionSeconds
             }()
             if let target {
                 EngineLog.emitLazy("[SWHost] DVR eviction recovery: cursor=\(old) targetSession=\(target)", category: .swPlayback)
@@ -771,7 +771,12 @@ final class SoftwarePlaybackHost {
     var liveDVRResidentFloor: Double? {
         dvrRingHoldsCushionOnly ? nil : ringFloorSessionSeconds
     }
-    /// Also of a ring that publishes no window: a pause can outlast it, and the feeder goes on from here.
+    /// Where the feeder goes on after a pause outlasted the ring. A rewind window keeps as much as it can. In a ring that
+    /// publishes none the oldest keyframe is the next to go, and the feeder would lose its place again within a group of pictures.
+    private var ringRecoverySessionSeconds: Double? {
+        guard dvrRingHoldsCushionOnly else { return ringFloorSessionSeconds }
+        return ringFloorSessionSeconds.map { ($0 + max($0, bufferedSessionTime)) / 2 }
+    }
     private var ringFloorSessionSeconds: Double? {
         guard let pts = dvrRing?.oldestKeyframePts else { return nil }
         return liveEdge.withLock { s -> Double? in s.sessionStartPts.isFinite ? max(0, pts - s.sessionStartPts) : nil }
@@ -1247,6 +1252,7 @@ final class SoftwarePlaybackHost {
         if deinterlaceConfig.inverseTelecine { deinterlaceConfig.sourceFrameRate = DeinterlaceConfig.SourceFrameRate(stream: vStream) }
         if let swDecoder = videoDecoder as? SoftwareVideoDecoder {
             swDecoder.deinterlaceConfig = deinterlaceConfig
+            swDecoder.skipsPicturesBeforeFirstKeyframe = isLive
             let autoVT = Self.autoPrefersVideoToolboxForGPUStage(
                 codecpar: vStream.pointee.codecpar.map { UnsafePointer($0) },
                 hasGPUStage: upscalePlan != nil || videoProcessingPlan != nil, deinterlace: deinterlaceConfig)
@@ -1755,6 +1761,7 @@ final class SoftwarePlaybackHost {
     var videoQueueFlushOwedForTesting: Bool { videoQueueFlushOwed }
     var audioRendererForTesting: AVSampleBufferAudioRenderer? { audioOutput?.renderer }
     var videoRendererForTesting: SampleBufferRenderer { renderer }
+    var seekGenerationForTesting: UInt64 { seekGeneration }
     var directLiveReadAheadForTesting: DirectLiveAudioReadAhead? { directLiveReadAhead }
     func observeDeliveredAudioForTesting(_ observer: @escaping @Sendable () -> Void) { audioOutput?.afterRendererEnqueueForTesting = observer }
     var keyframeLedgerForTesting: SWKeyframeLedger { keyframeLedger }

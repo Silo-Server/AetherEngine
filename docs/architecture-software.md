@@ -620,6 +620,8 @@ After a reconnect, a live source can send packets again that the engine already 
 
 - The guard holds suspect packets in quarantine until it knows whether they are new. Quarantine is bounded to 96 MiB and 10,000 packets. EOF, a read failure, cancellation and explicit positioning release the packets it owns.
 - A verified partial replay is never forwarded as fresh media.
+- **Sound alone is no replay.** Silence or a steady tone can repeat bit for bit, and after a clock step back it can do so at the same timestamps. When no picture has matched, new pictures past the old end close the scan after 0.5 s (two frame intervals on sparse video) or 64 packets, and the held packets are forwarded.
+- **A damaged last picture is not held into the next programme.** The guard holds a damaged picture briefly in case a reconnect sends an intact copy. A new picture timed 1.5 s or more earlier that does not match history ends the wait, and the held packets are forwarded.
 - An interrupted source surfaces as `liveSourceUnavailable`. Retry timing is left to the app, and transport loss is not treated as a codec incompatibility.
 
 **Settling tail.** After paired verification, exact matching packets that the demuxer releases late stay suppressed until each track has advanced past the backward-discontinuity threshold. This tail never discards different compressed bytes just because their timestamps repeat.
@@ -628,12 +630,16 @@ After a reconnect, a live source can send packets again that the engine already 
 
 ### A start the server places
 
-With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. After a longer pause it goes on at the oldest keyframe the ring still has. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
+With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. When a pause outlasts what the ring holds, playback resumes halfway between the oldest stored keyframe and the newest media. The oldest keyframe is the next to be evicted, so resuming there would lose its place again within a group of pictures. A DVR window still lands on its oldest keyframe, because there the viewer chose how far back to be. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
 
 Two more rules apply, because such a stream comes straight from the provider:
 
 - **Missing sound does not stop the picture.** The clock normally pauses when the sound runs out. When more than 1 s of picture has come since the last sound packet, the sound is missing, and the clock follows the picture instead. This also covers a channel without sound and a sound track that sends nothing at the start. A source that sends neither still pauses the clock.
 - **Sound without its picture ends the session.** After a reconnect the picture can be a stream this session does not decode. When 5 s of sound come without a picture, the session fails with `liveSourceUnavailable`, and a new load finds the picture. The rule needs a moving picture first (10 pictures less than 1 s apart), so a radio channel with a still picture plays on. Like a read failure, it ends the session when the source is read, not when playback gets there.
+
+### Pictures before the first keyframe
+
+A live source is joined in the middle. The pictures shown before its first keyframe can refer to ones that never came. libavcodec leaves them out, except in MPEG-2 coded as single fields, where it draws grey blocks. For a live MPEG-2 source, `SoftwareVideoDecoder` drops pictures timed before the first keyframe that has a timestamp (`skipsPicturesBeforeFirstKeyframe`). This arms on open and after every flush, and takes effect when that keyframe is fed, so any picture already handed out stays. A later seek target stays in force.
 
 ### Software Live without DVR
 

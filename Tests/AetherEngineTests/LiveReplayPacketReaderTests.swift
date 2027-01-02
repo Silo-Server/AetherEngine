@@ -136,6 +136,17 @@ struct LiveReplayPacketReaderTests {
         #expect(output.allSatisfy { $0.byte == 1 }, "a clean outgoing straggler must not release the damaged frontier before rollback")
     }
 
+    @Test("a picture cut at the end of a programme is not held into the next one on a lower clock")
+    func damagedEndBeforeALowerClock() throws {
+        // Ten packets a second. The next programme is 300 s lower, and a reconnect in it repeats 4 s.
+        let old = packets(4_000..<4_100), cut = [Sample(stream: 0, time: 4_100, byte: 9, corrupt: true)]
+        let output = try read(old + cut + packets(1_000..<1_100, byte: 2) + packets(1_060..<1_160, byte: 2), reader: reader())
+        let expected = old + cut + packets(1_000..<1_160, byte: 2)
+        for stream: Int32 in [0, 1] {
+            #expect(output.filter { $0.stream == stream }.map(\.time) == expected.filter { $0.stream == stream }.map(\.time))
+        }
+    }
+
     @Test("an unverified damaged tail at EOF preserves the original media")
     func damagedTailAtEOF() throws {
         let input = packets(0..<40) + [Sample(stream: 0, time: 40, byte: 9, corrupt: true)]

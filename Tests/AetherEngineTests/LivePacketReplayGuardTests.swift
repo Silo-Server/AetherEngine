@@ -247,6 +247,50 @@ final class LivePacketReplayGuardTests: XCTestCase {
         XCTAssertNil(seekReplay.event)
     }
 
+    /// A clock step back by a whole number of audio frames under a steady tone. The sound after it is bit for bit the
+    /// sound before it, at the same timestamps. At 50 ticks a second: 24 s of old media, then a step back of 8 s.
+    private func inspectSteadyToneAfterAStepBack(picturesRepeat: Bool) -> (last: LivePacketReplayGuard.Event?, heldSeconds: Double) {
+        var guardState = LivePacketReplayGuard()
+        for tick in stride(from: Int64(0), to: 1_200, by: 2) {
+            guardState.record(packet(.video, tick), sourceSeconds: Double(tick) / 50)
+            guardState.record(packet(.audio, tick, payload: 0x33), sourceSeconds: Double(tick) / 50)
+        }
+        var videoFrontier: Int64 = 1_198, began: Int64?
+        for tick in stride(from: Int64(800), to: 1_400, by: 2) {
+            let picture = picturesRepeat ? packet(.video, tick) : packet(.video, tick + 1, payload: 0xEE)
+            for sample in [picture, packet(.audio, tick, payload: 0x33)] {
+                let decision = guardState.inspect(sample, sourceSeconds: Double(sample.dts) / 50, timeBaseSeconds: 0.02,
+                                                  videoFrontier: videoFrontier, audioFrontier: 1_198, hasAudio: true)
+                switch decision.event {
+                case .began?: began = tick
+                case .mismatch?, .finished?: return (decision.event, Double(tick - (began ?? tick)) / 50)
+                default: break
+                }
+                if sample.stream == .video, !decision.drop, !guardState.isDroppingReplay {
+                    guardState.record(sample, sourceSeconds: Double(sample.dts) / 50)
+                    videoFrontier = sample.dts
+                }
+            }
+        }
+        return (nil, .infinity)
+    }
+
+    func testRepeatedSoundUnderNewPicturesIsReleasedWithinHalfASecond() {
+        let result = inspectSteadyToneAfterAStepBack(picturesRepeat: false)
+        guard case .mismatch(videoPackets: 0, _)? = result.last else {
+            return XCTFail("new pictures must end the scan, got \(String(describing: result.last))")
+        }
+        XCTAssertLessThanOrEqual(result.heldSeconds, 0.6)
+    }
+
+    func testRepeatedSoundUnderRepeatedPicturesIsStillAReplay() {
+        guard case .finished(let video, let audio, _)? = inspectSteadyToneAfterAStepBack(picturesRepeat: true).last else {
+            return XCTFail("a source that sends itself again must be removed")
+        }
+        XCTAssertEqual(video, 200)
+        XCTAssertEqual(audio, 200)
+    }
+
     private func packet(_ stream: LivePacketReplayGuard.Stream, _ tick: Int64,
                         payload: UInt8? = nil) -> LivePacketReplayGuard.Signature {
         .init(stream: stream, dts: tick, pts: tick,

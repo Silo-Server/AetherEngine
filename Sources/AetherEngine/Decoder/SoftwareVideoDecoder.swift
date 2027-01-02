@@ -71,6 +71,9 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var activeProcessorCount = ProcessInfo.processInfo.activeProcessorCount
     private(set) var threadCount = 0
     var prefersVideoToolbox = false
+    /// For a live source, which is joined in the middle. The pictures shown before the first keyframe can refer to ones
+    /// that never came. libavcodec leaves them out itself, except in MPEG-2 coded as single fields, where it draws grey blocks.
+    var skipsPicturesBeforeFirstKeyframe = false
 
     var skipUntilPTS: CMTime? {
         get { skipState.withLock { $0.skipUntilPTS } }
@@ -82,6 +85,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var convertsInPipeline: Bool { sync { conversionPipeline != nil } }
 
     private var _feedEpoch: UInt64 = 0
+    /// Set by every open and every flush where pictures are to be skipped.
+    private var awaitsFirstKeyframe = false
     private var seenHDR10Plus = false, use10Bit = false, attachesAV1DolbyVisionRPU = false
     private var decodedFormatKey: DecodedFormatKey?, reportedFormatKey: DecodedFormatKey?
     private var streamSAR = AVRational(num: 1, den: 1), latchedSAR: AVRational?, latchedSARDict: CFDictionary?
@@ -193,7 +198,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let ctx: UnsafeMutablePointer<AVCodecContext>
         if let hardwareContext { ctx = hardwareContext }
         else { releaseVideoToolbox(); ctx = try openCodecContext(codec: codec, codecpar: codecpar, hardware: false) }
-        codecContext = ctx; threadCount = Int(ctx.pointee.thread_count)
+        codecContext = ctx; threadCount = Int(ctx.pointee.thread_count); armKeyframeWait(ctx)
 
         conversionPipeline = nil
         if gpuConverter != nil, overlapsGPUConversion, !decodesSingleThreaded {
@@ -297,6 +302,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         guard let (ctx, firstRet) = sync({ () -> (UnsafeMutablePointer<AVCodecContext>, Int32)? in
             guard epoch == nil || epoch == _feedEpoch, let ctx = codecContext else { return nil }
+            if awaitsFirstKeyframe { skipPicturesLocked(before: packet) }
             let timing = deinterlacer.isActive
             let t0 = timing ? DispatchTime.now().uptimeNanoseconds : 0
             let ret = avcodec_send_packet(ctx, packet)
@@ -326,6 +332,19 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         drainDecodedFrames()
         leaveVideoToolboxIfItFails()
+    }
+
+    private func armKeyframeWait(_ ctx: UnsafeMutablePointer<AVCodecContext>) {
+        awaitsFirstKeyframe = skipsPicturesBeforeFirstKeyframe && ctx.pointee.codec_id == AV_CODEC_ID_MPEG2VIDEO
+    }
+
+    /// A later threshold stays: it is a seek's target.
+    private func skipPicturesLocked(before packet: UnsafeMutablePointer<AVPacket>) {
+        guard packet.pointee.flags & AV_PKT_FLAG_KEY != 0 else { return }
+        let start = SourceTimestampBounds.cmTime(ticks: packet.pointee.pts, timeBase: timeBase)
+        guard start.isValid else { return }
+        awaitsFirstKeyframe = false
+        skipState.withLock { $0.skipUntilPTS = $0.skipUntilPTS.map { CMTimeMaximum($0, start) } ?? start }
     }
 
     private func drainDecodedFrames() {
@@ -516,7 +535,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             deliveryState.withLock { $0.epoch = _feedEpoch }
             if resetFilterGraph { deinterlacer.teardown() }
             deinterlaceTiming.noteDiscontinuity(); rpuTable.removeAll()
-            if let ctx = codecContext { avcodec_flush_buffers(ctx) }
+            if let ctx = codecContext { avcodec_flush_buffers(ctx); armKeyframeWait(ctx) }
             return conversionPipeline
         }
         pipeline?.settle()

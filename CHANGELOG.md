@@ -12,6 +12,17 @@ the public-API contract.
 
 ### Silo fork
 
+- **A live channel no longer freezes when quiet sound or a broken last frame looks like a repeat.** After a reconnect or a
+  programme change, repeated silence or a steady tone under new video could hold playback back until the buffer filled,
+  and a damaged final frame could do the same when the next programme started on an earlier clock. Playback now moves on
+  after about half a second of new video. After a damaged frame it also moves on at the first new picture timed at least
+  1.5 s earlier.
+- **Resuming a live channel after a long pause no longer jumps ahead repeatedly.** Without a rewind window, playback
+  restarted at the oldest buffered picture, which expired moments later and forced another jump every couple of seconds.
+  Playback now resumes halfway through what is still buffered, leaving room before that part expires.
+- **Fewer grey blocks when tuning into or skipping in a live MPEG-2 channel.** Tuning mid-stream into a broadcast coded as
+  single fields can show a few frames with grey blocks, because they depend on picture data sent before you tuned
+  in. Once the first full picture arrives, frames timed before it are now skipped.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

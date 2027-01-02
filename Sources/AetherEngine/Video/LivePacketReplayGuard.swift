@@ -120,7 +120,10 @@ struct LivePacketReplayGuard {
                 if var boundary = damagedBoundary {
                     let holdVideo = isVideo && (isCorrupt || signature.dts >= boundary.dts)
                     if holdVideo { boundary.packets += 1; if !isCorrupt { boundary.intactVideo.append(signature) } }
-                    if (isVideo && sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds)
+                    // A new picture far behind the damaged one is the next programme on a lower clock. Held across that, the
+                    // next overlap would end in the old programme's time.
+                    if (isVideo && (sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds
+                            || boundary.sourceSeconds - sourceSeconds >= Self.backwardTriggerSeconds))
                         || boundary.packets >= Self.maximumUnmatchedPackets {
                         damagedBoundary = nil; return Decision(drop: false, event: .damagedBoundaryForwarded)
                     }
@@ -156,6 +159,11 @@ struct LivePacketReplayGuard {
                 c.outgoingVideoTailSeconds = start; c.outgoingVideoTailPackets += 1; c.videoFrontier = signature.dts
                 if isCorrupt { c.containsUnmatchedPackets = true } else { c.pendingVideoSignatures.insert(signature) }
                 overlap = c; return Decision(drop: false, event: nil)
+            }
+            // The picture ran on past the old end and none of it repeats, so sound alone opened this scan. Silence and a
+            // steady tone repeat bit for bit.
+            if sourceSeconds >= start {
+                overlap = nil; return Decision(drop: false, event: .mismatch(videoPackets: 0, audioPackets: c.audio.packets))
             }
         }
         if isVideo, signature.dts > c.admittedVideoFrontier, signature.dts <= c.videoFrontier, !c.pendingVideoSignatures.contains(signature) {
