@@ -39,6 +39,7 @@ final class AudioOutput: @unchecked Sendable {
     var clockCommandRevision: UInt64 { lock.withLock { _clockCommandRevision } }
     var epoch: UInt64 { lock.withLock { _epoch } }
     var rate: Float { synchronizer.rate }
+    var isCommandedToRun: Bool { lock.withLock { commandedRate != 0 || prerollRate != nil } }
     var automaticFlushCount: Int { lock.withLock { _automaticFlushCount } }
     var isReadyForMoreMediaData: Bool { renderer.isReadyForMoreMediaData }
     var prerollPending: Bool { lock.withLock { prerollRate != nil } }

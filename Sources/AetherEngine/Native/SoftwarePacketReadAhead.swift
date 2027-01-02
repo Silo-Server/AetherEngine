@@ -197,7 +197,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
             defer { if let starvationLine { EngineLog.emitLazy(starvationLine, category: .swPlayback) } }
             waitResult = try withCondition { () throws -> (token: UInt64, hadPackets: Bool) in
                 let token = generation; var waitStart: DispatchTime?, waitExpired = false
-                let deadline = maximumWait.map { Date(timeIntervalSinceNow: max(0, $0)) }
+                let deadline = count == 0 ? maximumWait.map { Date(timeIntervalSinceNow: max(0, $0)) } : nil
                 while count == 0, !ended, failure == nil, !closed, !seeking, token == generation, isCurrent() {
                     if waitStart == nil { waitStart = .now(); waitingConsumers += 1; condition.broadcast() }
                     if let deadline { if !condition.wait(until: deadline) { waitExpired = true; break } } else { condition.wait() }

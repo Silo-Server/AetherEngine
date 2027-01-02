@@ -186,7 +186,7 @@ struct LivePictureLoss {
 enum AudioLookaheadPolicy {
     static let targetLeadSeconds = 4.0, preArmPacketBudget = 64
     static let underrunPauseLeadSeconds = 0.15, rebufferResumeLeadSeconds = 2.0
-    static let starvedLeadSeconds = -1.0, directLiveMinimumWaitSeconds = 0.05
+    static let starvedLeadSeconds = -1.0, minimumSourceWaitSeconds = 0.05, maximumVODWaitSeconds = 0.25
 
     enum Verdict: Equatable { case feed, stop }
     enum ClockAction: Equatable { case none, pauseForRebuffer, resume }
@@ -242,11 +242,12 @@ enum AudioLookaheadPolicy {
         if rebuffering { if lead >= rebufferResumeLeadSeconds { return .resume }; guard clockRunning else { return .none } }
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
-    static func directLiveSourceWaitSeconds(
-        clockArmed: Bool, clockRunning: Bool, lastFedAudioPTS: Double, clockSeconds: Double, rate: Float
+    static func sourceWaitSeconds(
+        clockArmed: Bool, clockRunning: Bool, lastFedAudioPTS: Double, clockSeconds: Double, rate: Float,
+        pauseLeadSeconds: Double = underrunPauseLeadSeconds
     ) -> TimeInterval? {
         guard clockArmed, clockRunning, rate > 0, lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return nil }
-        return max((lastFedAudioPTS - clockSeconds - underrunPauseLeadSeconds) / Double(rate), directLiveMinimumWaitSeconds)
+        return max((lastFedAudioPTS - clockSeconds - pauseLeadSeconds) / Double(rate), minimumSourceWaitSeconds)
     }
     static func leadReached(lastFedAudioPTS: Double, clockSeconds: Double, targetLeadSeconds: Double) -> Bool {
         decide(clockArmed: true, preArmPacketsFed: 0, lastFedAudioPTS: lastFedAudioPTS,

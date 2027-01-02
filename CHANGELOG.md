@@ -12,6 +12,7 @@ the public-API contract.
 
 ### Silo fork
 
+- **Playback waits when the connection stalls on the software path.** During an outage the timer could keep running past the last buffered sound, leaving the film ahead of what you saw when the connection came back. It now holds until enough sound is ready again, even if you press Play or change playback speed while waiting.
 - **Skipping in an AV1 film stays quick right after you resume.** On the software path, a skip right after resume or within the buffered portion could force the player to decode an extra stretch of video before the new picture appeared. Skips now pick up at the right spot straight away.
 - **Rewinding a resumed film shows earlier subtitles.** Turning on subtitles while a resumed film was still loading could make the software player treat the earlier part of the film as already read and skip its lines after a rewind. Those lines now appear when you rewind.
 - **Play and Pause keep the position you skipped to while paused.** Pressing Pause or Play right after skipping on the software path could jump back to where you were before the skip. Playback now stays at the new spot.

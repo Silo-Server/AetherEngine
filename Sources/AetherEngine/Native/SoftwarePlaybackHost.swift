@@ -2530,6 +2530,7 @@ final class SoftwarePlaybackHost {
         var readingPastCapForAudio = false, pastCapBoundLogged = false, clockAtLastDrain = Double.nan, lastReadVideoAnySec = Double.nan
         var terminalGeneration = SoftwareTerminalGeneration(), lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false, progressTracker = RebufferProgressTracker(), pauseArmOpen = false
+        var unfedSince = Double.nan
         var parkedSeekGeneration = ctx.seekGeneration
         let decoupleAudio = (!ctx.isLive || ctx.directLiveSource != nil) && ctx.audioDecoder != nil && ctx.audioOutput != nil
         var diagAudioPtsSec = Double.nan, diagAudioPtsGeneration = parkedSeekGeneration
@@ -2690,9 +2691,14 @@ final class SoftwarePlaybackHost {
             }
         }
 
-        func applyAudioClockAction() {
-            guard decoupleAudio, ctx.clockArmed, let aOut = ctx.audioOutput else { return }
-            let clock = aOut.currentTimeSeconds, lead = lastEnqueuedAudioPtsSec.isFinite ? lastEnqueuedAudioPtsSec - clock : 0
+        func applyAudioClockAction(_ aOut: AudioOutput, clock: Double) {
+            var fed = lastEnqueuedAudioPtsSec
+            // A seek can land before its first sound. Count starvation only on an empty VOD source.
+            if !fed.isFinite, ctx.directLiveSource == nil, ctx.readAhead?.queuedPacketCount == 0 {
+                if !unfedSince.isFinite { unfedSince = aOut.resumeTime.seconds; return }
+                fed = unfedSince
+            }
+            let lead = fed.isFinite ? fed - clock : 0
             let action: AudioLookaheadPolicy.ClockAction
             if let dl = ctx.directLiveSource {
                 guard ctx.loopsMayRun || rebuffering else { return }
@@ -2702,8 +2708,10 @@ final class SoftwarePlaybackHost {
             } else {
                 pauseArmOpen = AudioLookaheadPolicy.pauseArmOpens(wasOpen: pauseArmOpen, lead: lead)
                 guard pauseArmOpen, ctx.loopsMayRun || rebuffering else { return }
-                action = AudioLookaheadPolicy.clockAction(rebuffering: rebuffering, lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                action = AudioLookaheadPolicy.clockAction(rebuffering: rebuffering, lastFedAudioPTS: fed,
                                                           clockSeconds: clock, atRingEnd: true, sourceEnded: false)
+                // Play or a speed change can restart the clock before the hold has filled.
+                if rebuffering, action == .none, aOut.isCommandedToRun { aOut.pause() }
             }
             ctx.applyRebufferAction(
                 action, rebuffering: &rebuffering,
@@ -2723,18 +2731,23 @@ final class SoftwarePlaybackHost {
                 return true
             }
 
+            var audioClock = Double.nan
             if decoupleAudio {
                 let gen = ctx.seekGeneration
                 if gen != parkedSeekGeneration {
                     parkedSeekGeneration = gen; freeParkedVideo()
                     lastEnqueuedAudioPtsSec = .nan; diagAudioPtsSec = .nan; diagAudioPtsGeneration = gen
                     if rebuffering { ctx.noteRebuffering(false) }
-                    rebuffering = false; pauseArmOpen = false
+                    rebuffering = false; pauseArmOpen = false; unfedSince = .nan
                 }
                 if ctx.backgroundAudioOnly {
                     freeParkedVideo(); releaseRebufferHold("background audio-only uses audio renderer pacing")
                 } else {
-                    drainParkedVideo(); applyAudioClockAction()
+                    drainParkedVideo()
+                    if ctx.clockArmed, let output = ctx.audioOutput {
+                        audioClock = output.currentTimeSeconds
+                        applyAudioClockAction(output, clock: audioClock)
+                    }
                     if readGateHolds() { waitForRenderer(.readGate); return true }
                 }
             }
@@ -2745,17 +2758,27 @@ final class SoftwarePlaybackHost {
             let packet: UnsafeMutablePointer<AVPacket>?
             do {
                 if let readAhead = ctx.readAhead {
-                    let readyVideo = parkedVideo.first.map(mayDecodeVideo) ?? false
-                    if ctx.directLiveSource != nil {
-                        ctx.diag.update(lastAudioPts: diagAudioPtsSec, parked: parkedVideo.count, rebuffering: rebuffering, generation: diagAudioPtsGeneration)
-                    }
                     let maxWait: TimeInterval?
-                    if parkedVideo.isEmpty {
-                        maxWait = ctx.directLiveSource == nil ? nil : AudioLookaheadPolicy.directLiveSourceWaitSeconds(
+                    if ctx.directLiveSource != nil {
+                        let readyVideo = parkedVideo.first.map(mayDecodeVideo) ?? false
+                        ctx.diag.update(lastAudioPts: diagAudioPtsSec, parked: parkedVideo.count, rebuffering: rebuffering, generation: diagAudioPtsGeneration)
+                        maxWait = parkedVideo.isEmpty ? AudioLookaheadPolicy.sourceWaitSeconds(
                             clockArmed: ctx.clockArmed, clockRunning: ctx.loopsMayRun && !ctx.backgroundAudioOnly && (ctx.audioOutput?.rate ?? 0) != 0,
                             lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: ctx.audioOutput?.currentTimeSeconds ?? .nan, rate: ctx.currentRate)
-                    } else if ctx.directLiveSource != nil { maxWait = readyVideo ? 0 : 0.01 }
-                    else { maxWait = rebuffering ? nil : Self.parkedVideoReadWaitSeconds }
+                            : (readyVideo ? 0 : 0.01)
+                    } else if rebuffering {
+                        maxWait = AudioLookaheadPolicy.maximumVODWaitSeconds
+                    } else if !parkedVideo.isEmpty {
+                        maxWait = Self.parkedVideoReadWaitSeconds
+                    } else if audioClock.isFinite {
+                        // Play, preroll or a speed change can invalidate the deadline while we wait.
+                        let limit = AudioLookaheadPolicy.maximumVODWaitSeconds
+                        let wait = AudioLookaheadPolicy.sourceWaitSeconds(
+                            clockArmed: true, clockRunning: ctx.loopsMayRun,
+                            lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: audioClock, rate: ctx.currentRate,
+                            pauseLeadSeconds: pauseArmOpen ? AudioLookaheadPolicy.underrunPauseLeadSeconds : AudioLookaheadPolicy.starvedLeadSeconds)
+                        maxWait = min(wait ?? limit, limit)
+                    } else { maxWait = nil }
                     packet = try readAhead.read(isCurrent: { ctx.admitsRead(genBeforeRead) }, maximumWait: maxWait)?.makeAVPacket()
                 } else {
                     if replayGeneration != genBeforeRead { replayReader?.reset(); replayGeneration = genBeforeRead }

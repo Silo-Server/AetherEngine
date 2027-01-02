@@ -192,27 +192,35 @@ struct AudioLookaheadStateTests {
 
     @Test("AE#1121: the source wait ends where the running clock would reach the underrun lead")
     func directLiveWaitEndsAtUnderrun() throws {
-        let wait = try #require(AudioLookaheadPolicy.directLiveSourceWaitSeconds(
+        let wait = try #require(AudioLookaheadPolicy.sourceWaitSeconds(
             clockArmed: true, clockRunning: true, lastFedAudioPTS: 12.0, clockSeconds: 10.0, rate: 1))
         #expect(abs(wait - (2.0 - AudioLookaheadPolicy.underrunPauseLeadSeconds)) < 1e-9)
-        let fast = try #require(AudioLookaheadPolicy.directLiveSourceWaitSeconds(
+        let fast = try #require(AudioLookaheadPolicy.sourceWaitSeconds(
             clockArmed: true, clockRunning: true, lastFedAudioPTS: 12.0, clockSeconds: 10.0, rate: 2))
         #expect(abs(fast - wait / 2) < 1e-9)
-        #expect(AudioLookaheadPolicy.directLiveSourceWaitSeconds(
+        #expect(AudioLookaheadPolicy.sourceWaitSeconds(
             clockArmed: true, clockRunning: true, lastFedAudioPTS: 9.0, clockSeconds: 10.0, rate: 1)
-            == AudioLookaheadPolicy.directLiveMinimumWaitSeconds)
+            == AudioLookaheadPolicy.minimumSourceWaitSeconds)
     }
 
     @Test("AE#1121: nothing can underrun while the clock stands, so the source wait has no limit")
     func directLiveWaitUnboundedWhileClockStands() {
         func wait(armed: Bool = true, running: Bool = true, fed: Double = 12, rate: Float = 1) -> Double? {
-            AudioLookaheadPolicy.directLiveSourceWaitSeconds(
+            AudioLookaheadPolicy.sourceWaitSeconds(
                 clockArmed: armed, clockRunning: running, lastFedAudioPTS: fed, clockSeconds: 10, rate: rate)
         }
         #expect(wait(armed: false) == nil)
         #expect(wait(running: false) == nil)
         #expect(wait(fed: .nan) == nil)
         #expect(wait(rate: 0) == nil)
+    }
+
+    @Test("AE#1401 before the first lead, VOD waits until starvation at the selected speed")
+    func waitUntilStarved() {
+        let wait = AudioLookaheadPolicy.sourceWaitSeconds(
+            clockArmed: true, clockRunning: true, lastFedAudioPTS: 10.5, clockSeconds: 10,
+            rate: 2, pauseLeadSeconds: AudioLookaheadPolicy.starvedLeadSeconds)
+        #expect(wait == 0.75)
     }
 
     @Test("advance is compare-and-set: a concurrent reset wins and the fed PTS is not committed")

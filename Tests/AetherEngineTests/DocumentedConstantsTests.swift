@@ -409,6 +409,8 @@ final class DocumentedConstantsTests: XCTestCase {
     func testRebufferProgressNumbersMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)
+        XCTAssertEqual(AudioLookaheadPolicy.maximumVODWaitSeconds, 0.25)
+        assertDocumented("the playing VOD loop waits at most 250 ms", docs)
         XCTAssertEqual(RebufferProgress.publishStepSeconds, 0.1)
         XCTAssertEqual(NativeAVPlayerHost.maximumLiveRebufferTargetMargin, 1.0)
         assertDocumented("| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead", docs)
