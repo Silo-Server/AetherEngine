@@ -22,9 +22,9 @@ struct Issue613PacketCoverageTests {
         Int64((Double(index) * 1000 * 1001 / 24000).rounded())
     }
 
-    private static func packet(pts: Int64, duration: Int64 = 41) -> SoftwareStoredPacket {
+    private static func packet(pts: Int64, duration: Int64 = 41, stream: Int32 = 0) -> SoftwareStoredPacket {
         SoftwareStoredPacket(pts: pts, dts: pts, duration: duration, position: 0,
-                             streamIndex: 0, flags: 0x1, timeBaseNumerator: 1,
+                             streamIndex: stream, flags: 0x1, timeBaseNumerator: 1,
                              timeBaseDenominator: Self.tickRate,
                              bytes: Data(repeating: 7, count: 100), sideData: [])
     }
@@ -70,7 +70,7 @@ struct Issue613PacketCoverageTests {
 
     /// The bound that lets HEVC in: FFmpeg rejects more than 15 reorder pictures, inside the
     /// 32-timestamp queue. Codecs without an established bound keep the strict model.
-    @Test("H.264, HEVC and VC-1 take the successor model, other codecs keep the duration model")
+    @Test("H.264, HEVC and VC-1 allow reordering, MPEG-2 and WMV3 use durations")
     func reorderDepthByCodec() {
         #expect(SoftwarePlaybackHost.presentationReorderDepth(
             codecID: AV_CODEC_ID_H264.rawValue) == 32)
@@ -78,9 +78,37 @@ struct Issue613PacketCoverageTests {
             codecID: AV_CODEC_ID_HEVC.rawValue) == 32)
         #expect(SoftwarePlaybackHost.presentationReorderDepth(
             codecID: AV_CODEC_ID_VC1.rawValue) == 32)
-        for other in [AV_CODEC_ID_AV1, AV_CODEC_ID_VP9, AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_WMV3] {
+        for other in [AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_WMV3] {
             #expect(SoftwarePlaybackHost.presentationReorderDepth(codecID: other.rawValue) == nil)
         }
+    }
+
+    @Test("AE#1495 AV1 and VP9 keep 60 fps coverage across rounding gaps and park at the limit",
+          .timeLimit(.minutes(3)), arguments: [AV_CODEC_ID_AV1.rawValue, AV_CODEC_ID_VP9.rawValue], [false, true])
+    func sixtyFrames(codec: UInt32, withAudio: Bool) async throws {
+        let counter = Counter()
+        let source = SoftwarePacketReadAhead(
+            video: .init(index: 0, numerator: 1, denominator: 1000),
+            audio: withAudio ? .init(index: 1, numerator: 1, denominator: 1000) : nil,
+            byteBudget: 8 << 20, forwardSeconds: 1, initialSourceClock: 0,
+            fifo: try SoftwarePacketDiskFIFO(chunkTargetBytes: 4096),
+            videoReorderDepth: SoftwarePlaybackHost.presentationReorderDepth(codecID: codec)
+        ) { _ in
+            let frame = counter.next() - (withAudio ? 2 : 1)
+            if frame < 0 { return Self.packet(pts: 0, duration: 1200, stream: 1) }
+            guard frame <= 120 else { return nil }
+            let pts = Int64((Double(frame) * 1000 / 60).rounded())
+            return Self.packet(pts: frame < 90 ? pts : pts + 2000, duration: 16)
+        }
+        defer { source.close() }
+        source.start()
+        try await waitFor { source.producerParkedForTesting || source.snapshot.sourceEnded }
+        #expect(source.producerParkedForTesting)
+        #expect(!source.snapshot.sourceEnded)
+        #expect((source.snapshot.frontier ?? 0) >= 0.95)
+        source.updatePlayhead(4)
+        try await waitFor { source.snapshot.sourceEnded }
+        #expect(source.residentRanges == (withAudio ? [0...1.2] : [0...1.483, 3.5...4]))
     }
 
     /// The reported shape. On the duration model the frontier ends at the first rounding hole, 41 ms

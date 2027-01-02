@@ -12,6 +12,7 @@ the public-API contract.
 
 ### Silo fork
 
+- **The buffer bar moves forward on AV1 and VP9 films.** Small rounding differences in frame lengths could make the software player report a gap right after the first picture, freezing the buffer bar even while the film kept loading ahead. It now tracks buffered video across the whole read-ahead.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

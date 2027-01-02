@@ -328,7 +328,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `SoftwareStoredPacket.swift` | Lossless packet envelope (timestamps, flags, side data) for the read-ahead store. |
 | `SoftwareStoredPacket+FFmpeg.swift` | Turns an `AVPacket` into a `SoftwareStoredPacket` and back, sharing the FFmpeg buffer instead of copying where it can (`PacketPayloadOwner`), and tags decoded frames with the cache identity they came from. |
 | `SoftwarePacketCoverage.swift` | Presentation-time coverage of compressed packets the caller still owns, in decode order. |
-| `SoftwareVideoPacketCoverage.swift` | Video coverage qualified against the renderer's successor-PTS durations. |
+| `SoftwareVideoPacketCoverage.swift` | Measures video coverage up to the next picture for H.264, HEVC, VC-1, WMV1, WMV2, AV1 and VP9. |
 | `SoftwareAudioPacketCoverage.swift` | Audio coverage from exact decoded sample geometry where the codec allows it. |
 | `SoftwarePacketCacheTiming.swift` | A separate presentation axis for packets whose PTS the AVI MPEG-4 repair withholds, qualified against the decoder's own frames. |
 | `SoftwareReadAdmission.swift` | Read generations: packets, EOF and errors of a superseded seek or stop are rejected. |
