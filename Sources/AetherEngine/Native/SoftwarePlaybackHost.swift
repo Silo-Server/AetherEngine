@@ -1359,7 +1359,6 @@ final class SoftwarePlaybackHost {
 
         snapsSeeksToKeyframes = SWKeyframeSnap.enabled && videoDecoder is SoftwareVideoDecoder && vCodecID == AV_CODEC_ID_AV1.rawValue
         snapKeyframeSeconds = []
-        refreshSnapKeyframes()
         if let route = AudioRouteDescription.current() {
             EngineLog.emitLazy("[SoftwarePlaybackHost] audioRoute \(route) (session start, live=\(isLive))", category: .swPlayback)
         }
@@ -1384,6 +1383,14 @@ final class SoftwarePlaybackHost {
             if !isLive { onInitialReposition(sourceStart) }
             publishClock(current: start, source: sourceStart)
         } else { initialClockTime = .zero }
+
+        // Matroska reads its cues during the first seek. A skip can follow load immediately.
+        let waitForIndex = !isLive && initialClockTime != .zero
+        let index = refreshSnapKeyframes(priority: waitForIndex ? .userInitiated : .utility)
+        if waitForIndex, let index {
+            await index.value
+            guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+        }
 
         if !isLive, dem.isSourceSeekable, !dem.readsSourceDirectly {
             let video = SoftwarePacketReadAhead.Stream(index: videoStreamIndex, numerator: vtb.num, denominator: vtb.den)
@@ -1789,11 +1796,12 @@ final class SoftwarePlaybackHost {
 
     // MARK: - Keyframe snap & seek
 
-    private func refreshSnapKeyframes() {
-        guard snapsSeeksToKeyframes, let dem = demuxer else { return }
+    @discardableResult
+    private func refreshSnapKeyframes(priority: TaskPriority = .utility) -> Task<Void, Never>? {
+        guard snapsSeeksToKeyframes, let dem = demuxer else { return nil }
         let idx = videoStreamIndex, tb = videoTimeBaseSeconds
-        Task { [weak self] in
-            let keys = await BlockingWork.detached(priority: .utility) { dem.indexedKeyframes(streamIndex: idx).map { Double($0) * tb }.sorted() }.value
+        return Task { [weak self] in
+            let keys = await BlockingWork.detached(priority: priority) { dem.indexedKeyframes(streamIndex: idx).map { Double($0) * tb }.sorted() }.value
             guard let self, self.demuxer === dem else { return }
             if keys.count != self.snapKeyframeSeconds.count {
                 EngineLog.emitLazy("[SWHost] keyframe-snapped seeks: \(keys.count) indexed keyframes", category: .swPlayback)
@@ -1822,7 +1830,7 @@ final class SoftwarePlaybackHost {
     }
 
     @discardableResult
-    func seek(to seconds: Double) async -> Demuxer.RepositionOutcome {
+    func seek(to seconds: Double, snapped: Bool = false) async -> Demuxer.RepositionOutcome {
         guard !stopRequested else { return .superseded }
         guard failure == nil, let dem = demuxer else { return .stalled }
         bumpSeekGeneration()
@@ -1858,7 +1866,7 @@ final class SoftwarePlaybackHost {
 
         var cacheHit = false
         if let packetSource, let cacheGeneration {
-            let prep = await BlockingWork.detached(priority: .userInitiated) { try packetSource.prepareSeek(cacheGeneration, to: sourceSeconds) }.result
+            let prep = await BlockingWork.detached(priority: .userInitiated) { try packetSource.prepareSeek(cacheGeneration, to: sourceSeconds, snapped: snapped) }.result
             guard seekGeneration == generation, !stopRequested else { return .superseded }
             switch prep {
             case .success(let hit):

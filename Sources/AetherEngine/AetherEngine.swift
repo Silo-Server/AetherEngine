@@ -3975,7 +3975,8 @@ public final class AetherEngine: ObservableObject {
             nativeClockSeconds = clockTarget
             clock.currentTime = target
         }
-        if !exact, let host = softwareHost, let landing = host.keyframeLanding(forSession: clockTarget) {
+        let snapped = exact ? nil : softwareHost?.keyframeLanding(forSession: clockTarget)
+        if let landing = snapped {
             target += landing - clockTarget
             clockTarget = landing
         }
@@ -3989,7 +3990,7 @@ public final class AetherEngine: ObservableObject {
             softwareSubtitlePacketStore?.noteHarvestAnchor(.pump, at: landingSource)
             closeOpenEndedSubtitleCues(atSeekFrom: clock.sourceTime, to: landingSource)
             requestSubtitlePrefetchLanding(at: landingSource)
-            hostReposition = await host.seek(to: clockTarget)
+            hostReposition = await host.seek(to: clockTarget, snapped: snapped != nil)
         } else {
             let shouldFinalize = await awaitNativeSeekWithRecovery(
                 target: target, clockTarget: clockTarget, tolerance: tolerance, gen: loadGen, seekGen: seekGen)

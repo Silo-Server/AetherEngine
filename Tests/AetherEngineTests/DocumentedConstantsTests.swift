@@ -830,6 +830,8 @@ final class DocumentedConstantsTests: XCTestCase {
 
     func testKeyframeSnapReachMatchesDocumentation() throws {
         XCTAssertEqual(SWKeyframeSnap.reachSeconds, 10)
+        XCTAssertEqual(SoftwarePacketReadAhead.snappedKeySlackSeconds, 0.0005)
+        assertDocumented("Snapped seeks allow 0.5 ms of rounding slack", try documentation())
         assertDocumented("lands on the keyframe nearest the target, within 10 s", try documentation())
     }
 

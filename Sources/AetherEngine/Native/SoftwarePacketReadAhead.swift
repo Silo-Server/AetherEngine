@@ -23,6 +23,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     enum ReadError: Error { case interrupted, closed, corruptFIFO, idle }
     private enum FailureOrigin: Int { case none = 0, sourceRead = 1024, storage = 2048, envelope = 4096 }
     private struct Keyframe { let seconds: Double, cursor: SoftwarePacketDiskFIFO.Cursor }
+    static let snappedKeySlackSeconds = 0.0005
     private static let maximumKeyframes = 65_536, audioRestartSpacing = 0.25, audioRestartLeadSeconds = 0.2, audioRestartMaximumLeadSeconds = 5.0
 
     private let condition = NSCondition(), consumerLock = NSLock(), fifo: any SoftwarePacketStore
@@ -114,14 +115,16 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         withCondition { generation &+= 1; seeking = true; if seconds.isFinite { sourceClock = seconds }; condition.broadcast(); return generation }
     }
 
-    func prepareSeek(_ token: UInt64, to seconds: Double) throws -> Bool {
+    func prepareSeek(_ token: UInt64, to seconds: Double, snapped: Bool = false) throws -> Bool {
         consumerLock.lock(); defer { consumerLock.unlock() }
         let (restore, videoSkip, audioLine) = try withCondition { () throws -> (SoftwarePacketDiskFIFO.Cursor?, Int, String?) in
             guard token == generation, seeking, !closed else { throw ReadError.interrupted }
             applyCacheTimingLocked()
             let covered = !sourceRepositioning && !resetPending && retainedPacketsUsableLocked
                 && seconds.isFinite && (frontierLocked(at: seconds).map { $0 > seconds } ?? false)
-            let cands = covered ? keyframes.filter { $0.seconds <= seconds }.sorted { $0.seconds < $1.seconds } : []
+            // Converting a snapped keyframe back to source seconds can round just below it.
+            let latestKey = snapped && anchorsOnLastKeyframe ? seconds + Self.snappedKeySlackSeconds : seconds
+            let cands = covered ? keyframes.filter { $0.seconds <= latestKey }.sorted { $0.seconds < $1.seconds } : []
             let anchor = cands.isEmpty ? nil : cands[max(0, cands.count - (anchorsOnLastKeyframe ? 1 : 2))]
             var cursor = anchor?.cursor, skip = 0, line: String?
             if let anchor, audio != nil {
