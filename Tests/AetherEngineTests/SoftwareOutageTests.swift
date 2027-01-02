@@ -112,15 +112,21 @@ struct SoftwareOutageTests {
         host.pause()
         let stopped = host.currentTime
         #expect(stopped > 1 && stopped < 5)
+        // A full layer starts immediately, so there would be no pending preroll to cancel.
+        try await waitFor { host.clockRateForTesting == 0 }
+        host.videoRendererForTesting.readyForMoreMediaDataForTesting = { true }
         let events = OSAllocatedUnfairLock<[ClockHoldEvent]>(initialState: [])
         host.onClockHoldTransition = { transition in events.withLock { $0.append(transition.event) } }
         host.play()
         host.setRate(1.25)
+        let first = events.withLock { $0.first }
+        try #require(first == .began)
         try await waitFor { events.withLock { $0.count >= 2 } }
         let release = events.withLock { $0[1] }
         #expect(release == .released(.cancelled))
         #expect(host.clockRateForTesting == 0)
         #expect(host.isRebuffering)
+        host.videoRendererForTesting.readyForMoreMediaDataForTesting = nil
         reader.release()
         try await waitFor { !host.isRebuffering || host.failure != nil }
         #expect(host.failure == nil)
