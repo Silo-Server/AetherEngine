@@ -358,6 +358,9 @@ After the deadline:
 
 - The original AVPlayer seek stays alive as the recovery intent (`pendingRecoverySeekClockTarget`).
 - The producer is re-anchored at the target only when it is really starved. A healthy but slow producer keeps its progress.
+- A producer that opened at the target segment, has not finished it, and keeps receiving source bytes also keeps its progress (`segmentProgress`, AE#1457). On a slow link, AVPlayer can still have no playable buffer at the target after 8 s while that segment is arriving. It shares the same four 4 s extensions as a target that fills slowly.
+- `SeekDeadlineRecovery` runs the recovery steps: up to four 4 s extensions, one second seek, one producer restart, and up to four 4 s waits after that. The restart can still run after the second seek if a source that was sending stops. No counter resets, so the wait ends after about 44 s at most.
+- Starvation is measured from the picture on screen (`rendered`) rather than `AVPlayerItem.currentTime()`. While a forward seek is pending, `currentTime()` can already report the target, making a starved seek look buffered (AE#1459).
 - The scrub clock is held while the intent is pending, so recovery nudges cannot bounce it (#37).
 - A late landing sets the clock from the rendered frame, re-anchors subtitles once, and reconciles transport state afterwards. Both orders of the landing/deadline race on the MainActor are handled.
 

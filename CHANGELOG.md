@@ -16,6 +16,11 @@ the public-API contract.
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
   be slower (0.7 s measured). The read-ahead is as large as before.
+- **Skips on a slow connection show their picture sooner.** On the native path, skipping to an unbuffered spot that
+  had nothing ready after 8 s was treated as stuck and restarted from scratch, throwing away what had already
+  downloaded. The player now keeps loading while data for that spot keeps arriving, for up to 16 s longer. In a test
+  skip back at 1 Mbit/s, the picture appeared in 14 s instead of 20 s. Forward skips that truly stall also recover
+  more reliably.
 - **Waiting on a slow connection no longer shows as a seek.** When the player asked again for a piece of film that had
   not finished arriving, or moved past buffered film into the next unbuffered piece, fetching it could raise `isSeeking`
   even though nobody had skipped.

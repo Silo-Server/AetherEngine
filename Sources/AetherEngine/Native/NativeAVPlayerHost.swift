@@ -850,18 +850,25 @@ final class NativeAVPlayerHost {
         return end
     }
 
-    func seekBufferSnapshot(target: Double, excludeAtOrAbove: Double?) async -> SeekBufferSnapshot {
+    func seekBufferSnapshot(target: Double, rendered: Double, excludeAtOrAbove: Double?) async -> SeekBufferSnapshot {
         guard let item = avPlayer.currentItem else { return SeekBufferSnapshot(bufferedEnd: 0, targetIsland: 0) }
         return await AVFoundationOffMain.read(item, on: Self.offMainReadQueue) { item in
-            let now = item.currentTime().seconds
             let ranges = item.loadedTimeRanges.map { v -> (Double, Double) in
                 let r = v.timeRangeValue; return (r.start.seconds, (r.start + r.duration).seconds)
             }
-            return SeekBufferSnapshot(
-                bufferedEnd: NativeAVPlayerHost.contiguousBufferedEnd(ranges: ranges, now: now),
-                targetIsland: NativeAVPlayerHost.bufferedSecondsInWindow(
-                    ranges: ranges, target: target, tolerance: 1.0, window: 30.0, excludeAtOrAbove: excludeAtOrAbove))
+            return Self.seekBufferSnapshot(ranges: ranges, target: target, rendered: rendered, excludeAtOrAbove: excludeAtOrAbove)
         }
+    }
+
+    /// `bufferedEnd` counts from `rendered`, the position the caller compares it with. `currentTime()` can already read
+    /// the target while the seek is pending (AE#1459).
+    nonisolated static func seekBufferSnapshot(
+        ranges: [(Double, Double)], target: Double, rendered: Double, excludeAtOrAbove: Double?
+    ) -> SeekBufferSnapshot {
+        SeekBufferSnapshot(
+            bufferedEnd: contiguousBufferedEnd(ranges: ranges, now: rendered),
+            targetIsland: bufferedSecondsInWindow(
+                ranges: ranges, target: target, tolerance: 1.0, window: 30.0, excludeAtOrAbove: excludeAtOrAbove))
     }
 
     nonisolated static func bufferedSecondsInWindow(

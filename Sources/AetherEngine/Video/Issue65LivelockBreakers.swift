@@ -113,3 +113,36 @@ final class AtomicBool: @unchecked Sendable {
     func get() -> Bool { storage.withLock { $0 } }
     func set(_ newValue: Bool) { storage.withLock { $0 = newValue } }
 }
+
+/// What a native seek does each time its deadline passes: at most four more windows while the target fills, one seek
+/// again, one producer restart, and four windows after that. Nothing here starts a count over, so the wait stays bounded.
+struct SeekDeadlineRecovery {
+    enum Step: Equatable { case extend, seekAgain(restarts: Bool), wait(restarts: Bool), giveUp }
+
+    private(set) var extensions = 0, waits = 0
+    private var lastIsland: Double?, hasSeekedAgain = false, hasRestarted = false
+
+    /// - Parameter isArriving: The producer is still writing the target's segment. AVPlayer has nothing there before its
+    ///   first fragment is complete, and a restart would start the segment over (AE#1457).
+    mutating func next(targetIsland: Double, isStarved: Bool, isBeyondCoverage: Bool, isArriving: Bool) -> Step {
+        let limit = AetherEngine.nativeSeekMaxDeadlineExtensions
+        // Coverage is read a moment earlier. A producer that came in since then is at the target.
+        let isBeyondCoverage = isBeyondCoverage && !isArriving
+        defer { lastIsland = targetIsland }
+        if AetherEngine.shouldExtendSeekDeadlineForProgress(
+            targetIslandSeconds: targetIsland, previousIslandSeconds: lastIsland, extensionsUsed: extensions, maxExtensions: limit,
+            islandFloor: AetherEngine.nativeSeekProgressIslandFloorSeconds, targetBeyondProducerCoverage: isBeyondCoverage,
+            targetSegmentArriving: isArriving) {
+            extensions += 1
+            return .extend
+        }
+        guard !hasSeekedAgain || waits < limit else { return .giveUp }
+        // The restart can come later than the second seek: a source that was still sending may stop.
+        let restarts = !hasRestarted && AetherEngine.shouldReanchorProducerAfterSeekDeadline(
+            isStarved: isStarved, targetBeyondProducerCoverage: isBeyondCoverage, targetSegmentArriving: isArriving)
+        if restarts { hasRestarted = true }
+        guard hasSeekedAgain else { hasSeekedAgain = true; return .seekAgain(restarts: restarts) }
+        waits += 1
+        return .wait(restarts: restarts)
+    }
+}
