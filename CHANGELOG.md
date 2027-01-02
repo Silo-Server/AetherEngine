@@ -16,6 +16,9 @@ the public-API contract.
   playlist, the refusal used to go unanswered for 45 seconds. The engine now reports `.masterPlaylistRejected`
   right away, even on a paused resume or behind a relay, so the app can switch to another stream.
   The original deadline still applies if the app misses the refusal.
+- **An SDR stream after an HDR film no longer leaves Apple TV stuck in HDR mode.** On the remote HLS route, an SDR
+  picture now clears the engine's previous HDR request and keeps a matching frame rate. Audio-only loads and display
+  handoffs clear stale requests too, while leaving a request written by the host in place.
 - **A remote HLS film that starts paused no longer misses its picture format or audio tracks.** When AVPlayer fills in
   tracks after the stream becomes ready, the engine now reads them even while paused, so audio choices appear and an SDR
   picture still releases an earlier HDR mode. A temporary empty track list no longer clears tracks that were already

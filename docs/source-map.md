@@ -251,7 +251,7 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `DisplayCriteriaController.swift` | AVDisplayManager content-rate / dynamic-range hints (native path). |
+| `DisplayCriteriaController.swift` | AVDisplayManager requests for frame rate and dynamic range. Clears only the request this controller wrote. |
 | `FrameRateSnap.swift` | Snaps to standard rates (23.976, 24, 25, 29.97, 30, 50, 59.94, 60). |
 | `DisplayCriteriaOwner.swift` | `DisplayCriteriaOwner`: who writes `preferredDisplayCriteria` for a load (AE#842). |
 | `DisplayPreparation.swift` | `prepareDisplay(for:)` and `ExpectedVideoPresentation`: the mode switch started before a load. |
