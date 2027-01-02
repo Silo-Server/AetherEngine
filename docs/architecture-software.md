@@ -630,7 +630,7 @@ After a reconnect, a live source can send packets again that the engine already 
 
 ### A start the server places
 
-With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. After a longer pause it goes on at the oldest keyframe the ring still has. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
+With `LoadOptions.liveSourcePlacesStart` the server has chosen where a raw live stream begins. The session starts at its first keyframe as soon as that is there, and keeps everything that came as buffer. Without a DVR window it uses a ring of 60 s that publishes no window. When a pause outlasts what the ring holds, playback resumes halfway between the oldest stored keyframe and the newest media. The oldest keyframe is the next to be evicted, so resuming there would lose its place again within a group of pictures. A DVR window still lands on its oldest keyframe, because there the viewer chose how far back to be. In the background that ring feeds sound alone, and the picture comes back at the next keyframe.
 
 Two more rules apply, because such a stream comes straight from the provider:
 
