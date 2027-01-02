@@ -143,6 +143,36 @@ final class Issue99BridgeResumeTests: XCTestCase {
         )
     }
 
+    /// AE#1265: FFmpeg's E-AC-3 encoder queues its input times and cannot be flushed, so the first packet after a
+    /// seek back came out stamped with the old position, and the producer parked on a segment far ahead.
+    func testRestartWithoutEOFStartsOnTheNewPosition() throws {
+        for mode in [AudioBridge.Mode.surroundCompat, .lossless] {
+            var (packets, codecpar, tb, demuxer) = try readAudioPackets(wav: makeWAV(sampleRate: 48_000, channels: 6, seconds: 1.0))
+            defer { freeAll(&packets); demuxer.close() }
+            let bridge = try AudioBridge(srcCodecpar: codecpar, srcTimeBase: tb, mode: mode)
+            defer { bridge.close() }
+            func feed(_ part: ArraySlice<UnsafeMutablePointer<AVPacket>>, at seconds: Double) throws -> [Int64] {
+                let offset = Int64((seconds / av_q2d(tb)).rounded())
+                var out: [UnsafeMutablePointer<AVPacket>] = []
+                defer { freeAll(&out) }
+                for p in part {
+                    p.pointee.pts += offset; p.pointee.dts += offset
+                    out.append(contentsOf: try bridge.feed(packet: p))
+                }
+                return out.map(\.pointee.pts)
+            }
+
+            let half = packets.count / 2
+            XCTAssertFalse(try feed(packets[..<half], at: 172).isEmpty, "precondition: a healthy bridge emits packets")
+            bridge.startSegment()
+            let times = try feed(packets[half...], at: 11)
+            let expected = av_rescale_q(packets[half].pointee.pts, tb, bridge.encoderTimeBase)
+            XCTAssertLessThan(abs(try XCTUnwrap(times.first) - expected), 4_000,
+                              "\(mode): starts at \(Double(times[0]) / 48_000) s after a seek to \(Double(expected) / 48_000) s")
+            XCTAssertEqual(times, times.sorted(), "\(mode)")
+        }
+    }
+
     /// Feeding after an EOF flush WITHOUT startSegment() is a caller bug; it must surface loudly
     /// instead of silently returning zero packets forever.
     func testFeedAfterEOFFlushWithoutStartSegmentThrows() throws {

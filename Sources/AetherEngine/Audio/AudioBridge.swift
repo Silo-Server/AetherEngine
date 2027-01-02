@@ -272,7 +272,8 @@ final class AudioBridge: @unchecked Sendable {
     func startSegment() {
         opLock.withLock {
             defer { publishLiveBytes() }
-            if drainedAtEOF { rebuildEncoderAfterEOFDrain(); drainedAtEOF = false }
+            // AE#1265: FFmpeg's E-AC-3 encoder cannot be flushed, so it would stamp the next packet with the old position.
+            if drainedAtEOF || outputCodecID == AV_CODEC_ID_EAC3 { rebuildEncoder(); drainedAtEOF = false }
             if let f = fifo { av_audio_fifo_reset(f) }
             decoder.flush()
             if let swr = resampler.swr { _ = swr_init(swr) }
@@ -584,7 +585,7 @@ final class AudioBridge: @unchecked Sendable {
         }
     }
 
-    private func rebuildEncoderAfterEOFDrain() {
+    private func rebuildEncoder() {
         guard outputCodecID != Self.pcmOutputCodecID, let oldEnc = encoderCtx,
               let encCodec = avcodec_find_encoder(outputCodecID), let enc = avcodec_alloc_context3(encCodec) else { return }
         enc.pointee.sample_rate = oldEnc.pointee.sample_rate; enc.pointee.sample_fmt = pcmSampleFmt
