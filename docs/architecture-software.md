@@ -637,6 +637,10 @@ Two more rules apply, because such a stream comes straight from the provider:
 - **Missing sound does not stop the picture.** The clock normally pauses when the sound runs out. When more than 1 s of picture has come since the last sound packet, the sound is missing, and the clock follows the picture instead. This also covers a channel without sound and a sound track that sends nothing at the start. A source that sends neither still pauses the clock.
 - **Sound without its picture ends the session.** After a reconnect the picture can be a stream this session does not decode. When 5 s of sound come without a picture, the session fails with `liveSourceUnavailable`, and a new load finds the picture. The rule needs a moving picture first (10 pictures less than 1 s apart), so a radio channel with a still picture plays on. Like a read failure, it ends the session when the source is read, not when playback gets there.
 
+### Pictures before the first keyframe
+
+A live source is joined in the middle. The pictures shown before its first keyframe can refer to ones that never came. libavcodec leaves them out, except in MPEG-2 coded as single fields, where it draws grey blocks. For a live MPEG-2 source, `SoftwareVideoDecoder` drops pictures timed before the first keyframe that has a timestamp (`skipsPicturesBeforeFirstKeyframe`). This arms on open and after every flush, and takes effect when that keyframe is fed, so any picture already handed out stays. A later seek target stays in force.
+
 ### Software Live without DVR
 
 Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on the existing Demuxer connection.

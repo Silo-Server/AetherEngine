@@ -1252,6 +1252,7 @@ final class SoftwarePlaybackHost {
         if deinterlaceConfig.inverseTelecine { deinterlaceConfig.sourceFrameRate = DeinterlaceConfig.SourceFrameRate(stream: vStream) }
         if let swDecoder = videoDecoder as? SoftwareVideoDecoder {
             swDecoder.deinterlaceConfig = deinterlaceConfig
+            swDecoder.skipsPicturesBeforeFirstKeyframe = isLive
             let autoVT = Self.autoPrefersVideoToolboxForGPUStage(
                 codecpar: vStream.pointee.codecpar.map { UnsafePointer($0) },
                 hasGPUStage: upscalePlan != nil || videoProcessingPlan != nil, deinterlace: deinterlaceConfig)

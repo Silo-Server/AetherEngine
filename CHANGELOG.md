@@ -20,6 +20,9 @@ the public-API contract.
 - **Resuming a live channel after a long pause no longer jumps ahead repeatedly.** Without a rewind window, playback
   restarted at the oldest buffered picture, which expired moments later and forced another jump every couple of seconds.
   Playback now resumes halfway through what is still buffered, with room before that part expires too.
+- **Fewer grey blocks when tuning into or skipping in a live MPEG-2 channel.** Joining a broadcast coded as
+  single fields mid-stream can show a few frames with grey blocks, because they depend on picture data sent before you
+  tuned in. Once the first full picture arrives, frames timed before it are now skipped.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
