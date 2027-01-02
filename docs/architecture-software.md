@@ -620,6 +620,8 @@ After a reconnect, a live source can send packets again that the engine already 
 
 - The guard holds suspect packets in quarantine until it knows whether they are new. Quarantine is bounded to 96 MiB and 10,000 packets. EOF, a read failure, cancellation and explicit positioning release the packets it owns.
 - A verified partial replay is never forwarded as fresh media.
+- **Sound alone is no replay.** Silence or a steady tone can repeat bit for bit, and after a clock step back it can do so at the same timestamps. When no picture has matched, new pictures past the old end close the scan after 0.5 s (two frame intervals on sparse video) or 64 packets, and the held packets are forwarded.
+- **A damaged last picture is not held into the next programme.** The guard holds a damaged picture briefly in case a reconnect sends an intact copy. A new picture timed 1.5 s or more earlier that does not match history ends the wait, and the held packets are forwarded.
 - An interrupted source surfaces as `liveSourceUnavailable`. Retry timing is left to the app, and transport loss is not treated as a codec incompatibility.
 
 **Settling tail.** After paired verification, exact matching packets that the demuxer releases late stay suppressed until each track has advanced past the backward-discontinuity threshold. This tail never discards different compressed bytes just because their timestamps repeat.
