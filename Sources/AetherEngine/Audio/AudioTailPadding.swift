@@ -48,12 +48,18 @@ enum AudioTailPadding {
         guard let enc = encOpt else { return .unavailable("encoder context allocation failed") }
 
         enc.pointee.sample_rate = par.sample_rate; enc.pointee.time_base = AVRational(num: 1, den: par.sample_rate)
-        if par.ch_layout.order == AV_CHANNEL_ORDER_UNSPEC { av_channel_layout_default(&enc.pointee.ch_layout, par.ch_layout.nb_channels) }
+        if codecID == AV_CODEC_ID_EAC3, par.ch_layout.nb_channels > 6 {
+            // AE#1505: FFmpeg's encoder stops at 5.1, and Apple's decoder takes a 5.1 frame inside a 7.1 track.
+            av_channel_layout_default(&enc.pointee.ch_layout, 6)
+        } else if par.ch_layout.order == AV_CHANNEL_ORDER_UNSPEC { av_channel_layout_default(&enc.pointee.ch_layout, par.ch_layout.nb_channels) }
         else { var l = par.ch_layout; guard av_channel_layout_copy(&enc.pointee.ch_layout, &l) >= 0 else { return .unavailable("channel layout copy failed") } }
         enc.pointee.bits_per_raw_sample = par.bits_per_raw_sample
         guard let format = sampleFormat(for: codec, bitsPerRawSample: par.bits_per_raw_sample) else { return .unavailable("the encoder lists no sample format") }
         enc.pointee.sample_fmt = format
-        if par.bit_rate > 0, codecID == AV_CODEC_ID_AC3 || codecID == AV_CODEC_ID_EAC3 || codecID == AV_CODEC_ID_AAC { enc.pointee.bit_rate = par.bit_rate }
+        if par.bit_rate > 0, codecID == AV_CODEC_ID_AC3 || codecID == AV_CODEC_ID_EAC3 || codecID == AV_CODEC_ID_AAC {
+            // A 7.1 track's rate covers two frames, more than one can hold.
+            enc.pointee.bit_rate = codecID == AV_CODEC_ID_EAC3 ? min(par.bit_rate, 640_000) : par.bit_rate
+        }
         if codecID == AV_CODEC_ID_ALAC, let fl = alacFrameLength(par) { enc.pointee.frame_size = fl }
         let openRet = avcodec_open2(enc, codec, nil)
         guard openRet >= 0 else { return .unavailable("avcodec_open2 refused the track's parameters (\(openRet))") }

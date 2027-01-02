@@ -36,6 +36,7 @@ struct Issue1208BridgeSourceGapTests {
         var packets: [UnsafeMutablePointer<AVPacket>] = []
         var codecpar: UnsafeMutablePointer<AVCodecParameters>!
         var timeBase = AVRational(num: 1, den: 1)
+        private(set) var skippedSeconds = 0.0
 
         /// Every packet from `gapAfter` seconds on moves `gapSeconds` later, as if the stretch between
         /// had been lost.
@@ -75,11 +76,27 @@ struct Issue1208BridgeSourceGapTests {
             }
             demuxer.close()
         }
+
+        /// Cuts the packets that start inside `skips` to one byte. The decoder rejects those, so they go in and
+        /// give no audio while the times run on. With `closeUp` the times after them move back, so nothing jumps.
+        func skip(_ skips: [Range<Double>], closeUp: Bool = false) {
+            for packet in packets {
+                let start = Double(packet.pointee.pts) * av_q2d(timeBase)
+                if closeUp {
+                    let ticks = Int64((skippedSeconds / av_q2d(timeBase)).rounded())
+                    packet.pointee.pts -= ticks
+                    packet.pointee.dts -= ticks
+                }
+                guard skips.contains(where: { $0.contains(start) }) else { continue }
+                skippedSeconds += Double(packet.pointee.size) / Double(48_000 * 2 * 2)
+                packet.pointee.size = 1
+            }
+        }
     }
 
     /// Feeds every packet plus the EOF flush and returns where the output ends, in seconds.
     private func outputEnd(_ fixture: Fixture, fillsGaps: Bool,
-                           beforeFeed: (Int, AudioBridge) -> Void = { _, _ in }) throws -> (end: Double, filled: [AudioBridge.FilledGap]) {
+                           beforeFeed: (Int, AudioBridge) -> Void = { _, _ in }) throws -> (start: Double, end: Double, filled: [AudioBridge.FilledGap]) {
         let bridge = try AudioBridge(srcCodecpar: fixture.codecpar, srcTimeBase: fixture.timeBase, mode: .surroundCompat)
         defer { bridge.close() }
         bridge.setFillsSourceGaps(fillsGaps)
@@ -97,9 +114,9 @@ struct Issue1208BridgeSourceGapTests {
             filled.append(contentsOf: bridge.takeFilledGaps())
         }
         out.append(contentsOf: bridge.flush())
-        let last = try #require(out.last)
+        let first = try #require(out.first), last = try #require(out.last)
         let end = Double(last.pointee.pts + last.pointee.duration) * av_q2d(bridge.encoderTimeBase)
-        return (end, filled)
+        return (Double(first.pointee.pts) * av_q2d(bridge.encoderTimeBase), end, filled)
     }
 
     @Test("A gap in the source is filled, so the output still ends where the source does")
@@ -147,6 +164,55 @@ struct Issue1208BridgeSourceGapTests {
         #expect(result.filled.count == 1)
         let gap = try #require(result.filled.first)
         #expect(abs((gap.to - gap.from) - 1) < 0.03, "filled \(gap.from)-\(gap.to)s")
+    }
+
+    /// A restart can decode a made-up time first, when the decoder rejects the timed head of a lace. That time places
+    /// the sound, but the 0.3 s to the first real one is no gap. The 1 s between two real times later still is.
+    @Test("A restart on a made-up time starts there and measures gaps from the first real time (AE#1366)")
+    func madeUpRestartTimeIsNoGap() throws {
+        let fixture = try Fixture(seconds: 3) { t in t == 0 ? 1 : (t < 2 ? 1.3 : 2.3) }
+        SynthesizedAudioTime.mark(fixture.packets[0])
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.start - 1) < 0.001, "starts at \(result.start)s")
+        #expect(abs(result.end - 5) < 0.001, "3 s of sound and 1 s of silence from 1 s, but it ends at \(result.end)s")
+        #expect(result.filled.count == 1, "filled \(result.filled)")
+    }
+
+    /// The decoder skips sixteen short stretches of a film and its packets run on: 1.06 s ahead by the end.
+    @Test("Short stretches the decoder skips are filled, so the output still ends where the source does (AE#1268)")
+    func decoderSkipsAreFilled() throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        fixture.skip([1.0..<1.06, 1.5..<1.56, 2.0..<2.06])
+        #expect(fixture.skippedSeconds > 0.15)
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.end - fixture.lastSourceEnd) < 0.001,
+                "output ends at \(result.end)s, source at \(fixture.lastSourceEnd)s")
+        #expect(result.filled.isEmpty, "no packet was lost, so the damaged-stretch check must not hear of it")
+    }
+
+    @Test("A packet without audio and without a jump after it is not filled, nor is any skip on live",
+          arguments: [true, false])
+    func skipsWithoutAJumpAreLeftAlone(closesUp: Bool) throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        let sourceEnd = fixture.lastSourceEnd
+        fixture.skip([1.0..<1.06, 1.5..<1.56, 2.0..<2.06], closeUp: closesUp)
+        let result = try outputEnd(fixture, fillsGaps: closesUp)
+        #expect(abs(result.end - (sourceEnd - fixture.skippedSeconds)) < 0.001)
+    }
+
+    /// The last good packet before the skip is stamped 10 ms early. Measured from it alone, the skip looks 10 ms
+    /// longer than the sound that is missing.
+    @Test("A timestamp that is early before a skip adds no silence of its own", arguments: [true, false])
+    func jitterBeforeASkipIsNotFilled(closesUp: Bool) throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        fixture.skip([1.0..<1.06], closeUp: closesUp)
+        let skip = try #require(fixture.packets.firstIndex { $0.pointee.size == 1 })
+        let early = Int64((0.01 / av_q2d(fixture.timeBase)).rounded())
+        fixture.packets[skip - 1].pointee.pts -= early
+        fixture.packets[skip - 1].pointee.dts -= early
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.end - fixture.lastSourceEnd) < 0.001,
+                "output ends at \(result.end)s, source at \(fixture.lastSourceEnd)s")
     }
 
     @Test("A noteTimelineJump offset (sequential seam) does not read as a gap")

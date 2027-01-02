@@ -1936,6 +1936,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             guard let repaired = Self.synthesizedDts(anchor: anchor, stride: stride) else { return false }
             packet.pointee.dts = repaired; packet.pointee.pts = repaired
             synthesized = true
+            if isAudio { SynthesizedAudioTime.mark(packet) }
             noteSynthesizedTimestamp(strideTicks: stride, isVideo: isVideo)
         }
         return true

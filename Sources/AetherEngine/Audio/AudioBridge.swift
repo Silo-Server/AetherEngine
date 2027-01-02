@@ -14,6 +14,8 @@ final class AudioBridge: @unchecked Sendable {
     typealias Mode = AudioBridgeMode
 
     static let pcmOutputCodecID = AV_CODEC_ID_PCM_S24LE, pcmHLSCodecs = "ipcm"
+    /// Matroska rounds times to 1 ms, so a jump has to be clearly longer. The skips reported were 11 to 103 ms.
+    static let decoderSkipMinimumSeconds = 0.005
     static let maxGapFillSeconds = 30.0, silentFeedPacketThreshold = 64, trueHDSilentFeedPacketThreshold = 1200
     private static let silentFeedEncoderFrameMultiple: Int64 = 4, assumedEncoderFrameSize: Int32 = 4096, avNoPTS: Int64 = -0x7FFFFFFFFFFFFFFF - 1
 
@@ -118,6 +120,8 @@ final class AudioBridge: @unchecked Sendable {
 
     private var stats = FeedStats(), nextEncoderPTS: Int64 = 0, rebaseFromNextSourcePTS = true, fillsSourceGaps = false
     private var consumedSource: SourcePosition?, lastPacketSource: SourcePosition?, filledGaps: [FilledGap] = []
+    /// AE#1268: a packet gave no audio, and no timed one has given any since.
+    private var pendingSkip = false
 
     var feedStats: FeedStats { stats }
     var fifoSampleCount: Int { liveBytes.fifoSamples }
@@ -268,12 +272,13 @@ final class AudioBridge: @unchecked Sendable {
     func startSegment() {
         opLock.withLock {
             defer { publishLiveBytes() }
-            if drainedAtEOF { rebuildEncoderAfterEOFDrain(); drainedAtEOF = false }
+            // AE#1265: FFmpeg's E-AC-3 encoder cannot be flushed, so it would stamp the next packet with the old position.
+            if drainedAtEOF || outputCodecID == AV_CODEC_ID_EAC3 { rebuildEncoder(); drainedAtEOF = false }
             if let f = fifo { av_audio_fifo_reset(f) }
             decoder.flush()
             if let swr = resampler.swr { _ = swr_init(swr) }
             swrUsedSinceReset = false; shapingStage?.reset()
-            rebaseFromNextSourcePTS = true; consumedSource = nil; lastPacketSource = nil; filledGaps.removeAll()
+            rebaseFromNextSourcePTS = true; consumedSource = nil; lastPacketSource = nil; pendingSkip = false; filledGaps.removeAll()
         }
     }
 
@@ -293,6 +298,7 @@ final class AudioBridge: @unchecked Sendable {
         stats.packetsFed += 1; stats.packetsFedSinceLastEnqueue += 1
         var results: [UnsafeMutablePointer<AVPacket>] = []
         let packetPts = packet.pointee.pts; var firstFrameOfPacket = true
+        let sourcePts = SynthesizedAudioTime.isMarked(packet) ? Self.avNoPTS : packetPts
 
         func receiveDecodedFrames() {
             while true {
@@ -305,9 +311,12 @@ final class AudioBridge: @unchecked Sendable {
                 stats.framesDecoded += 1
                 if rebaseFromNextSourcePTS, packetPts != Self.avNoPTS {
                     nextEncoderPTS = av_rescale_q(packetPts, srcTimeBase, encoderTimeBase) &+ Int64(enc.pointee.initial_padding)
-                    rebaseFromNextSourcePTS = false; consumedSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate); lastPacketSource = nil
-                } else if firstFrameOfPacket { fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results) }
-                if firstFrameOfPacket, packetPts != Self.avNoPTS { lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate) }
+                    rebaseFromNextSourcePTS = false
+                } else if firstFrameOfPacket { fillSourceGapIfNeeded(before: sourcePts, enc: enc, fifo: fifoPtr, results: &results) }
+                if firstFrameOfPacket, sourcePts != Self.avNoPTS {
+                    lastPacketSource = SourcePosition(pts: sourcePts, rate: sf.pointee.sample_rate)
+                    if consumedSource == nil { consumedSource = lastPacketSource }
+                }
                 firstFrameOfPacket = false
                 let droppedBefore = stats.framesDroppedBeforeFIFO, n = sf.pointee.nb_samples, r = sf.pointee.sample_rate
                 resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, fifo: fifoPtr)
@@ -322,9 +331,12 @@ final class AudioBridge: @unchecked Sendable {
         if sendRet == FFmpegErr.eagain {
             firstFrameOfPacket = false; receiveDecodedFrames(); firstFrameOfPacket = true; sendRet = avcodec_send_packet(dec, packet)
         }
+        let heardBefore = stats.framesDecoded - stats.framesDroppedBeforeFIFO
         if sendRet == FFmpegErr.invalidData || sendRet == FFmpegErr.einval { stats.packetsRejected += 1; stats.lastDecodeErrorCode = sendRet }
         else if sendRet < 0 { throw AudioBridgeError.sendPacketFailed(code: sendRet) }
         else { receiveDecodedFrames() }
+        if stats.framesDecoded - stats.framesDroppedBeforeFIFO == heardBefore { pendingSkip = true }
+        else if sourcePts != Self.avNoPTS { pendingSkip = false }
 
         do { try drainFIFOIntoEncoder(enc: enc, fifo: fifoPtr, requireFull: true, results: &results) } catch {
             for p in results { var pp: UnsafeMutablePointer<AVPacket>? = p; trackedPacketFree(&pp) }
@@ -369,8 +381,21 @@ final class AudioBridge: @unchecked Sendable {
     private func fillSourceGapIfNeeded(before packetPts: Int64, enc: UnsafeMutablePointer<AVCodecContext>,
                                        fifo: OpaquePointer, results: inout [UnsafeMutablePointer<AVPacket>]) {
         guard fillsSourceGaps, packetPts != Self.avNoPTS, let consumed = consumedSource, srcTimeBase.den > 0, srcTimeBase.num > 0 else { return }
-        let expected = consumed.expected(in: srcTimeBase), tb = av_q2d(srcTimeBase)
-        if let last = lastPacketSource, Double(packetPts &- last.expected(in: srcTimeBase)) * tb < HLSSegmentProducer.audioHoleThresholdSeconds { return }
+        let tb = av_q2d(srcTimeBase)
+        if let last = lastPacketSource {
+            let jump = Double(packetPts &- last.expected(in: srcTimeBase)) * tb
+            if jump < HLSSegmentProducer.audioHoleThresholdSeconds {
+                // AE#1268: without a packet that gave no audio, a short jump is only timestamp jitter. With one, an early
+                // time before it makes the jump too long, so never fill more than the sample count is behind.
+                guard pendingSkip else { return }
+                let missing = min(jump, Double(packetPts &- consumed.expected(in: srcTimeBase)) * tb)
+                guard missing >= Self.decoderSkipMinimumSeconds else { return }
+                pushSilence(samples: Int((missing * Double(enc.pointee.sample_rate)).rounded()), enc: enc, fifo: fifo, results: &results)
+                consumedSource?.advance(samples: Int32((missing * Double(consumed.rate)).rounded()), rate: consumed.rate, timeBase: srcTimeBase)
+                return
+            }
+        }
+        let expected = consumed.expected(in: srcTimeBase)
         guard let span = HLSSegmentProducer.audioHoleSpan(writtenEnd: expected, nextDts: packetPts, timeBase: srcTimeBase) else {
             if Double(packetPts &- expected) * tb > AudioTailPadding.maxFillSeconds { consumedSource = SourcePosition(pts: packetPts, rate: consumed.rate) }
             return
@@ -560,7 +585,7 @@ final class AudioBridge: @unchecked Sendable {
         }
     }
 
-    private func rebuildEncoderAfterEOFDrain() {
+    private func rebuildEncoder() {
         guard outputCodecID != Self.pcmOutputCodecID, let oldEnc = encoderCtx,
               let encCodec = avcodec_find_encoder(outputCodecID), let enc = avcodec_alloc_context3(encCodec) else { return }
         enc.pointee.sample_rate = oldEnc.pointee.sample_rate; enc.pointee.sample_fmt = pcmSampleFmt

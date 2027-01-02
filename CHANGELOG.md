@@ -12,6 +12,21 @@ the public-API contract.
 
 ### Silo fork
 
+- **TrueHD sound no longer falls behind the picture in MKV files that pack several frames under one timestamp.** Only the
+  first frame in each block has a timestamp. The engine estimated the rest a little too fast, mistook the drift for lost
+  audio and kept inserting quarter-second silences. Only timestamps from the file count as a gap now.
+- **Short stretches the audio decoder skips no longer pull the sound ahead of the picture.** When the decoder drops a brief
+  stretch of a re-encoded track such as TrueHD, each skip stayed under the quarter-second gap threshold and added up across
+  the film. Skips of 5 ms or more are now filled with silence.
+- **Dolby Atmos stays on when a film opens on dialogue.** The check for silent Atmos tracks listened in stereo, which can
+  drop the centre channel and fall back to 5.1 without Atmos. It now listens across 7.1 channels.
+- **7.1 surround sound on the software path plays side and rear channels on the right speakers.** The two pairs were
+  swapped.
+- **A damaged spot in a 7.1 Dolby Digital Plus track no longer pulls the sound ahead of the picture.** The silence encoder
+  stops at 5.1, so holes and early-ending audio tails in 7.1 E-AC-3 tracks stayed unfilled. They now get 5.1 silence.
+- **Seeking back in a DTS or TrueHD film no longer stalls in surround compatibility mode.** With
+  `audioBridgeMode = .surroundCompat`, the E-AC-3 encoder kept the timestamp from before the seek, which could freeze
+  playback for seconds, longest while paused. The encoder now reopens on every restart.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

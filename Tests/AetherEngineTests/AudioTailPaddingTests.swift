@@ -144,6 +144,27 @@ struct AudioTailPaddingTests {
                 "\(String(cString: avcodec_get_name(codecID))) fill is not silent: peak \(peak)")
     }
 
+    /// The encoder stops at 5.1 and a 7.1 track can declare more than one frame holds, so such a hole stayed open.
+    @Test("A hole in an E-AC-3 7.1 track is filled (AE#1505)", arguments: [768_000, 1_536_000] as [Int64])
+    func sevenOneEAC3IsFilled(bitRate: Int64) throws {
+        var parOpt = avcodec_parameters_alloc()
+        defer { avcodec_parameters_free(&parOpt) }
+        let par = try #require(parOpt)
+        par.pointee.codec_type = AVMEDIA_TYPE_AUDIO
+        par.pointee.codec_id = AV_CODEC_ID_EAC3
+        par.pointee.sample_rate = 48_000
+        par.pointee.bit_rate = bitRate
+        av_channel_layout_default(&par.pointee.ch_layout, 8)
+        let outcome = AudioTailPadding.silencePackets(
+            codecpar: par, startTicks: 0, endTicks: 11 * 1536, timeBase: AVRational(num: 1, den: 48_000))
+        guard case .packets(let packets, _) = outcome else {
+            Issue.record("not filled: \(outcome)")
+            return
+        }
+        defer { for p in packets { var q: UnsafeMutablePointer<AVPacket>? = p; trackedPacketFree(&q) } }
+        #expect(packets.map(\.pointee.pts) == (0..<11).map { $0 * 1536 })
+    }
+
     @Test("A codec this build cannot encode is reported, not guessed at")
     func missingEncoderIsReported() throws {
         var parOpt = avcodec_parameters_alloc()

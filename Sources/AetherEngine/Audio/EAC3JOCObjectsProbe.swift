@@ -254,9 +254,11 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
     private final class Decoders {
         struct OpenError: Error { let status: OSStatus }
         static let objectFormatID = AudioFormatID(0x6563_2B33)
+        /// 7.1: a stereo decode can leave out the centre, and 5.1 still loses some objects.
+        static let outputChannels = 8
 
         private let objects: AudioConverterRef, input = AudioConverterPacketInput()
-        private var core: AudioConverterRef?, output = [Float](repeating: 0, count: 4096 * 2)
+        private var core: AudioConverterRef?, output = [Float](repeating: 0, count: 4096 * outputChannels)
 
         init() throws { objects = try Self.make(formatID: Self.objectFormatID, channels: 16) }
         deinit { if let core { AudioConverterDispose(core) }; AudioConverterDispose(objects) }
@@ -277,12 +279,14 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
                                                      mFramesPerPacket: 1536, mBytesPerFrame: 0, mChannelsPerFrame: channels, mBitsPerChannel: 0, mReserved: 0)
             var outDesc = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
                                                       mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-                                                      mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+                                                      mBytesPerPacket: UInt32(4 * outputChannels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(4 * outputChannels),
+                                                      mChannelsPerFrame: UInt32(outputChannels), mBitsPerChannel: 32, mReserved: 0)
             var made: AudioConverterRef?
             let status = AudioConverterNew(&inDesc, &outDesc, &made)
             guard status == noErr, let made else { throw OpenError(status: status) }
-            var layout = AudioChannelLayout(); layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-            _ = AudioConverterSetProperty(made, kAudioConverterOutputChannelLayout, UInt32(MemoryLayout<AudioChannelLayout>.size), &layout)
+            var layout = AudioChannelLayout(); layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_7_1_C
+            let layoutStatus = AudioConverterSetProperty(made, kAudioConverterOutputChannelLayout, UInt32(MemoryLayout<AudioChannelLayout>.size), &layout)
+            guard layoutStatus == noErr else { AudioConverterDispose(made); throw OpenError(status: layoutStatus) }
             return made
         }
 
@@ -292,15 +296,15 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
                 input.arm(bytes: UnsafeMutableRawPointer(mutating: raw.baseAddress), count: raw.count)
                 defer { input.bytes = nil }
                 while true {
-                    var frames = UInt32(output.count / 2)
+                    var frames = UInt32(output.count / Self.outputChannels)
                     let status: OSStatus = output.withUnsafeMutableBytes { out in
-                        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(out.count), mData: out.baseAddress))
+                        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: UInt32(Self.outputChannels), mDataByteSize: UInt32(out.count), mData: out.baseAddress))
                         return AudioConverterFillComplexBuffer(converter, AudioConverterPacketInput.supplyInput, Unmanaged.passUnretained(input).toOpaque(), &frames, &list, nil)
                     }
-                    if frames > 0 { var bp: Float = 0; vDSP_maxmgv(output, 1, &bp, vDSP_Length(Int(frames) * 2)); if bp > peak { peak = bp } }
+                    if frames > 0 { var bp: Float = 0; vDSP_maxmgv(output, 1, &bp, vDSP_Length(Int(frames) * Self.outputChannels)); if bp > peak { peak = bp } }
                     if status == AudioConverterPacketInput.needMoreInput || (status == noErr && frames == 0) { break }
                     if status != noErr { failed = true; break }
-                    if input.consumed && frames < UInt32(output.count / 2) { break }
+                    if input.consumed && frames < UInt32(output.count / Self.outputChannels) { break }
                 }
             }
             return failed ? nil : peak

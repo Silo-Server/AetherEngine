@@ -109,6 +109,7 @@ struct EAC3JOCObjectsProbeTests {
         .appendingPathComponent("Fixtures/user")
     private static let silentObjects = fixtures.appendingPathComponent("joc-objects-silent-dune2.ec3")
     private static let audibleObjects = fixtures.appendingPathComponent("joc-objects-audible-robabank.ec3")
+    private static let channelVoices = fixtures.appendingPathComponent("ddp-joc.mp4")
 
     /// Ten seconds of each title from the Discord report, cut from the engine's own HLS output; they
     /// cannot be committed. Both are 768 kbit/s DD+ JOC 5.1 with the same `dec3`.
@@ -130,22 +131,41 @@ struct EAC3JOCObjectsProbeTests {
         }
     }
 
+    /// Dolby's kit signal (download in `AtmosConfirmationJOCTests`): a voice names one speaker after the other. A
+    /// stereo decode can leave out the centre, so a film that opens on dialogue lost its Atmos. Each stretch is
+    /// repeated until the probe has to decide.
+    @Test("objects on any one speaker keep Atmos",
+          .enabled(if: FileManager.default.fileExists(atPath: EAC3JOCObjectsProbeTests.channelVoices.path)),
+          .timeLimit(.minutes(3)), .offCooperativePool)
+    func everySpeakerCounts() async throws {
+        await AtmosDecoderPrimer.shared.ensurePrimed()
+        let frames = try Self.eac3Frames(of: Self.channelVoices)
+        let window = EAC3JOCObjectsProbe.Verdict.requiredAudibleFrames
+        // From here on the centre speaks alone: -10.5 dB, every other channel below -47 dB.
+        let centre = 384
+        try #require(frames.count > centre + window)
+        for start in [centre] + stride(from: 0, to: frames.count - window, by: window) {
+            let probe = EAC3JOCObjectsProbe()
+            for i in 0..<EAC3JOCObjectsProbe.Verdict.frameBudget { probe.feed(frames[start + i % window]) }
+            let decision = try await Self.decision(of: probe, within: 20)
+            if start == centre {
+                if decision == .pending, EAC3JOCObjectsProbe.decoderMissing {
+                    print("[EAC3JOCObjectsProbeTests] no ec+3 decoder here, skipping")
+                    return
+                }
+                try #require(decision == .objectsAudible, "centre dialogue alone must keep Atmos")
+            }
+            #expect(decision != .pending && decision != .objectsSilent, "\(decision) from \(Double(start) * 0.032) s")
+        }
+    }
+
     /// The engine's own silent Atmos stream: real JOC whose core is silent too. Nothing there may read
     /// as silent objects, with or without a system decoder (CI has none).
     @Test("a silent JOC programme never reads as silent objects") @MainActor
     func silentProgrammeIsNoFalseAlarm() async throws {
         await AtmosDecoderPrimer.shared.ensurePrimed()
-        let demuxer = Demuxer()
-        defer { demuxer.close() }
-        try demuxer.open(url: AtmosOutputActivator.silentAtmosStream)
         let probe = EAC3JOCObjectsProbe()
-        var frames: [[UInt8]] = []
-        while let packet = try demuxer.readPacket() {
-            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
-            guard demuxer.stream(at: packet.pointee.stream_index)?.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_EAC3,
-                  let data = packet.pointee.data else { continue }
-            frames.append(Array(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))))
-        }
+        let frames = try Self.eac3Frames(of: AtmosOutputActivator.silentAtmosStream)
         try #require(!frames.isEmpty)
         var fed = 0
         while fed < EAC3JOCObjectsProbe.Verdict.frameBudget {
@@ -156,6 +176,20 @@ struct EAC3JOCObjectsProbeTests {
     }
 
     // MARK: Helpers
+
+    static func eac3Frames(of url: URL) throws -> [[UInt8]] {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: url)
+        var frames: [[UInt8]] = []
+        while let packet = try demuxer.readPacket() {
+            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; trackedPacketFree(&p) }
+            guard demuxer.stream(at: packet.pointee.stream_index)?.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_EAC3,
+                  let data = packet.pointee.data else { continue }
+            frames.append(Array(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))))
+        }
+        return frames
+    }
 
     /// Polls without blocking the test's thread; nudges the probe so a backlog decodes once the
     /// decoder opens.

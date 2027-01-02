@@ -260,7 +260,8 @@ After a seek, a failed resampler reset discards the context. The next frame conf
 
 **The channel layout on the format description must name the order the resampler wrote** (#401). `AudioDecoder` resamples into the layout from `makeResamplerOutputLayout` and stamps the tag from `audioChannelLayoutTag`. If the two disagree, the renderer places audio where the decoder never put it ([what a mismatch did](measurements.md#software-channel-layout-mismatch)). Above 8 channels only a wide PCM source gets there. The resampler writes the bed's own order (`WidePCMLayout.outputLayout`), and the description carries the bed's `Atmos_*` tag.
 
-- The two functions live side by side. A test holds them against each other twice: once structurally, and once by rendering each channel through a real downmix.
+- The two functions live side by side. Tests check them against each other structurally and by routing each channel through a real conversion (a stereo downmix for 2 to 7 channels, and an eight-channel conversion for 7.1).
+- 7.1 uses `WAVE_7_1`, which puts the rear surrounds before the side surrounds, matching FFmpeg's order (AE#1313). `MPEG_7_1_C` swaps those two pairs, and a stereo downmix folds them together and hides the swap.
 - 6.1 is the one channel count CoreAudio has no matching tag for. So the resampler is pointed at 6.1(back), rather than leaving the common tags for a `UseChannelDescriptions` layout.
 
 **Audio timestamps come from a sample count.** `AudioDecoder` stamps each `CMSampleBuffer` from a running sample count anchored to the first frame (`AudioClockAnchor`), not from the container's rounded per-packet PTS.
