@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Silo fork
 
+- **TrueHD sound no longer falls behind the picture in MKV files that pack several frames under one timestamp.** Only the
+  first frame in each block has a timestamp. The engine estimated the rest a little too fast, mistook the drift for lost
+  audio and kept inserting quarter-second silences. Only timestamps from the file count as a gap now.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still

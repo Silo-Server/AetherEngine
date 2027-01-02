@@ -293,6 +293,7 @@ final class AudioBridge: @unchecked Sendable {
         stats.packetsFed += 1; stats.packetsFedSinceLastEnqueue += 1
         var results: [UnsafeMutablePointer<AVPacket>] = []
         let packetPts = packet.pointee.pts; var firstFrameOfPacket = true
+        let sourcePts = SynthesizedAudioTime.isMarked(packet) ? Self.avNoPTS : packetPts
 
         func receiveDecodedFrames() {
             while true {
@@ -305,9 +306,12 @@ final class AudioBridge: @unchecked Sendable {
                 stats.framesDecoded += 1
                 if rebaseFromNextSourcePTS, packetPts != Self.avNoPTS {
                     nextEncoderPTS = av_rescale_q(packetPts, srcTimeBase, encoderTimeBase) &+ Int64(enc.pointee.initial_padding)
-                    rebaseFromNextSourcePTS = false; consumedSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate); lastPacketSource = nil
-                } else if firstFrameOfPacket { fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results) }
-                if firstFrameOfPacket, packetPts != Self.avNoPTS { lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate) }
+                    rebaseFromNextSourcePTS = false
+                } else if firstFrameOfPacket { fillSourceGapIfNeeded(before: sourcePts, enc: enc, fifo: fifoPtr, results: &results) }
+                if firstFrameOfPacket, sourcePts != Self.avNoPTS {
+                    lastPacketSource = SourcePosition(pts: sourcePts, rate: sf.pointee.sample_rate)
+                    if consumedSource == nil { consumedSource = lastPacketSource }
+                }
                 firstFrameOfPacket = false
                 let droppedBefore = stats.framesDroppedBeforeFIFO, n = sf.pointee.nb_samples, r = sf.pointee.sample_rate
                 resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, fifo: fifoPtr)

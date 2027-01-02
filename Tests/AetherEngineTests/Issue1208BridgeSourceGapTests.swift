@@ -79,7 +79,7 @@ struct Issue1208BridgeSourceGapTests {
 
     /// Feeds every packet plus the EOF flush and returns where the output ends, in seconds.
     private func outputEnd(_ fixture: Fixture, fillsGaps: Bool,
-                           beforeFeed: (Int, AudioBridge) -> Void = { _, _ in }) throws -> (end: Double, filled: [AudioBridge.FilledGap]) {
+                           beforeFeed: (Int, AudioBridge) -> Void = { _, _ in }) throws -> (start: Double, end: Double, filled: [AudioBridge.FilledGap]) {
         let bridge = try AudioBridge(srcCodecpar: fixture.codecpar, srcTimeBase: fixture.timeBase, mode: .surroundCompat)
         defer { bridge.close() }
         bridge.setFillsSourceGaps(fillsGaps)
@@ -97,9 +97,9 @@ struct Issue1208BridgeSourceGapTests {
             filled.append(contentsOf: bridge.takeFilledGaps())
         }
         out.append(contentsOf: bridge.flush())
-        let last = try #require(out.last)
+        let first = try #require(out.first), last = try #require(out.last)
         let end = Double(last.pointee.pts + last.pointee.duration) * av_q2d(bridge.encoderTimeBase)
-        return (end, filled)
+        return (Double(first.pointee.pts) * av_q2d(bridge.encoderTimeBase), end, filled)
     }
 
     @Test("A gap in the source is filled, so the output still ends where the source does")
@@ -147,6 +147,18 @@ struct Issue1208BridgeSourceGapTests {
         #expect(result.filled.count == 1)
         let gap = try #require(result.filled.first)
         #expect(abs((gap.to - gap.from) - 1) < 0.03, "filled \(gap.from)-\(gap.to)s")
+    }
+
+    /// A restart can decode a made-up time first, when the decoder rejects the timed head of a lace. That time places
+    /// the sound, but the 0.3 s to the first real one is no gap. The 1 s between two real times later still is.
+    @Test("A restart on a made-up time starts there and measures gaps from the first real time (AE#1366)")
+    func madeUpRestartTimeIsNoGap() throws {
+        let fixture = try Fixture(seconds: 3) { t in t == 0 ? 1 : (t < 2 ? 1.3 : 2.3) }
+        SynthesizedAudioTime.mark(fixture.packets[0])
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.start - 1) < 0.001, "starts at \(result.start)s")
+        #expect(abs(result.end - 5) < 0.001, "3 s of sound and 1 s of silence from 1 s, but it ends at \(result.end)s")
+        #expect(result.filled.count == 1, "filled \(result.filled)")
     }
 
     @Test("A noteTimelineJump offset (sequential seam) does not read as a gap")

@@ -396,6 +396,14 @@ protocol AudioTranscodingBridge: AnyObject, Sendable {
     var fifoSampleCount: Int { get }; var outputBytesLifetime: Int64 { get }; var objectAudioActivity: ObjectAudioActivity? { get }
 }
 
+/// AE#1366: marks an audio packet whose time the producer made up because the source gave none. A bridge may place
+/// sound by that time but never measure a gap with it: whole 1 ms steps for 0.833 ms TrueHD units run 20 % fast.
+enum SynthesizedAudioTime {
+    nonisolated(unsafe) private static let tag = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+    static func mark(_ packet: UnsafeMutablePointer<AVPacket>) { packet.pointee.opaque = tag }
+    static func isMarked(_ packet: UnsafePointer<AVPacket>) -> Bool { packet.pointee.opaque == tag }
+}
+
 extension AudioBridge: AudioTranscodingBridge {
     var soundSampleEntryOverride: Data? { nil }; var servedChannelCount: Int? { nil }
     var peakOutputBitRate: Int64 {
