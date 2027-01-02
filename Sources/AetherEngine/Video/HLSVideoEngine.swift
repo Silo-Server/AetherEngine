@@ -2550,6 +2550,23 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
 
     func producerCoversPlaylistTime(_ seconds: Double) -> Bool { provider?.activeMarchCovers(segmentIndexForPlaylistTime(seconds)) ?? true }
+    struct PumpReading: Equatable { let epoch: UInt64, bytes: Int64 }
+
+    var currentPumpReading: PumpReading? {
+        withSession { $0.producer }.map { PumpReading(epoch: $0.epoch, bytes: $0.sourceBytesRead) }
+    }
+
+    /// Whether the running producer opened at the segment that holds `seconds`, has not finished it, and heard from the
+    /// source since `previous`. A reading from another producer does not count.
+    func segmentProgress(atPlaylistTime seconds: Double, since previous: PumpReading?) -> (isArriving: Bool, reading: PumpReading?) {
+        let index = segmentIndexForPlaylistTime(seconds)
+        let (pump, cache) = withSession { ($0.producer, $0.cache) }
+        guard let pump, let cache else { return (false, nil) }
+        let reading = PumpReading(epoch: pump.epoch, bytes: pump.sourceBytesRead)
+        let heard = reading.bytes > (previous?.epoch == pump.epoch ? previous?.bytes ?? 0 : 0)
+        return (heard && pump.anchoredBaseIndex == index && !pump.didFinish && pump.epochHighestCaptured < index
+                && !cache.hasEntry(index) && withSession { $0.producer === pump }, reading)
+    }
     func registerRestartReopenDemuxer(epoch: UInt64) -> Demuxer? {
         withSession { s -> Demuxer? in guard s.sessionEpoch == epoch else { return nil }; let d = Demuxer(); s.restartReopenDemuxer = d; return d }
     }

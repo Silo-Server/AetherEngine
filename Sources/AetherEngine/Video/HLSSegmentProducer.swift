@@ -122,6 +122,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     // MARK: - State
 
     let demuxer: Demuxer; let sideAudioDemuxer: Demuxer?
+    private let sourceBytesBefore: Int64
+    /// What the source sent since this producer was made, side requests of its reader included.
+    var sourceBytesRead: Int64 { demuxer.avioBytesFetched - sourceBytesBefore }
     fileprivate let recordingSinkBox = OSAllocatedUnfairLock<LiveRecordingSink?>(uncheckedState: nil)
     private var mergeMainLookahead: UnsafeMutablePointer<AVPacket>? = nil, mergeSideLookahead: UnsafeMutablePointer<AVPacket>? = nil
     private var packedSideAudioClock: PackedAudioSynthClock? = nil, mergeMainEOF = false, mergeSideEOF = false
@@ -256,7 +259,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private let bufferAheadSegments: Int, prefetchDiskBudgetBytes: Int, audioDelaySeconds: Double, servesSegmentsProgressively: Bool
 
     private var pumpQoSCurrent: qos_class_t = QOS_CLASS_USER_INITIATED, pumpQoSLastSeg = Int.min, pumpEpochHighestStored = Int.min
-    private let epochHighestCapturedBox = OSAllocatedUnfairLock(initialState: Int.min)
+    let epochHighestCapturedBox = OSAllocatedUnfairLock(initialState: Int.min)
     var epochHighestCaptured: Int { epochHighestCapturedBox.withLock { $0 } }
     private var pumpUnwinding = false, pumpQoSNextCheckNanos: UInt64 = 0
     private var pumpRelaxationRate = PumpRelaxationRateProbe(), pumpRelaxationRefused = false
@@ -316,7 +319,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         self.audioMoovPrimeFrame = audioMoovPrimeFrame; self.audioMoovPrimeKnownUnobtainable = audioMoovPrimeKnownUnobtainable
         self.capturesAudioPrimeFrames = audio.map { MP4SegmentMuxer.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
         self.bufferAheadSegments = bufferAheadSegments; self.prefetchDiskBudgetBytes = prefetchDiskBudgetBytes
-        self.demuxer = demuxer; self.sideAudioDemuxer = sideAudioDemuxer
+        self.demuxer = demuxer; self.sideAudioDemuxer = sideAudioDemuxer; self.sourceBytesBefore = demuxer.avioBytesFetched
         if let startPts = packedSideAudioStartPts {
             self.packedSideAudioClock = PackedAudioSynthClock(startPts: startPts, fallbackDurationPts: packedSideAudioFallbackDurationPts)
         }

@@ -23,8 +23,8 @@ public final class AetherEngine: ObservableObject {
     // MARK: - Session & Seek Internal State
 
     /// Per-channel seek state behind `isSeeking` and `seekTarget` (programmatic, native scrub, deferred).
-    private struct SeekSlot { var inFlight = false; var target: Double? = nil; var ticket: SeekTicket? = nil }
-    private struct SeekState {
+    struct SeekSlot { var inFlight = false; var target: Double? = nil; var ticket: SeekTicket? = nil }
+    struct SeekState {
         var eventCounter: UInt64 = 0, generation: UInt64 = 0
         var programmatic = SeekSlot(), nativeScrub = SeekSlot(), deferred = SeekSlot()
         var pendingScrubLanding: PendingScrubLanding? = nil
@@ -226,7 +226,7 @@ public final class AetherEngine: ObservableObject {
         if seekTarget != target { seekTarget = target }
     }
 
-    private func setSeekSlot(_ path: WritableKeyPath<SeekState, SeekSlot>, inFlight: Bool, target: Double?) {
+    func setSeekSlot(_ path: WritableKeyPath<SeekState, SeekSlot>, inFlight: Bool, target: Double?) {
         seekState[keyPath: path].inFlight = inFlight
         seekState[keyPath: path].target = inFlight ? target : nil
         recomputeSeekSignal()
@@ -1212,8 +1212,8 @@ public final class AetherEngine: ObservableObject {
         if changed { nativeVideoSession?.notifyPlayIntentChanged() }
     }
 
-    static let nativeSeekReconcileBudgetSeconds: Double = 8.0, nativeSeekMaxDeadlineExtensions = 4
-    static let nativeSeekExtensionBudgetSeconds: Double = 4.0, nativeSeekProgressIslandFloorSeconds: Double = 1.0
+    nonisolated static let nativeSeekReconcileBudgetSeconds: Double = 8.0, nativeSeekMaxDeadlineExtensions = 4
+    nonisolated static let nativeSeekExtensionBudgetSeconds: Double = 4.0, nativeSeekProgressIslandFloorSeconds: Double = 1.0
 
     var nativeHost: NativeAVPlayerHost? = nil, nativeSeekableEndReading: (() -> Double)? = nil
     var nativeItemSeekableEnd: Double { nativeSeekableEndReading?() ?? nativeHost?.seekableEnd ?? 0 }
@@ -4028,7 +4028,7 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// Bounded native VOD seek wait with progress-island extensions and single producer re-anchor (worst case ~44 s).
-    private func awaitNativeSeekWithRecovery(
+    func awaitNativeSeekWithRecovery(
         target: Double, clockTarget: Double, tolerance: Double = 0, gen: UInt64, seekGen: UInt64
     ) async -> Bool {
         setPendingRecoverySeekTarget(clockTarget)
@@ -4038,10 +4038,8 @@ public final class AetherEngine: ObservableObject {
         pendingSeekInitialRenderedPosition = renderedAtSeekStart
         lastRenderedForPendingSeek = renderedAtSeekStart
         let seekIsForward = clockTarget >= renderedAtSeekStart
-        var deadlineExtensionsUsed = 0
-        var lastTargetIslandSeconds: Double? = nil
-        var reanchored = false
-        var postReanchorWaits = 0
+        var recovery = SeekDeadlineRecovery()
+        var pumpReading = nativeVideoSession?.currentPumpReading
         var landed = await nativeHost?.seek(
             to: clockTarget, deadlineSeconds: Self.nativeSeekReconcileBudgetSeconds, tolerance: tolerance) ?? true
         while !landed {
@@ -4080,49 +4078,45 @@ public final class AetherEngine: ObservableObject {
                 EngineLog.emitLazy("[AetherEngine] seek landed at deadline (rendered=\(String(format: "%.2f", avpReal))s target=\(String(format: "%.2f", clockTarget))s \(seekIsForward ? "fwd" : "back")); finalizing without re-seek", category: .engine)
                 return true
             }
-            let targetBeyondCoverage = nativeVideoSession.map { !$0.producerCoversPlaylistTime(clockTarget) } ?? false
             let bufferSnapshot = await host.seekBufferSnapshot(
-                target: clockTarget, excludeAtOrAbove: seekIsForward ? nil : avpReal)
+                target: clockTarget, rendered: avpReal, excludeAtOrAbove: seekIsForward ? nil : avpReal)
+            // Another seek or a load can have taken over during that read. The top of the loop handles a cancellation.
+            guard loadGeneration == gen, seekState.generation == seekGen, nativeHost === host, seekState.programmatic.inFlight else { return false }
+            if Task.isCancelled { continue }
+            let targetBeyondCoverage = nativeVideoSession.map { !$0.producerCoversPlaylistTime(clockTarget) } ?? false
+            let progress = nativeVideoSession?.segmentProgress(atPlaylistTime: clockTarget, since: pumpReading)
+            pumpReading = progress?.reading
             let targetIsland = bufferSnapshot.targetIsland
-            if Self.shouldExtendSeekDeadlineForProgress(
-                targetIslandSeconds: targetIsland, previousIslandSeconds: lastTargetIslandSeconds,
-                extensionsUsed: deadlineExtensionsUsed, maxExtensions: Self.nativeSeekMaxDeadlineExtensions,
-                islandFloor: Self.nativeSeekProgressIslandFloorSeconds, targetBeyondProducerCoverage: targetBeyondCoverage
-            ) {
-                deadlineExtensionsUsed += 1
-                lastTargetIslandSeconds = targetIsland
+            let wasStarved = seekIsWedged(renderedTime: avpReal, bufferedEnd: bufferSnapshot.bufferedEnd)
+            let step = recovery.next(targetIsland: targetIsland, isStarved: wasStarved, isBeyondCoverage: targetBeyondCoverage,
+                                     isArriving: progress?.isArriving ?? false)
+            if step == .extend {
                 nativeClockSeconds = clockTarget
                 clock.currentTime = target
-                EngineLog.emitLazy("[AetherEngine] seek slow but producer serving target (island=\(String(format: "%.2f", targetIsland))s at target, rendered=\(String(format: "%.2f", avpReal))s buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s); extending budget \(deadlineExtensionsUsed)/\(Self.nativeSeekMaxDeadlineExtensions)", category: .engine)
+                EngineLog.emitLazy("[AetherEngine] seek slow but producer serving target (island=\(String(format: "%.2f", targetIsland))s at target, rendered=\(String(format: "%.2f", avpReal))s buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s\(progress?.isArriving == true ? ", segment arriving" : "")); extending budget \(recovery.extensions)/\(Self.nativeSeekMaxDeadlineExtensions)", category: .engine)
                 landed = await host.awaitPendingSeekLanding(
                     target: clockTarget, deadlineSeconds: Self.nativeSeekExtensionBudgetSeconds, forward: seekIsForward)
                 continue
             }
-            lastTargetIslandSeconds = targetIsland
-            let wasStarved = seekIsWedged(renderedTime: avpReal, bufferedEnd: bufferSnapshot.bufferedEnd)
             let reason = wasStarved ? "starved"
                 : (targetBeyondCoverage ? "old position still buffered, target beyond producer coverage" : "old position still buffered")
             nativeClockSeconds = clockTarget
             clock.currentTime = target
-            if !reanchored {
-                reanchored = true
-                postReanchorWaits = 0
-                let recoveryAnchor = Self.recoveryAnchorPosition(
-                    frozenPosition: avpReal, pendingSeekTarget: clockTarget, currentRendered: avpReal)
-                let didReanchor = Self.shouldReanchorProducerAfterSeekDeadline(
-                    isStarved: wasStarved, targetBeyondProducerCoverage: targetBeyondCoverage)
-                if didReanchor {
-                    reanchorProducerToPlaylistTime(recoveryAnchor)
-                    reanchorSubtitleOverlays()
-                    pendingRecoverySeekSubtitlesReanchored = true
-                }
-                EngineLog.emitLazy("[AetherEngine] seek did not land within budget (\(deadlineExtensionsUsed) extension\(deadlineExtensionsUsed == 1 ? "" : "s"); \(reason), island=\(String(format: "%.2f", targetIsland))s at target, rendered=\(String(format: "%.2f", avpReal))s buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s); holding clock at target \(String(format: "%.2f", target))s\(didReanchor ? " and re-anchored producer at \(String(format: "%.2f", recoveryAnchor))s, re-seeking" : ", re-seeking without restarting the progressing producer")", category: .engine)
+            let recoveryAnchor = Self.recoveryAnchorPosition(
+                frozenPosition: avpReal, pendingSeekTarget: clockTarget, currentRendered: avpReal)
+            let didReanchor = step == .seekAgain(restarts: true) || step == .wait(restarts: true)
+            if didReanchor {
+                reanchorProducerToPlaylistTime(recoveryAnchor)
+                reanchorSubtitleOverlays()
+                pendingRecoverySeekSubtitlesReanchored = true
+            }
+            if case .seekAgain = step {
+                EngineLog.emitLazy("[AetherEngine] seek did not land within budget (\(recovery.extensions) extension\(recovery.extensions == 1 ? "" : "s"); \(reason), island=\(String(format: "%.2f", targetIsland))s at target, rendered=\(String(format: "%.2f", avpReal))s buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s); holding clock at target \(String(format: "%.2f", target))s\(didReanchor ? " and re-anchored producer at \(String(format: "%.2f", recoveryAnchor))s, re-seeking" : ", re-seeking without restarting the progressing producer")", category: .engine)
                 landed = await host.seek(to: clockTarget, deadlineSeconds: Self.nativeSeekExtensionBudgetSeconds)
                 continue
             }
-            if postReanchorWaits < Self.nativeSeekMaxDeadlineExtensions {
-                postReanchorWaits += 1
-                EngineLog.emitLazy("[AetherEngine] holding clock at target \(String(format: "%.2f", target))s while re-anchored producer serves it (wait \(postReanchorWaits)/\(Self.nativeSeekMaxDeadlineExtensions))", category: .engine)
+            if case .wait = step {
+                EngineLog.emitLazy("[AetherEngine] holding clock at target \(String(format: "%.2f", target))s while \(didReanchor ? "the now re-anchored" : "the") producer serves it (wait \(recovery.waits)/\(Self.nativeSeekMaxDeadlineExtensions))", category: .engine)
                 landed = await host.awaitPendingSeekLanding(
                     target: clockTarget, deadlineSeconds: Self.nativeSeekExtensionBudgetSeconds, forward: seekIsForward)
                 continue
@@ -4191,12 +4185,17 @@ public final class AetherEngine: ObservableObject {
         BlockingWork.detached { session.requestRestart(at: session.segmentIndexForPlaylistTime(seconds), authoritative: true) }
     }
 
-    nonisolated static func shouldReanchorProducerAfterSeekDeadline(isStarved: Bool, targetBeyondProducerCoverage: Bool) -> Bool { isStarved || targetBeyondProducerCoverage }
+    nonisolated static func shouldReanchorProducerAfterSeekDeadline(
+        isStarved: Bool, targetBeyondProducerCoverage: Bool, targetSegmentArriving: Bool = false
+    ) -> Bool { targetBeyondProducerCoverage || (isStarved && !targetSegmentArriving) }
     nonisolated static func shouldExtendSeekDeadlineForProgress(
         targetIslandSeconds: Double, previousIslandSeconds: Double?, extensionsUsed: Int,
-        maxExtensions: Int, islandFloor: Double, targetBeyondProducerCoverage: Bool, growthEpsilon: Double = 0.25
+        maxExtensions: Int, islandFloor: Double, targetBeyondProducerCoverage: Bool, targetSegmentArriving: Bool = false,
+        growthEpsilon: Double = 0.25
     ) -> Bool {
-        guard extensionsUsed < maxExtensions, !targetBeyondProducerCoverage, targetIslandSeconds >= islandFloor else { return false }
+        guard extensionsUsed < maxExtensions, !targetBeyondProducerCoverage else { return false }
+        if targetSegmentArriving { return true }
+        guard targetIslandSeconds >= islandFloor else { return false }
         return previousIslandSeconds.map { targetIslandSeconds > $0 + growthEpsilon } ?? true
     }
     nonisolated static func shouldCatchUpDeadlineLanding(renderedTimePublished: Bool) -> Bool { renderedTimePublished }

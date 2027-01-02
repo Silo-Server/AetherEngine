@@ -874,6 +874,8 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
+    /// Whether the segment is listed, without a look at its file.
+    func hasEntry(_ index: Int) -> Bool { withCondition { entries[index] != nil } }
     func foldCount(_ index: Int) -> Int { withCondition { foldCounts[index] ?? 0 } }
     func audioLeadIn(_ index: Int) -> Double? { withCondition { entries[index] != nil ? lineages[index]?.audioLeadInSeconds : nil } }
     func videoReach(_ index: Int) -> VideoReach? { withCondition { entries[index] != nil ? videoReaches[index] : nil } }
