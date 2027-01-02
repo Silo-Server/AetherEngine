@@ -751,7 +751,7 @@ Subtitles move through three stages: a tap harvests their packets, a store keeps
 - **Drain pace.** The drainer runs every 0.5 s and decodes at most 256 packets per run (`subtitleDrainMaxPacketsPerTick`), always to the end of a timestamp, so the main actor never holds a whole dense window at once. A run the cap cut short starts the next one at once while its cursor is less than 10 s ahead of the playhead (`subtitleDrainCatchUpHorizonSeconds`, AE#1174). Without that, the cap was a ceiling of about 512 packets a second, and a typeset ASS passage at 60 events a frame needs about 1,440, so a host drawing ASS itself got the lines after their end time.
 - **PGS in MPEG-TS (Blu-ray).** PGS is the Blu-ray bitmap subtitle format; one subtitle image is a display set. In MPEG-TS a display set arrives split across several PES packets (PCS|WDS|PDS|ODS|END, some without a PTS of their own). The store reassembles those chunks into one self-contained entry at the PCS presentation PTS before keeping it, so the drainer always decodes complete display sets. Matroska already carries one complete set per packet and is stored as-is.
 - **Instant selection.** Enabling any embedded track is instant: the selection backfills synchronously from the store, with no positioning seek and no recovery machinery, even on remote disc images.
-- **Seeks and restarts.** The tap re-attaches with the producer across seeks and restarts.
+- **Seeks and restarts.** The tap re-attaches with the producer across seeks and restarts. On a resumed software load, the store anchors its read position before the clock publishes the resume time, so rewinding into the unread start still shows its lines (AE#1480).
 
 <a id="forward-prefetcher-151"></a>
 

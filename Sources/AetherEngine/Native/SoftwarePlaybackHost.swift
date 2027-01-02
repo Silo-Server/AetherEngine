@@ -1136,7 +1136,8 @@ final class SoftwarePlaybackHost {
         demuxer dem: Demuxer, startPosition: Double?, audioSourceStreamIndex: Int32?,
         isLive: Bool = false, dvrWindowSeconds: Double? = nil, dvrRetention: SoftwareDVRRetentionOptions? = nil,
         liveDVRByteBudget: Int? = nil, forwardBufferSegments: Int? = nil,
-        packetCacheStorage: SoftwarePacketCacheStorage = .automatic, sessionCacheByteBudget: Int? = nil
+        packetCacheStorage: SoftwarePacketCacheStorage = .automatic, sessionCacheByteBudget: Int? = nil,
+        onInitialReposition: (Double) -> Void = { _ in }
     ) async throws {
         if stopRequested { dem.markClosed(); BlockingWork.detached { dem.close() }; throw CancellationError() }
         self.demuxer = dem
@@ -1379,6 +1380,8 @@ final class SoftwarePlaybackHost {
             videoDecoder.skipUntilPTS = startTime
             renderer.setSkipThreshold(startTime)
             initialClockTime = startTime
+            // A subtitle drain at zero must not extend its read span across the resume.
+            if !isLive { onInitialReposition(sourceStart) }
             publishClock(current: start, source: sourceStart)
         } else { initialClockTime = .zero }
 
