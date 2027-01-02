@@ -65,7 +65,7 @@ let package = Package(
         // Pure Swift SMB2 over NWConnection. Pin the minor for pre-1.0 API stability.
         .package(url: "https://github.com/kishikawakatsumi/SMBClient", .upToNextMinor(from: "0.3.1")),
         // Prebuilt Dolby Vision RPU parser and converter. No Rust toolchain required.
-        .package(url: "https://github.com/superuser404notfound/LibDovi", .upToNextMinor(from: "2.2.0")),
+        .package(url: "https://github.com/superuser404notfound/LibDovi", .upToNextMinor(from: "2.4.0")),
         // Only TrueHDObjectAudio links the prebuilt object decoder.
         .package(url: "https://github.com/superuser404notfound/LibTrueHD", .upToNextMinor(from: "3.2.1")),
     ],

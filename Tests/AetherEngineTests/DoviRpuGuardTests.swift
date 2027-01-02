@@ -3,7 +3,7 @@ import Foundation
 import Dovi
 @testable import AetherEngine
 
-/// libdovi aborts the process on a polynomial piece with linear interpolation. The guard must
+/// libdovi 3.4 aborts the process on a polynomial piece with linear interpolation. The guard must
 /// see that coming for an RPU whose CRC is perfectly valid, and must not flag real ones.
 @Suite(.offCooperativePoolOneLane)
 struct DoviRpuGuardTests {
@@ -58,8 +58,7 @@ struct DoviRpuGuardTests {
     /// each listing that curve's pieces in order. No DM metadata, so the mapping is all there is to parse
     /// and to write back. Residual-free by default (profile 8 shape); `residual` makes it a Profile 7 RPU.
     /// One display-management payload: the ids, the optional fixed fields, then the CM v2.9 list and the
-    /// CM v4.0 list. Each list holds at most one block (zero payload bytes) followed, in the v4.0 list, by
-    /// the mandatory level 254 block.
+    /// CM v4.0 list. The latter can include filler and ends with the required level 254 block.
     struct DMPayload {
         /// `reserved_zero_3bits == 1`: only the three ids precede the block lists. Otherwise the 509-bit
         /// fixed field set of `VdrDmData::parse` follows them.
@@ -69,6 +68,7 @@ struct DoviRpuGuardTests {
         var cmv29Count: UInt64 = 0
         var cmv29Block: (length: UInt64, level: UInt64)?
         var cmv40Block: (length: UInt64, level: UInt64)?
+        var fillerFirst = false
     }
 
     static func writeDM(_ w: inout BitWriter, _ dm: DMPayload) {
@@ -94,10 +94,21 @@ struct DoviRpuGuardTests {
             while w.bits.count % 8 != 0 { w.bits.append(false) }
         }
         if let block = dm.cmv40Block {
-            w.ue(2)
+            w.ue(dm.fillerFirst ? 3 : 2)
             while w.bits.count % 8 != 0 { w.bits.append(false) }
+            if dm.fillerFirst {
+                w.ue(4); w.put(253, 8); w.put(0x55555555, 32)
+            }
             w.ue(block.length); w.put(block.level, 8)
-            for _ in 0..<block.length { w.put(0, 8) }
+            // libdovi 3.5 validates the custom primary index and coordinates during parsing.
+            switch (block.level, block.length) {
+            case (9, 17), (10, 21):
+                if block.level == 10 { w.put(0, 32) }
+                w.put(255, 8)
+                for _ in 0..<8 { w.put(1, 16) }
+            default:
+                for _ in 0..<block.length { w.put(0, 8) }
+            }
             w.ue(2); w.put(254, 8)               // the required level 254 block
             for _ in 0..<2 { w.put(0, 8) }
         } else {
@@ -427,7 +438,7 @@ struct DoviRpuGuardTests {
                       (5, 10, true), (21, 10, true), (0, 10, false), (4, 10, false), (6, 10, false), (20, 10, false)])
     func level9And10Lengths(length: Int, level: Int, valid: Bool) {
         // `required_bits()` is `unreachable!()` for any other length, and the parser only compares the
-        // length with the block's own, so libdovi aborts after a clean parse.
+        // length with the block's own, so libdovi 3.4 aborts after a clean parse.
         let nal = Self.craftUsePrev(cmv40Block: (UInt64(length), UInt64(level)))
         if valid {
             Self.expectAccepted(nal, "level \(level) length \(length)")
@@ -442,6 +453,19 @@ struct DoviRpuGuardTests {
     func level8Lengths(length: Int, valid: Bool) {
         let nal = Self.craftUsePrev(cmv40Block: (UInt64(length), 8))
         if valid { Self.expectAccepted(nal, "length \(length)") } else { Self.expectRejected(nal, "length \(length)") }
+    }
+
+    @Test("Level 253 filler preserves valid metadata and cannot hide a bad level 8 length")
+    func level253() throws {
+        func rpu(_ length: UInt64) -> [UInt8] {
+            Self.craft(pieces: [[.polynomial], [.mmr], [.mmr]],
+                       dm: DMPayload(cmv40Block: (length, 8), fillerFirst: true))
+        }
+        Self.expectRejected(rpu(11), "invalid level 8 after filler")
+        let valid = rpu(10)
+        Self.expectAccepted(valid)
+        let converted = try #require(Self.convertedBytes(valid))
+        #expect(!converted.isEmpty)
     }
 
     @Test("coefficient_data_type 1 (32-bit coefficients, no integer parts): the walk stays in step")

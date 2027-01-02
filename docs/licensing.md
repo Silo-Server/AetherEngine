@@ -8,7 +8,7 @@ What you have to do to ship AetherEngine and its dependencies in an app, App Sto
 | --- | --- | --- | --- |
 | AetherEngine | [LGPL-3.0 with an App Store / DRM exception](../LICENSE) | Statically linked (SPM default) | Point to the exact tag you built against; publish your changes to the engine under LGPL |
 | FFmpeg | LGPL-2.1-or-later | Dynamic frameworks from [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM) | Embed them dynamically, ship the license texts, link the build's source |
-| libdovi | MIT (dual MIT OR Apache-2.0, used as MIT) | Static library from [LibDovi](https://github.com/superuser404notfound/LibDovi) | Show quietvoid's copyright notice |
+| libdovi | MIT | Static library from [LibDovi](https://github.com/superuser404notfound/LibDovi) | Show quietvoid's and LibDovi's copyright notices |
 | LibTrueHD | MIT, plus Apache-2.0 parts | Static library, only with the `TrueHDObjectAudio` trait | Ship the Apache-2.0 text and LibTrueHD's `NOTICE` |
 | DTS:X decoding | Part of FFmpeg | Nothing extra | Nothing beyond FFmpeg |
 | SMBClient | MIT | Only if you link `AetherEngineSMB` | Show its notice |
@@ -39,9 +39,9 @@ The [FFmpegBuild-SPM README](https://github.com/superuser404notfound/FFmpegBuild
 
 ## libdovi
 
-libdovi reaches your app through [LibDovi](https://github.com/superuser404notfound/LibDovi) as a static library. It is the compiled `dolby_vision` crate from [dovi_tool](https://github.com/quietvoid/dovi_tool), Copyright (c) quietvoid and contributors, dual-licensed MIT OR Apache-2.0 and used here under the MIT option.
+libdovi reaches your app through [LibDovi](https://github.com/superuser404notfound/LibDovi) as a static library. LibDovi 2.4.0 builds the [`dolby_vision` 3.5.0 crate](https://github.com/quietvoid/dovi_tool/tree/libdovi-3.5.0/dolby_vision) with its C API patch.
 
-MIT requires the copyright notice to travel with the binary, and it is **quietvoid's notice** that belongs on your acknowledgements screen. The MIT text in LibDovi's own `LICENSE` covers only the packaging and build scripts; both parts are in that one file.
+Include both MIT notices with the app. [quietvoid's notice](https://github.com/quietvoid/dovi_tool/blob/libdovi-3.5.0/LICENSE) covers the crate and [LibDovi's notice](https://github.com/superuser404notfound/LibDovi/blob/2.4.0/LICENSE) covers the packaging and build scripts.
 
 ## LibTrueHD
 

@@ -845,20 +845,15 @@ The inverse-NLQ table and the MMR coefficients are read from per-frame tables bo
 - **Missing or CRC-failed RPU:** the frame borrows the previous real RPU's parameters for up to `maxBorrowedParamsRun` (3) frames in a row, then bypasses to the base layer. Reshaping and NLQ are constant across a scene. A frame whose RPU sets `use_prev_vdr_rpu_flag` keeps the previous mapping for as long as the stream asks, with no limit. Both are resolved when the packet is demuxed (`recordSideData`), in decode order, so "previous" is the previous frame of the stream and each frame reaches pairing with concrete parameters. Resolving at compose time would follow completion order instead.
 - **Output precision:** `DoviDither.fullPrecision` keeps the VDR bits below the 10-bit code in P010's unused low 6 bits. Opt-in, not yet validated on a display path; the default stays rounded or dithered 10-bit.
 - **Not implemented, by design:** NLQ methods other than linear (the spec defines only linear; an unknown method yields no residual), MEL (no residual by definition), NLQ pivots (the linear inverse has one segment).
-- **Not implemented, blocked:** polynomial pieces with `poly_order_minus1 == 0` and `linear_interp_flag`. libdovi is a prebuilt binary that aborts on them, so `DoviRpuGuard` rejects the RPU. Supporting them needs a patched libdovi (or our own full RPU parser, which the 8.1 conversion would still need libdovi for).
+- **Unsupported polynomial pieces.** `DoviRpuGuard` rejects first-order polynomial pieces with `linear_interp_flag`.
 
 ### 6.3 Robustness
 
-**`DoviRpuGuard`** runs before libdovi, which is `panic=abort` and parses before it checks the CRC. It checks the RPU CRC (MPEG-2 CRC32 over the unescaped bytes) and pre-scans for the paths on which libdovi aborts:
+LibDovi 2.4.0 ships libdovi 3.5.0, which checks the CRC before parsing and returns errors for damaged RPUs that made 3.4 panic. In [upstream testing](https://github.com/superuser404notfound/LibDovi/releases/tag/2.4.0) on a Mac, 3.4 aborted on 212 of 13,600 damaged RPUs with repaired CRCs. Version 3.5 aborted on none.
 
-- a polynomial piece with order 1 and linear interpolation (`unimplemented!` in the parser and the writer),
-- a reshaping curve that mixes polynomial and MMR pieces (it parses, then the writer indexes the polynomial list per piece out of bounds; mode 2 keeps the mapping of a MEL or residual-free RPU, only an FEL RPU's is dropped before the write),
-- pivot and block counts the payload cannot hold,
-- display-management block lengths the spec does not define.
+LibDovi still uses `panic=abort`, so a panic ends the app. `DoviRpuGuard` checks the MPEG-2 CRC32 over the unescaped bytes and rejects first-order polynomial pieces with `linear_interp_flag`, mixed polynomial and MMR pieces, counts that exceed the payload and undefined display-management block lengths. It skips level 253 filler and checks the blocks that follow. These checks cover known cases. Other malformed inputs may exist.
 
-This is a list of known paths, not a proof. Tests:
-
-- `DoviRpuGuardTests` holds each of them, including that the same RPU without the mix converts and writes.
+- `DoviRpuGuardTests` covers each rejected case and checks that the same RPU without the mixed curve converts and writes.
 - `DoviCrcValidFuzzTests` mutates synthetic Profile 7 RPUs built in the test source (an FEL and two MEL, so it runs without clips) and each clip's RPU when the clips are present, repairs the CRC, and pushes every mutant the guard lets through the production parse, convert and write.
 - `DoviFelFuzzTests` does the same for corrupt RPUs and access units without the CRC repair.
 - The random mutations do not build the mixed curve themselves (it takes an insertion, not a bit flip), so that case rests on the targeted tests.

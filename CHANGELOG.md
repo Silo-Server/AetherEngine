@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Silo fork
 
+- **Dolby Vision playback now uses metadata with level 253 filler blocks.** LibDovi 2.4.0 (libdovi 3.5.0) reads
+  metadata that 3.4 refused. The engine checks the blocks after the filler too. The library also returns errors
+  for damaged metadata that could make 3.4 abort. The engine already refused the known cases.
 - **TrueHD sound stays on time after a seek, and VC-1 and live broadcasts decode more cleanly.** FFmpeg now comes from
   FFmpegBuild-SPM 4.5.0. TrueHD tracks could play up to a tenth of a second early after a seek or resume. Live
   channels with interactive TV data streams open without waiting on them, and VC-1 on Apple Silicon loses the black

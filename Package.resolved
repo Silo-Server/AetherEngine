@@ -1,5 +1,5 @@
 {
-  "originHash" : "91b31a6e5c51a8e4fb6d804857deb9785938fd28118a4c466f19eb3c010cc7fc",
+  "originHash" : "61bab24382bc3f4ea265fbb10586322d463bba7bfe997644334e36c485f96aed",
   "pins" : [
     {
       "identity" : "ffmpegbuild-spm",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/LibDovi",
       "state" : {
-        "revision" : "caff700968700467c089a3f38c8b4180620518b5",
-        "version" : "2.2.0"
+        "revision" : "3d77238a9be6d07d1a27c1b6bc8080e10bb3cbf7",
+        "version" : "2.4.0"
       }
     },
     {
