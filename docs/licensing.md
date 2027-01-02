@@ -7,8 +7,8 @@ What you have to do to ship AetherEngine and its dependencies in an app, App Sto
 | Part | License | How it reaches your app | What you do |
 | --- | --- | --- | --- |
 | AetherEngine | [LGPL-3.0 with an App Store / DRM exception](../LICENSE) | Statically linked (SPM default) | Point to the exact tag you built against; publish your changes to the engine under LGPL |
-| FFmpeg | LGPL-2.1-or-later | Dynamic frameworks from [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) | Embed them dynamically, ship the license texts, link the build's source |
-| libdovi | MIT (dual MIT OR Apache-2.0, used as MIT) | Static library from [LibDovi](https://github.com/superuser404notfound/LibDovi) | Show quietvoid's copyright notice |
+| FFmpeg | LGPL-2.1-or-later | Dynamic frameworks from [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM) | Embed them dynamically, ship the license texts, link the build's source |
+| libdovi | MIT | Static library from [LibDovi](https://github.com/superuser404notfound/LibDovi) | Show quietvoid's and LibDovi's copyright notices |
 | LibTrueHD | MIT, plus Apache-2.0 parts | Static library, only with the `TrueHDObjectAudio` trait | Ship the Apache-2.0 text and LibTrueHD's `NOTICE` |
 | DTS:X decoding | Part of FFmpeg | Nothing extra | Nothing beyond FFmpeg |
 | SMBClient | MIT | Only if you link `AetherEngineSMB` | Show its notice |
@@ -24,7 +24,7 @@ This is what lets any app, closed source included, ship AetherEngine through the
 
 ## FFmpeg
 
-FFmpeg reaches your app through [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) as dynamically linked frameworks under plain LGPL-2.1-or-later, with no GPL components. The LGPL requires that users can relink the app against their own build of the library. Dynamic linking keeps that possible for closed-source App Store apps.
+FFmpeg reaches your app through [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM) as dynamically linked frameworks under plain LGPL-2.1-or-later, with no GPL components. The LGPL requires that users can relink the app against their own build of the library. Dynamic linking keeps that possible for closed-source App Store apps.
 
 The components and their licenses:
 
@@ -35,13 +35,13 @@ The components and their licenses:
 | zimg | WTFPL |
 | libzvbi | LGPL-2.0+ (its `ure.c` MIT) |
 
-FFmpegBuild's README lists them in detail, with the concrete steps for adopters (embed dynamically, ship the license texts, link the build's source). Its [LICENSES/](https://github.com/superuser404notfound/FFmpegBuild/tree/main/LICENSES) folder is the set to reproduce, one file per component.
+The [FFmpegBuild-SPM README](https://github.com/superuser404notfound/FFmpegBuild-SPM) links to the matching FFmpegBuild source revision. Use that revision for the build script, patches, `BUILD-INFO.txt` and `LICENSES/`. The SwiftPM manifest lists the release ZIPs and their checksums.
 
 ## libdovi
 
-libdovi reaches your app through [LibDovi](https://github.com/superuser404notfound/LibDovi) as a static library. It is the compiled `dolby_vision` crate from [dovi_tool](https://github.com/quietvoid/dovi_tool), Copyright (c) quietvoid and contributors, dual-licensed MIT OR Apache-2.0 and used here under the MIT option.
+libdovi reaches your app through [LibDovi](https://github.com/superuser404notfound/LibDovi) as a static library. LibDovi 2.4.0 builds the [`dolby_vision` 3.5.0 crate](https://github.com/quietvoid/dovi_tool/tree/libdovi-3.5.0/dolby_vision) with its C API patch.
 
-MIT requires the copyright notice to travel with the binary, and it is **quietvoid's notice** that belongs on your acknowledgements screen. The MIT text in LibDovi's own `LICENSE` covers only the packaging and build scripts; both parts are in that one file.
+Include both MIT notices with the app. [quietvoid's notice](https://github.com/quietvoid/dovi_tool/blob/libdovi-3.5.0/LICENSE) covers the crate and [LibDovi's notice](https://github.com/superuser404notfound/LibDovi/blob/2.4.0/LICENSE) covers the packaging and build scripts.
 
 ## LibTrueHD
 

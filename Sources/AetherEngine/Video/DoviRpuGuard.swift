@@ -1,7 +1,7 @@
 import Foundation
 import Dovi
 
-/// CRC32 and panic-path guard ahead of libdovi (`panic=abort`, parses before CRC check).
+/// Check the CRC and known panic paths before calling libdovi, still built with `panic=abort`.
 /// Zero heap allocations on `parse` / `parseAV1` / `crcIsValid`.
 enum DoviRpuGuard {
     private static let crcTable: [UInt32] = (0..<256).map { i in
@@ -136,7 +136,7 @@ enum DoviRpuGuard {
                     case 8: switch length { case 10, 12, 13, 19, 25: break; default: return true }
                     case 9: if length != 1 && length != 17 { return true }
                     case 10: if length != 5 && length != 21 { return true }
-                    case 3, 11, 254: break
+                    case 3, 11, 253, 254: break
                     default: return false
                     }
                 } else {

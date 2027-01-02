@@ -278,24 +278,23 @@ struct RefreshableSubtitleAuthorizationTests {
         #expect(await state.challenges == 1)
     }
 
-    @Test("Decoder probes and range reads can refresh a rejected bearer")
-    func decoderRefresh() async throws {
+    @Test("Decoder probes and range reads can refresh a rejected bearer", arguments: [false, true])
+    func decoderRefresh(lateSuffix: Bool) async throws {
         let origin = try await SubtitleAuthorizationOrigin()
         defer { origin.stop() }
         try origin.setExpectedToken("fresh")
         let state = SubtitleAuthorizationState()
         let provider = HTTPRequestAuthorization { url, rejected in await state.resolve(url, rejected: rejected) }
-        let result = try await SubtitleDecoder.decodeFile(url: origin.url("/subtitle.ass"),
+        let result = try await SubtitleDecoder.decodeFile(url: origin.url(lateSuffix ? "/late-suffix.ass" : "/subtitle.ass"),
             httpRequestAuthorization: provider)
         #expect(result.cues.first?.text == "Hello")
-        // AVIO may probe and start its range read concurrently, so both can reach the
-        // server before either refreshes. Each rejected upstream request gets one retry.
+        // The main read can finish before the speculative suffix is challenged or retried.
         let challenges = await state.challenges
-        let rejected = origin.requests.filter { $0["authorization"] == "Bearer old" }
-        #expect(challenges >= 1)
-        #expect(challenges == rejected.count)
-        #expect(origin.requests.last?["authorization"] == "Bearer fresh")
-        #expect(origin.requests.contains { $0["range"] != nil })
+        let requests = origin.requests
+        let rejected = requests.filter { $0["authorization"] == "Bearer old" }
+        #expect(challenges >= 1 && challenges <= rejected.count)
+        #expect(requests.contains { $0["authorization"] == "Bearer fresh" })
+        #expect(requests.contains { $0["range"] != nil })
     }
 
     @Test("Cancellation wakes an uncooperative authorizer and discards its late answer", arguments: [false, true])
@@ -470,7 +469,8 @@ final class SubtitleAuthorizationOrigin {
     }
     func stop() { process.terminate(); try? FileManager.default.removeItem(at: directory) }
     private static let script = #"""
-    import http.server, json, time, gzip
+    import http.server, json, time, gzip, threading
+    suffix_started, fresh_logged, suffix_logged = threading.Event(), threading.Event(), threading.Event()
     ASS = b"[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 480\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Hello\n"
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -478,7 +478,22 @@ final class SubtitleAuthorizationOrigin {
         def do_GET(self):
             headers = {k.lower():v for k,v in self.headers.items()}
             headers["path"] = self.path
+            late = self.path == "/late-suffix.ass"
+            suffix = headers.get("range", "").startswith("bytes=-")
+            if late and suffix:
+                suffix_started.set()
+                fresh_logged.wait()
             with open("requests.jsonl", "a") as f: f.write(json.dumps(headers)+"\n")
+            if late:
+                if suffix:
+                    suffix_logged.set()
+                    self.connection.recv(1)  # The decoder cancels this speculative read after the main read succeeds.
+                    return
+                if headers.get("authorization") == "Bearer fresh":
+                    fresh_logged.set()
+                    suffix_logged.wait()
+                else:
+                    suffix_started.wait()
             if self.path in ["/slow403", "/slow401"]:
                 self.send_response(403 if self.path == "/slow403" else 401)
                 self.send_header("Content-Length", "65536")

@@ -5,6 +5,7 @@ How to add AetherEngine to an app, what it needs, and how to turn on the optiona
 - [Add the package](#add-the-package)
 - [Requirements](#requirements)
 - [Optional components](#optional-components)
+- [The FFmpeg package](#the-ffmpeg-package)
 - [FFmpeg in the same app](#ffmpeg-in-the-same-app)
 - [Privacy manifest](#privacy-manifest)
 - [Stability and versioning](#stability-and-versioning)
@@ -116,6 +117,12 @@ List the traits on the package dependency:
 2. Depend on a small local package that depends on AetherEngine with the traits set and re-exports it (`@_exported import AetherEngine`). [Probes/AllTraits](../Probes/AllTraits/Package.swift) is such a package with every trait on, and `Probes/DolbyVisionPulse/Device/PulseEngine` one with `DualLayerDolbyVision` alone.
 
 **Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping` (or `--enable-all-traits`). CI builds and tests only the default configuration. After a change to code behind a trait, run the tests with `--enable-all-traits` and build `Probes/AllTraits` for tvOS and iOS by hand.
+
+## The FFmpeg package
+
+The engine gets FFmpeg from [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM), which downloads the release ZIPs for one [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) version.
+
+**If your app lists FFmpegBuild directly** (for example to import `AetherLibavformat`), switch that dependency to `FFmpegBuild-SPM` in the same step. Module names and version numbers stay the same. Having both packages in one graph stops SwiftPM from resolving.
 
 ## FFmpeg in the same app
 

@@ -37,11 +37,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # SwiftPM's shared clone cache. Fetching FFmpegBuild alone took ~45 s per job; a cached clone
-      # only fetches what changed. A miss or a failed restore costs nothing but that fetch.
+      # Cache SwiftPM repositories and the FFmpegBuild-SPM release ZIPs.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -79,7 +80,7 @@ jobs:
         if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
         run: Scripts/ci-hang-watchdog.sh 10 swift test --skip-build --filter "$AUTHORIZATION_TEST_SUITES"
 
-      # Standalone swiftc builds. They link FFmpegBuild out of `.build/checkouts`, so they ride in the
+      # Standalone swiftc builds. They link FFmpegBuild-SPM out of `.build/artifacts`, so they ride in the
       # job that resolved it. Each script compiles a hand-picked file list, so a new reference in a
       # file under test breaks it: add the real file to the list, never a stub (a build with shims
       # compiles a different file).
@@ -106,7 +107,9 @@ jobs:
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -140,7 +143,9 @@ jobs:
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 

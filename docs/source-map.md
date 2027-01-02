@@ -443,7 +443,7 @@ Notes:
 | `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ (ST 2094-40) and HDR Vivid (`HDRVividMetadataScan`, #699) confirmation from T.35 SEI / OBU or Matroska side data, plus `HDR10PlusHandling` and in-place `stripHDR10Plus` removal behind `LoadOptions.hdr10PlusHandling = .strip`. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |
 | `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims, plus `ForcedDolbyVisionHDR10Plus` (Sodalite#245: head HDR10+ scan and when the forced Dolby Vision route steps aside for it). |
-| `DoviRpuGuard.swift` | CRC-checks every RPU before libdovi (built panic=abort) parses it. |
+| `DoviRpuGuard.swift` | Checks each RPU's CRC and scans for invalid structures, including behind level 253 filler, before calling libdovi. |
 | `DoviDmDigest.swift` | `DualLayerDolbyVision` trait: a field-by-field reading of one RPU's display-management metadata, for comparing two. |
 | `DoviDmPassthroughProbe.swift` | `DualLayerDolbyVision` trait: checks that composed frames keep the source RPU's display metadata (`aetherctl dmpass`). |
 | `DoviFrameDump.swift` | `DualLayerDolbyVision` trait: one FEL frame composed with and without its residual (`aetherctl elframe`). |
