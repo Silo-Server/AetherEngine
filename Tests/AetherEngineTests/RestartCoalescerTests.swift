@@ -124,4 +124,19 @@ struct RestartCoalescerTests {
         #expect(c.begin(230) == false)
         #expect(c.next(justRan: 200) == 230)
     }
+
+    @Test("The reason of a queued restart goes with it when a newer one takes its place")
+    func reasonBelongsToItsRestart() {
+        var c = RestartCoalescer()
+        #expect(c.begin(10) == true)
+        #expect(c.begin(52, isSeek: false) == false)
+        #expect(c.begin(80) == false)
+        #expect(c.next(justRan: 10) == 80)
+        #expect(c.running?.isSeek == true)
+        #expect(c.begin(52) == false)
+        #expect(c.next(justRan: 80) == 52)
+        #expect(c.running?.isSeek == true, "the viewer's own jump to 52")
+        #expect(c.next(justRan: 52) == nil)
+        #expect(!c.isInFlight)
+    }
 }

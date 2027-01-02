@@ -16,6 +16,12 @@ the public-API contract.
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
   be slower (0.7 s measured). The read-ahead is as large as before.
+- **Waiting on a slow connection no longer shows as a seek.** When the player asked again for a piece of film that had
+  not finished arriving, or moved past buffered film into the next unbuffered piece, fetching it could raise `isSeeking`
+  even though nobody had skipped.
+- **Playback no longer freezes minutes after a network drop.** After a dropped connection came back, a missing gap
+  further ahead in buffered film could be treated as already on its way, leaving the picture frozen when playback
+  reached it. The player now fills the gap as soon as it is needed.
 - **A lost VOD source no longer throws away stored media.** On the native path, `.vodSourceFailed` for a dead source was
   published as soon as the reopens were spent, about 4 minutes after a refused connection, however much was stored. A
   host answers it with a new load, which starts with nothing. It now comes when 10 s of stored media are left, or

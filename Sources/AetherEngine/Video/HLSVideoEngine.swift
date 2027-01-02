@@ -176,7 +176,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var nativeSubtitleLanguagesForSession: [String?] = []
         var nativeSubtitleRenditionInfosForSession: [NativeSubtitleRenditionInfo] = []
         var nativeSubtitleSourceStreamIndicesForSession: [Int32?] = []
-        var readAheadRestartTargets: Set<Int> = []
         /// A lost source waiting for the stored media to run low: its session, and the segments stored when it was lost.
         var lostSourceWait: (epoch: UInt64, stored: Int)? = nil
         var liveRetentionScheduled = false; var liveRetentionRevision: UInt64 = 0
@@ -1495,6 +1494,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             unrecoverableGapHandler: isLiveSession ? nil : { [weak self] _ in self?.surfaceVODSourceFailure(FFmpegErr.eio, "Source segment could not be produced") },
             restartActivity: isLiveSession ? nil : { [weak self] in self?.restartInFlight ?? false },
             activeProducerBase: isLiveSession ? nil : { [weak self] in self?.currentProducerBaseIndex },
+            activeWriteFront: isLiveSession ? nil : { [weak self] in self?.producer?.epochHighestCaptured ?? .min },
             producerFinished: isLiveSession ? nil : { [weak self] in self?.currentProducerFinished ?? false },
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in self?.demuxerBytesFetched ?? 0 },
             sourceFirstDataSeconds: isLiveSession ? nil : { [weak self] in self?.demuxerFirstDataSeconds },
@@ -2502,13 +2502,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
             EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(idx) refused: a sequential origin can only be read from byte 0, so the reposition would mislabel content; surfacing source failure", category: .session)
             surfaceVODSourceFailure(FFmpegErr.eio, "Source cannot be repositioned"); return
         }
-        let readAhead = provider?.takeReadAheadRestart(idx) ?? false
+        let isSeek = provider?.takeReadAheadRestart(idx) != true && !keepsPlaying
         let admitted = withSession { s -> (run: Bool, seekTime: Double?, droppedRevive: Bool) in
             if let revive, !Self.meteredReviveStillOwed(
                 sessionUnchanged: s.sessionEpoch == revive.sessionEpoch,
                 deadProducerInstalled: s.producer === revive.deadProducer && !s.restartCoalescer.isInFlight) { return (false, nil, true) }
-            if readAhead || keepsPlaying { s.readAheadRestartTargets.insert(idx) }
-            let run = s.restartCoalescer.begin(idx, authoritative: authoritative)
+            let run = s.restartCoalescer.begin(idx, authoritative: authoritative, isSeek: isSeek)
             return (run, idx >= 0 && idx < s.segmentPlan.count ? s.segmentPlan[idx].startSeconds : nil, false)
         }
         if admitted.droppedRevive {
@@ -2519,7 +2518,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         var published = false
         func publish(_ target: Int, _ time: Double?) {
-            if withSession({ $0.readAheadRestartTargets.remove(target) != nil }), !published {
+            guard withSession({ $0.restartCoalescer.running?.isSeek == true }) else {
                 EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(target) leaves the player where it is; not published as a seek", category: .session); return
             }
             published = true; onSeekStateChanged?(true, time)
@@ -2536,7 +2535,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
             EngineLog.emitLazy("[HLSVideoEngine] coalesced restart advancing to settled target idx=\(nextTarget)", category: .session)
             publish(nextTarget, nextSeekTime); target = nextTarget
         }
-        withSession { $0.readAheadRestartTargets.removeAll() }
         signalIFrameLinkWaiters()
         if published { onSeekStateChanged?(false, nil) }
     }
@@ -2616,6 +2614,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             if let freshDemuxer { unregisterRestartReopenDemuxer(freshDemuxer); freshDemuxer.close() }
             EngineLog.emitLazy("[HLSVideoEngine] restart at idx=\(idx) failed: \(error)", category: .session); return
         }
+        // Before the new pump writes, and after the old one is done.
+        provider?.producerRestarts(at: idx)
         let installed = withSession { s -> Bool in
             if let freshDemuxer, s.restartReopenDemuxer === freshDemuxer { s.restartReopenDemuxer = nil }
             guard s.sessionEpoch == prep.epoch else { return false }

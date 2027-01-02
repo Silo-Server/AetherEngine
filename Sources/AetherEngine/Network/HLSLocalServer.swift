@@ -26,7 +26,9 @@ protocol HLSSegmentProvider: AnyObject {
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource?
     func mediaSegmentURL(at index: Int) -> URL?
     func liveSegmentIsGone(_ index: Int) -> Bool
-    func didServeMediaSegment(index: Int, delivered: Bool)
+    /// Once per request, before it is served. `didServeMediaSegment` takes the run it returns.
+    func noteSegmentRequest(_ index: Int) -> UInt64
+    func didServeMediaSegment(index: Int, delivered: Bool, run: UInt64)
     func didDeliverProgressiveChunk(index: Int)
     var segmentCount: Int { get }
     func segmentDuration(at index: Int) -> Double
@@ -88,7 +90,8 @@ extension HLSSegmentProvider {
     func mediaSegment(at index: Int, onSlow: (@Sendable () -> Void)?) -> Data? { mediaSegment(at: index) }
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource? { mediaSegment(at: index, onSlow: onSlow).map { .data($0) } }
     func mediaSegmentURL(at index: Int) -> URL? { nil }; func liveSegmentIsGone(_ index: Int) -> Bool { false }
-    func didServeMediaSegment(index: Int, delivered: Bool) {}; func didDeliverProgressiveChunk(index: Int) {}
+    func noteSegmentRequest(_ index: Int) -> UInt64 { 0 }
+    func didServeMediaSegment(index: Int, delivered: Bool, run: UInt64) {}; func didDeliverProgressiveChunk(index: Int) {}
     var staticMasterPlaylistBody: String? { nil }; func servedVariantPlaylist(userAgent: String?) -> String? { nil }
     var firstVisibleSegmentIndex: Int { 0 }; func segmentIsDiscontinuous(at index: Int) -> Bool { false }
     func initVersionID(forSegment index: Int) -> Int { 0 }; func initSegment(versionID: Int) -> Data? { versionID == 0 ? initSegment() : nil }
@@ -713,8 +716,9 @@ final class HLSLocalServer: @unchecked Sendable {
         noteMediaRequest(peer: peer)
         let indexStr = path.dropFirst(4).dropLast(4)
         guard let index = Int(indexStr), index >= 0 else { return send404(fd: fd, path: path, reason: "unparseable seg index '\(indexStr)'") }
-        func delivered(_ ok: Bool) -> Bool { provider?.didServeMediaSegment(index: index, delivered: ok); return ok }
-        func refused(_ ok: Bool) -> Bool { provider?.didServeMediaSegment(index: index, delivered: false); return ok }
+        let run = provider?.noteSegmentRequest(index) ?? 0
+        func delivered(_ ok: Bool) -> Bool { provider?.didServeMediaSegment(index: index, delivered: ok, run: run); return ok }
+        func refused(_ ok: Bool) -> Bool { provider?.didServeMediaSegment(index: index, delivered: false, run: run); return ok }
         if let url = provider?.mediaSegmentURL(at: index) {
             let outcome = send200File(fd: fd, path: path, fileURL: url, contentType: "video/mp4", segmentIndex: index, scratch: scratch)
             switch outcome.body { case .segment: return delivered(outcome.writeSucceeded); case .refusal: return refused(outcome.writeSucceeded); case .retry: return outcome.writeSucceeded }
