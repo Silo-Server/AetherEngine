@@ -103,6 +103,11 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("overlaps at least half of it", docs)
     }
 
+    func testDecoderSkipMinimumMatchesDocumentation() throws {
+        XCTAssertEqual(AudioBridge.decoderSkipMinimumSeconds, 0.005)
+        assertDocumented("fills a jump of 5 ms or more (`AudioBridge.decoderSkipMinimumSeconds`)", try documentation())
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",

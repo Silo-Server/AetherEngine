@@ -36,6 +36,7 @@ struct Issue1208BridgeSourceGapTests {
         var packets: [UnsafeMutablePointer<AVPacket>] = []
         var codecpar: UnsafeMutablePointer<AVCodecParameters>!
         var timeBase = AVRational(num: 1, den: 1)
+        private(set) var skippedSeconds = 0.0
 
         /// Every packet from `gapAfter` seconds on moves `gapSeconds` later, as if the stretch between
         /// had been lost.
@@ -74,6 +75,22 @@ struct Issue1208BridgeSourceGapTests {
                 trackedPacketFree(&pp)
             }
             demuxer.close()
+        }
+
+        /// Cuts the packets that start inside `skips` to one byte. The decoder rejects those, so they go in and
+        /// give no audio while the times run on. With `closeUp` the times after them move back, so nothing jumps.
+        func skip(_ skips: [Range<Double>], closeUp: Bool = false) {
+            for packet in packets {
+                let start = Double(packet.pointee.pts) * av_q2d(timeBase)
+                if closeUp {
+                    let ticks = Int64((skippedSeconds / av_q2d(timeBase)).rounded())
+                    packet.pointee.pts -= ticks
+                    packet.pointee.dts -= ticks
+                }
+                guard skips.contains(where: { $0.contains(start) }) else { continue }
+                skippedSeconds += Double(packet.pointee.size) / Double(48_000 * 2 * 2)
+                packet.pointee.size = 1
+            }
         }
     }
 
@@ -159,6 +176,43 @@ struct Issue1208BridgeSourceGapTests {
         #expect(abs(result.start - 1) < 0.001, "starts at \(result.start)s")
         #expect(abs(result.end - 5) < 0.001, "3 s of sound and 1 s of silence from 1 s, but it ends at \(result.end)s")
         #expect(result.filled.count == 1, "filled \(result.filled)")
+    }
+
+    /// The decoder skips sixteen short stretches of a film and its packets run on: 1.06 s ahead by the end.
+    @Test("Short stretches the decoder skips are filled, so the output still ends where the source does (AE#1268)")
+    func decoderSkipsAreFilled() throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        fixture.skip([1.0..<1.06, 1.5..<1.56, 2.0..<2.06])
+        #expect(fixture.skippedSeconds > 0.15)
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.end - fixture.lastSourceEnd) < 0.001,
+                "output ends at \(result.end)s, source at \(fixture.lastSourceEnd)s")
+        #expect(result.filled.isEmpty, "no packet was lost, so the damaged-stretch check must not hear of it")
+    }
+
+    @Test("A packet without audio and without a jump after it is not filled, nor is any skip on live",
+          arguments: [true, false])
+    func skipsWithoutAJumpAreLeftAlone(closesUp: Bool) throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        let sourceEnd = fixture.lastSourceEnd
+        fixture.skip([1.0..<1.06, 1.5..<1.56, 2.0..<2.06], closeUp: closesUp)
+        let result = try outputEnd(fixture, fillsGaps: closesUp)
+        #expect(abs(result.end - (sourceEnd - fixture.skippedSeconds)) < 0.001)
+    }
+
+    /// The last good packet before the skip is stamped 10 ms early. Measured from it alone, the skip looks 10 ms
+    /// longer than the sound that is missing.
+    @Test("A timestamp that is early before a skip adds no silence of its own", arguments: [true, false])
+    func jitterBeforeASkipIsNotFilled(closesUp: Bool) throws {
+        let fixture = try Fixture(seconds: 3) { _ in 0 }
+        fixture.skip([1.0..<1.06], closeUp: closesUp)
+        let skip = try #require(fixture.packets.firstIndex { $0.pointee.size == 1 })
+        let early = Int64((0.01 / av_q2d(fixture.timeBase)).rounded())
+        fixture.packets[skip - 1].pointee.pts -= early
+        fixture.packets[skip - 1].pointee.dts -= early
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(abs(result.end - fixture.lastSourceEnd) < 0.001,
+                "output ends at \(result.end)s, source at \(fixture.lastSourceEnd)s")
     }
 
     @Test("A noteTimelineJump offset (sequential seam) does not read as a gap")
