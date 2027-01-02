@@ -880,7 +880,7 @@ func audioChannelLayoutTag(for channels: Int32) -> AudioChannelLayoutTag {
     case 5: kAudioChannelLayoutTag_MPEG_5_0_A
     case 6: kAudioChannelLayoutTag_MPEG_5_1_A
     case 7: kAudioChannelLayoutTag_MPEG_6_1_A
-    case 8: kAudioChannelLayoutTag_MPEG_7_1_C
+    case 8: kAudioChannelLayoutTag_WAVE_7_1  // back pair before side pair, as FFmpeg writes it (AE#1313)
     default: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
     }
 }

@@ -20,6 +20,8 @@ the public-API contract.
   the film. Skips of 5 ms or more are now filled with silence.
 - **Dolby Atmos stays on when a film opens on dialogue.** The check for silent Atmos tracks listened in stereo, which can
   drop the centre channel and fall back to 5.1 without Atmos. It now listens across 7.1 channels.
+- **7.1 surround sound on the software path plays side and rear channels on the right speakers.** The two pairs were
+  swapped.
 - **A host's controls stay quick on tvOS while a large film is read ahead.** The segments a session writes and serves
   now skip the system's file cache. In alternate plays of a 73 Mbit/s 4K film the host's controls took 1.4 s to appear
   on average, up to 2.7 s, while their code was read back; now 0.2 s, up to 0.4 s. The first seconds of a film can still
