@@ -1206,7 +1206,8 @@ So a stream-copied JOC session decodes its first muxed frames both ways on a sid
 
 - One object sample that is not zero decides for the objects. A healthy track decides on its first audible frame and its init stays as muxed.
 - About 1.5 s of audible core (peak at -60 dBFS or more) with every object sample at zero decides that the objects are silent. The init then goes out without `flag_ec3_extension_type_a` and `complexity_index_type_a`, and the track plays as its 5.1 core without Atmos.
-- Anything else, a quiet opening that lasts 20 s of frames, no `ec+3` decoder, a decode error, keeps the extension, as every session did before.
+- Both decodes write 7.1. A stereo fold can drop centre dialogue and make a healthy track read as silent objects.
+- Anything else, a quiet opening that lasts 20 s of frames, no `ec+3` decoder, a refused 7.1 layout or a decode error, keeps the extension, as every session did before.
 
 The first request for the init waits up to 1.5 s for that decision, and only a track that has not decided by then pays it. The form served first holds for the whole session, versioned inits included. When a probe had frames and its `ec+3` decoder still did not open by then, it stops, and later sessions in the process wait only 0.3 s until a probe opens the decoder again. Up to eight frames that fail to decode are skipped. On macOS the object decoder exists only once the process registered it, so the probe starts `AtmosDecoderPrimer`. The decoders are released as soon as the probe has decided.
 
