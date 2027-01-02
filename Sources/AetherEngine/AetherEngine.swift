@@ -832,6 +832,7 @@ public final class AetherEngine: ObservableObject {
     var subtitleDepartureClosedSeekGeneration: UInt64? = nil, lastSubtitleDrainStopReason: SubtitleDrainStopReason? = nil
     nonisolated let sideReaderLinkGate = SideReaderLinkGate()
     #if DEBUG
+    var displayResetRequestedForTesting: (() -> Void)?
     var softwareHostLoadedForTesting: (@MainActor (SoftwarePlaybackHost) -> Void)? = nil
     var rendererAudioActivationForTesting: (@MainActor () -> Void)? = nil, nativeAudioActivationForTesting: (@MainActor () -> Void)? = nil
     var subtitleDrainDecoderFactoryForTesting: ((Int32) -> EmbeddedSubtitleDecoder?)? = nil, hiddenRenditionIgnoresPlaybackForTesting = false
@@ -1151,8 +1152,6 @@ public final class AetherEngine: ObservableObject {
     var displayPreparation: Task<Void, Never>?
     var displayPreparedAhead = false, displayPreparationID: UInt64 = 0
     var preparedSwitchWatch: Task<Void, Never>?
-    /// The remote HLS route learns its format from AVPlayer, long after the load took this switch over.
-    var remoteHLSInheritsPreparedDisplay = false
 
     var nativeVideoSession: HLSVideoEngine? {
         didSet {
@@ -2400,10 +2399,18 @@ public final class AetherEngine: ObservableObject {
     private func loadRemoteHLSPath(
         url: URL, options: LoadOptions, startPosition: Double?, gen: UInt64, startupGen: UInt64
     ) async throws {
+        try checkLoadCurrent(gen)
+        discardDisplayPreparation()
+        displayCriteria.endPreWriteCadence()
+        if Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: options.audioOnly) == .clearStale {
+            resetDisplayCriteriaRespectingOthers()
+        }
         registerDeclaredExternalSubtitles(options)
         recordStartupCheckpoint(.routed, generation: startupGen)
         do {
             try await loadRemoteHLS(url: url, options: options, startPosition: startPosition, generation: gen)
+        } catch let rejection as RemoteMasterRejection {
+            throw rejection
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -2465,9 +2472,6 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emitLazy("[AetherEngine] AE#154: HLS playlist on the VOD loopback path; rerouting to the native remote-HLS bypass", category: .engine)
         loadedOptions.nativeRemoteHLS = true
         loadedOptions.hlsPlaylistProvenByBody = true
-        let preparedAhead = await consumeDisplayPreparation(generation: gen)
-        try checkLoadCurrent(gen)
-        remoteHLSInheritsPreparedDisplay = preparedAhead
         try await loadRemoteHLSPath(url: url, options: loadedOptions, startPosition: startPosition, gen: gen, startupGen: startupGen)
         return nil
     }
@@ -2680,8 +2684,9 @@ public final class AetherEngine: ObservableObject {
         cancelTask(&nativeSubtitleReanchorTask)
         subtitleCueDiagnosticBudget = .init()
 
-        remoteHLSInheritsPreparedDisplay = false
         if options.nativeRemoteHLS {
+            // A pending rate sample must not overwrite the host's request during audio setup.
+            if options.audioOnly || !options.engineWritesDisplayCriteria { discardDisplayPreparation() }
             await awaitAudioSessionCategoryConfigured()
             try checkLoadCurrent(gen)
             if options.preferredDecodePath == .software, case .url(let playlistURL) = source,
@@ -2695,9 +2700,6 @@ public final class AetherEngine: ObservableObject {
             if options.preferredDecodePath == .software {
                 EngineLog.emitLazy("[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode path the engine owns.", category: .engine)
             }
-            let preparedAhead = await consumeDisplayPreparation(generation: gen)
-            try checkLoadCurrent(gen)
-            remoteHLSInheritsPreparedDisplay = preparedAhead
             try await loadRemoteHLSPath(url: url, options: options, startPosition: options.isLive ? nil : startPosition,
                                         gen: gen, startupGen: startupGen)
             return nil
@@ -5195,6 +5197,9 @@ public final class AetherEngine: ObservableObject {
     #endif
 
     func resetDisplayCriteriaRespectingOthers() {
+        #if DEBUG
+        displayResetRequestedForTesting?()
+        #endif
         let id = ObjectIdentifier(self)
         if SharedOutputCoordinator.shared.othersActive(besides: id) {
             let controller = displayCriteria

@@ -164,6 +164,11 @@ final class DisplayCriteriaController {
     /// AE#1067: follow-on watch grace after a recorded end whose flag stayed set (stuck 8 s on tvOS 27.2.1).
     nonisolated static let endedSwitchFlagGraceMs = 1000
 
+    // A host can replace our request with a separate one for the same mode.
+    nonisolated static func stillOwnsCriteria(_ written: AnyObject?, current: AnyObject?) -> Bool {
+        written != nil && current === written
+    }
+
     /// #133 + AE#678: skip only when we wrote identical criteria, never reset, and the manager still holds them.
     nonisolated static func applyOutcome(didApply: Bool, last: AppliedCriteria?, target: AppliedCriteria,
                                          managerHoldsCriteria: Bool = true) -> ApplyResult {
@@ -341,12 +346,21 @@ final class DisplayCriteriaController {
         Self.log("\(reason) clears the panel's HDR proof; the next session asks the display again")
     }
 
+    private var lastApplied: AppliedCriteria?
+
+    func keepsRateOnlyRequest(for frameRate: Double?) -> Bool {
+        guard let lastApplied, !lastApplied.isHDR else { return false }
+        // AVPlayer often reports no nominal rate on server HLS.
+        guard let rate = frameRate.flatMap(FrameRateSnap.snap) else { return true }
+        return Float(rate) == lastApplied.effectiveRate
+    }
+
     // MARK: - Platform handshake runtime
 
     #if os(tvOS)
-    /// Gates `reset()` so suppressed/AVKit-sole-writer hosts never get a nil write racing AVKit (DrHurt#4).
-    private var didApply = false, lastCriteriaWasHDR = false
-    private var lastApplied: AppliedCriteria?
+    private var lastWrittenCriteria: AVDisplayCriteria?
+    private var didApply: Bool { lastWrittenCriteria != nil }
+    private var lastCriteriaWasHDR = false
     private let observation = SwitchObservation()
     private var observedEndBudget: ObservedEndBudget?
     private var preWriteCadence: DisplayLinkSampler?
@@ -380,8 +394,8 @@ final class DisplayCriteriaController {
         } else if !didApply, lastApplied == nil {
             Self.log("diag no-skip: no baseline (didApply=false, lastApplied=nil) -> first apply this controller instance (a RESET or a fresh controller cleared it)")
         }
-        let managerHoldsCriteria = dm.preferredDisplayCriteria != nil
-        if didApply, !managerHoldsCriteria { Self.log("criteria were cleared outside the engine since its last SET; writing again") }
+        let managerHoldsCriteria = Self.stillOwnsCriteria(lastWrittenCriteria, current: dm.preferredDisplayCriteria)
+        if didApply, !managerHoldsCriteria { Self.log("criteria changed outside the engine since its last SET; writing again") }
         let rateLabel = frameRate.map { String(format: "%.3f", $0) } ?? "default(24)"
         if case .unchanged = Self.applyOutcome(didApply: didApply, last: lastApplied, target: target, managerHoldsCriteria: managerHoldsCriteria) {
             lastCriteriaWasHDR = isHDR
@@ -404,11 +418,15 @@ final class DisplayCriteriaController {
                                               panelNominalRate: preWriteCadence?.nominalRateNow(freshWithinMs: Self.panelCadenceFreshnessMs))
         let switchInFlight = dm.isDisplayModeSwitchInProgress
         observation.arm()
-        dm.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: effectiveRate, formatDescription: desc)
+        let criteria = AVDisplayCriteria(refreshRate: effectiveRate, formatDescription: desc)
+        dm.preferredDisplayCriteria = criteria
+        // The manager copies on assignment. Only its stored request can identify a later replacement.
+        let stored = dm.preferredDisplayCriteria
+        lastWrittenCriteria = stored
         preWriteRelation = PreWriteRecord(armGeneration: observation.snapshot().generation, relation: preWrite,
                                           switchInFlight: switchInFlight, writtenAtNanos: DispatchTime.now().uptimeNanoseconds)
-        didApply = true; lastCriteriaWasHDR = isHDR; lastApplied = target; writtenWindow = ObjectIdentifier(window)
-        Self.log("SET: format=\(format) codec=\(fourccString(codecType)) rate=\(rateLabel) extensions=\(extensions != nil ? "HDR" : "none") before write: \(preWrite.logDescription)\(switchInFlight ? ", a switch already in flight" : ""); \(Self.windowDescription(window))")
+        lastCriteriaWasHDR = isHDR; lastApplied = target; writtenWindow = ObjectIdentifier(window)
+        Self.log("SET: readback=\(stored == nil ? "nil" : stored === criteria ? "same" : "copy") format=\(format) codec=\(fourccString(codecType)) rate=\(rateLabel) extensions=\(extensions != nil ? "HDR" : "none") before write: \(preWrite.logDescription)\(switchInFlight ? ", a switch already in flight" : ""); \(Self.windowDescription(window))")
         return isHDR ? .willSwitch : .applied
     }
 
@@ -443,7 +461,7 @@ final class DisplayCriteriaController {
     var criteriaHoldingDescription: String {
         guard didApply else { return "engine wrote no criteria" }
         guard let window = resolveWindow() else { return "no window" }
-        let held = window.avDisplayManager.preferredDisplayCriteria != nil
+        let held = Self.stillOwnsCriteria(lastWrittenCriteria, current: window.avDisplayManager.preferredDisplayCriteria)
         let same = writtenWindow == ObjectIdentifier(window)
         return "criteria still set=\(held ? "yes" : "no"), \(same ? "same window as the SET" : "NOT the window of the SET"), \(Self.windowDescription(window))"
     }
@@ -695,13 +713,14 @@ final class DisplayCriteriaController {
         return observedHDR
     }
     func reset() {
-        guard didApply else { return }
+        guard let written = lastWrittenCriteria else { return }
         // Both panel logging and the criteria write can synchronously call the host.
-        didApply = false
+        lastWrittenCriteria = nil
         lastApplied = nil
         preWriteRelation = nil
         guard let window = resolveWindow() else { return }
         logPanelReadout("before reset", window: window)
+        guard Self.stillOwnsCriteria(written, current: window.avDisplayManager.preferredDisplayCriteria) else { return }
         window.avDisplayManager.preferredDisplayCriteria = nil
         Self.log("RESET")
     }
@@ -773,6 +792,10 @@ final class DisplayCriteriaController {
     @discardableResult
     func apply(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool,
                cadenceToken: Int? = nil) -> ApplyResult {
+        #if DEBUG
+        lastApplied = AppliedCriteria(isHDR: format != .sdr, effectiveRate: Float(frameRate ?? 24),
+                                      codecType: codecTag ?? kCMVideoCodecType_HEVC, hasExtensions: format != .sdr && !omitColorExtensions)
+        #endif
         preWriteRelation = nil; return .applied
     }
     func armSwitchObservation(hostWrites: Bool) {}
@@ -791,7 +814,7 @@ final class DisplayCriteriaController {
     func hdrWriteExpectedToEngagePanel() -> Bool { false }
     func currentPanelIsHDR() -> Bool { false }
     func probePanelDuringPlayback() async -> Bool { false }
-    func reset() {}
+    func reset() { lastApplied = nil }
     #endif
 }
 

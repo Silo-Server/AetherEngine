@@ -205,7 +205,7 @@ extension AetherEngine: PlaybackHostDelegate {
             sourceVideoFormat = format; videoFormat = format
             if let frameRate { sourceVideoFrameRate = frameRate }
             if let codecName { sourceVideoCodecName = codecName }
-            if binding.lastDetectedVideoFormat != format { binding.lastDetectedVideoFormat = format; applyRemoteHLSDisplayCriteria(format: format, options: options) }
+            if binding.lastDetectedVideoFormat != format { binding.lastDetectedVideoFormat = format; applyRemoteHLSDisplayCriteria(format: format, frameRate: frameRate, options: options) }
         case .nativeLoopback: applyDolbyVisionLabelUpgrade(itemFormat: format)
         case .software: break
         }
@@ -649,6 +649,11 @@ extension AetherEngine {
 // MARK: - Remote HLS Loader
 
 extension AetherEngine {
+    struct RemoteMasterRejection: LocalizedError {
+        let info: PlaybackErrorInfo
+        var errorDescription: String? { info.message }
+    }
+
     func loadRemoteHLS(url: URL, options: LoadOptions, startPosition: Double? = nil, generation: UInt64? = nil) async throws {
         if let generation { try checkLoadCurrent(generation) }
         releaseRendererChannelPreference(reason: "remote HLS load")
@@ -687,7 +692,7 @@ extension AetherEngine {
                 declaresHLSPlaylistMIMEType: options.hlsPlaylistProvenByBody,
                 armIngestFallback: RemoteHLSIngestFallback.shouldArm(isLive: options.isLive, fallbackEnabled: options.nativeRemoteHLSIngestFallback),
                 readinessDeadline: RemoteHLSReadinessDeadline.resolvedBudgetSeconds(requested: options.nativeRemoteHLSReadinessBudgetSeconds),
-                readsBackAudioTracks: true, liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
+                isRemoteHLS: true, liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
         binding.canReleaseHeldFills = true
         if host.isReady, !binding.didReleaseHeldFills, let provider = remoteHLSSubtitleProxy?.provider { binding.didReleaseHeldFills = true; provider.releaseHeldFills() }
 
@@ -695,6 +700,8 @@ extension AetherEngine {
         attachTimelineGapObserver(host: host, options: options, expectedGeneration: bypassGeneration)
         publishRemoteHLSSubtitleTracks(host: host)
         await activateNativeAudioSession("remote HLS bypass, no play gate"); try checkLoadCurrent(bypassGeneration)
+        // A provisional host handles the throw, an established one handles the delegate event.
+        if let failure = host.failure, failure.kind == .masterPlaylistRejected { throw RemoteMasterRejection(info: failure) }
         if Self.loadPerformsAutostart(options) { host.play() }
         startMemoryProbe(); startLiveTelemetrySampler()
     }
@@ -766,13 +773,14 @@ extension AetherEngine {
         return proxied ? .proxiedOriginRelayUnavailable : nil
     }
 
-    @MainActor private func applyRemoteHLSDisplayCriteria(format: VideoFormat, options: LoadOptions) {
-        let inheritsPreparedDisplay = remoteHLSInheritsPreparedDisplay
-        remoteHLSInheritsPreparedDisplay = false
-        // SDR writes no criteria on this route, so a display prepared for something else goes back to its own mode.
-        if inheritsPreparedDisplay, format == .sdr { return resetDisplayCriteriaRespectingOthers() }
-        guard RemoteHLSFormatDetection.shouldApplyDisplayCriteria(format: format, engineWritesCriteria: options.engineWritesDisplayCriteria) else { return }
-        _ = displayCriteria.apply(format: format, frameRate: nativeHost?.detectedVideoFrameRate, codecTag: nil, omitColorExtensions: options.omitCriteriaColorExtensions)
+    @MainActor private func applyRemoteHLSDisplayCriteria(format: VideoFormat, frameRate: Double?, options: LoadOptions) {
+        // The item can stay mounted while the host prepares the next title.
+        guard !options.audioOnly, displayPreparation == nil, !displayPreparedAhead else { return }
+        if RemoteHLSFormatDetection.shouldApplyDisplayCriteria(format: format, engineWritesCriteria: options.engineWritesDisplayCriteria) {
+            displayCriteria.apply(format: format, frameRate: frameRate, codecTag: nil, omitColorExtensions: options.omitCriteriaColorExtensions)
+        } else if options.engineWritesDisplayCriteria, !displayCriteria.keepsRateOnlyRequest(for: frameRate) {
+            resetDisplayCriteriaRespectingOthers()
+        }
     }
 
     @MainActor private func rerouteRemoteHLSOntoLiveIngest(url: URL, expectedGeneration: UInt64, rememberVerdict: Bool = true, evidence: String? = nil) async {
