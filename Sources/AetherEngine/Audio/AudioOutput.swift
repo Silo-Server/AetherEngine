@@ -9,6 +9,7 @@ final class AudioOutput: @unchecked Sendable {
     struct PrerollTransition: Sendable, Equatable { let generation: Int, event: ClockHoldEvent }
 
     static let prerollTimeout: Double = 2, prerollProgressCap: Double = 6, prerollStartLead: Double = 0.25
+    static let anchorSettles = 1.0, anchorSlack = 0.05
     private static let fallbackPrerollInterval: Double = 0.025
 
     let renderer = AVSampleBufferAudioRenderer(), synchronizer = AVSampleBufferRenderSynchronizer(), timeline = RendererTimeline()
@@ -21,6 +22,7 @@ final class AudioOutput: @unchecked Sendable {
     @MainActor private var videoLayerRemovalTask: Task<Void, Never>?
 
     private var playbackEnabled = true, _clockCommandRevision: UInt64 = 0, _epoch: UInt64 = 0, commandedRate: Float = 0
+    private var clockAnchor: (time: CMTime, at: CFTimeInterval)?
     private var presentationOffset: CMTime = .zero, loggedOffsetInEffect = false, automaticFlushObserver: NSObjectProtocol?
     private var _automaticFlushCount = 0, shiftedTimebase: CMTimebase?, _loggedRendererError = false
     private var _peak: Float?, _measuresPeak = false
@@ -37,6 +39,7 @@ final class AudioOutput: @unchecked Sendable {
     var clockCommandRevision: UInt64 { lock.withLock { _clockCommandRevision } }
     var epoch: UInt64 { lock.withLock { _epoch } }
     var rate: Float { synchronizer.rate }
+    var isCommandedToRun: Bool { lock.withLock { commandedRate != 0 || prerollRate != nil } }
     var automaticFlushCount: Int { lock.withLock { _automaticFlushCount } }
     var isReadyForMoreMediaData: Bool { renderer.isReadyForMoreMediaData }
     var prerollPending: Bool { lock.withLock { prerollRate != nil } }
@@ -144,14 +147,32 @@ final class AudioOutput: @unchecked Sendable {
         await withCheckedContinuation { c in synchronizer.removeRenderer(displayLayer.sampleBufferRenderer, at: .invalid) { _ in c.resume() } }
     }
 
+    // A command must not write a pre-seek reading back while the synchronizer takes up the new anchor.
+    var resumeTime: CMTime { lock.withLock { timeline.sourceTime(forRenderer: commandTimeLocked()) } }
+
+    private func commandTimeLocked() -> CMTime {
+        guard let anchor = clockAnchor else { return synchronizer.currentTime() }
+        return Self.resumeTime(read: synchronizer.currentTime(), anchor: anchor.time, rate: commandedRate,
+                               elapsed: CACurrentMediaTime() - anchor.at)
+    }
+
+    static func resumeTime(read: CMTime, anchor: CMTime, rate: Float, elapsed: Double) -> CMTime {
+        guard anchor.isNumeric else { return read }
+        if rate == 0 { return anchor }
+        guard elapsed < anchorSettles, read.isNumeric else { return read }
+        // A real first audio packet can start a little before the picture.
+        let delta = CMTimeSubtract(read, anchor).seconds
+        return delta < -anchorSlack || delta > Double(rate) * elapsed + anchorSlack ? anchor : read
+    }
+
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
-        commandedRate = rate
+        commandedRate = rate; clockAnchor = (time, CACurrentMediaTime())
         if let host { synchronizer.setRate(rate, time: time, atHostTime: host) } else { synchronizer.setRate(rate, time: time) }
     }
 
     private func commandCurrentTimeLocked(_ rate: Float) -> Double {
         _clockCommandRevision &+= 1; endPreroll()
-        let at = synchronizer.currentTime(); commandRate(rate, time: at)
+        let at = commandTimeLocked(); commandRate(rate, time: at)
         return timeline.sourceSeconds(forRenderer: at.seconds)
     }
 
@@ -163,8 +184,9 @@ final class AudioOutput: @unchecked Sendable {
     func setRate(_ rate: Float, ifRevision revision: UInt64? = nil) {
         if rate > 0, updatePrerollRate(rate, ifRevision: revision) { return }
         if rate > 0, lock.withLock({ rate == commandedRate }) { return }
-        if rate > 0, synchronizer.rate == 0, videoPrerollSatisfied?(currentTime.seconds) != nil {
-            seekClock(to: currentTime, rate: rate, ifRevision: revision); return
+        if rate > 0, synchronizer.rate == 0, let ready = videoPrerollSatisfied {
+            let start = resumeTime
+            if ready(start.seconds) != nil { seekClock(to: start, rate: rate, ifRevision: revision); return }
         }
         let src: Double? = lock.withLock {
             ((rate != 0 && !playbackEnabled) || (revision != nil && revision != _clockCommandRevision)) ? nil : commandCurrentTimeLocked(rate)
@@ -180,7 +202,7 @@ final class AudioOutput: @unchecked Sendable {
     func pause(notAfter latest: Double) {
         let at: CMTime = lock.withLock {
             _clockCommandRevision &+= 1; endPreroll()
-            let now = timeline.sourceTime(forRenderer: synchronizer.currentTime())
+            let now = timeline.sourceTime(forRenderer: commandTimeLocked())
             let clamped = SoftwareEndOfMediaClock.parkSeconds(clockSeconds: CMTimeGetSeconds(now), notAfter: latest)
                 .map { CMTime(seconds: $0, preferredTimescale: 90_000) } ?? now
             commandRate(0, time: timeline.rendererTime(forSource: clamped)); return clamped
@@ -255,7 +277,7 @@ final class AudioOutput: @unchecked Sendable {
         lock.withLock {
             _clockCommandRevision &+= 1; _epoch &+= 1; playbackEnabled = false; endPreroll()
             if synchronizer.rate != 0 { commandRate(0, time: .zero) }
-            commandedRate = 0; renderer.flush()
+            commandedRate = 0; clockAnchor = nil; renderer.flush()
         }
     }
 

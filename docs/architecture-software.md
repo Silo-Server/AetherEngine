@@ -195,7 +195,7 @@ After arming, a rate correction runs on the main actor next to those transport c
 - ignores a stopped or seeking session,
 - leaves end-of-media tail playback to its owner, unless the host app explicitly paused.
 
-**Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction.
+**Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction. On VOD the same check keeps a pending rebuffer pause from stopping a seek that just landed.
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
 - A paused intent cancels a pending preroll start, even while the synchronizer still reports rate zero.
@@ -204,7 +204,7 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 **Explicit pause.** The software host's `pause()` also calls `AudioOutput.setPlaybackEnabled(false)`, which owns every clock write under the output lock. Stale feeder arms, rebuffer releases and preroll completions then cannot start the clock, even without a command revision.
 
-- A paused seek still moves its anchor, at zero rate.
+- A paused seek moves the clock anchor at zero rate. Pause, Play and speed changes keep that anchor while the synchronizer still reports the old position. For one second after starting, commands accept readings within 50 ms of the expected pace, including a slightly early first audio packet, and reject readings outside it (AE#1474).
 - Internal buffering pauses leave this transport intent alone.
 - Only `play()` re-enables it. Enabling alone neither starts a clock with no anchor nor advances the command revision. So when play arrived before the feeder published its arm latch, a pending arm correction can still supply the first start.
 
@@ -228,7 +228,9 @@ A seek closes the arm again. Why both conditions:
 - The first keeps an origin that delivers at exactly real time from pausing at every start. Its lead sits at its start offset.
 - The second catches a source slower than real time from the first byte. Such a source never builds that lead. Without this rule the clock would run on over a starved read-ahead with the phase at `.playing`.
 
-**Parked video keeps flowing.** Parked video is decoded video that waits until the renderer has room. While video is parked, the loop's read waits at most `parkedVideoReadWaitSeconds` (20 ms) for the source, then hands parked video to the renderer again. The loop is the only thread that does that, so an unbounded wait on a slow source would let the renderer run dry ([measured](measurements.md#parked-video-read-wait)).
+**An empty source.** While the packet read-ahead is empty, the playing VOD loop waits at most 250 ms before checking the clock again, so Play, a speed change or a skip cannot run it past the sound for long. After a skip that has received no sound yet, the lead counts from where the clock landed (AE#1401).
+
+**Parked video keeps flowing.** Parked video is decoded video that waits until the renderer has room. While video is parked and the clock runs, the loop's read waits at most `parkedVideoReadWaitSeconds` (20 ms) for the source, then hands parked video to the renderer again. The loop is the only thread that does that, so an unbounded wait on a slow source would let the renderer run dry ([measured](measurements.md#parked-video-read-wait)).
 
 **The read gate follows the source's interleave.** The gate assumes a source that interleaves audio and video tightly, within the 4 s lead and the 256-packet cap. A source that interleaves in larger pieces gets a gate sized from that geometry (`SoftwareReadGateBudget`, AE#1079). Otherwise the next piece of the other track sits behind a held read. Then the picture freezes while the sound plays on, or the clock stalls on a full queue. Only DASH reports its interleave today (the subsegment durations from its `sidx`, see [MPEG-DASH](formats.md#mpeg-dash-on-demand)). Every other source keeps 4 s and 256 packets.
 
@@ -651,7 +653,7 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 - Without it, a source slower than real time let the clock run past every sample it had. Sound stopped, every late frame was dropped, and the phase stayed `.playing` until the host reloaded. Measured with `aetherctl play --live --sw` on a paced 1080p25 TS origin, a 6 s stall left audio and video 3.5 s behind the clock for the rest of the session, and an origin at 80 % speed lost 0.2 s per second without end. With the rule the stall costs one rebuffer, the 80 % origin one rebuffer every 10 s, and neither drops a frame.
 - Unlike the VOD loop there is no pause arm. A queue to read dryness off already separates a dry source from decode lag, and the live join starts with about 2.5 s of lead, so a source that delivers in exactly real time never comes near 0.15 s.
-- The consumer is the only thread that can pause the clock. While the clock runs, its wait on an empty source ends where the clock would reach the underrun point (`directLiveSourceWaitSeconds`), so a full stall is caught too. While the clock stands (paused, held for the rebuffer, not armed yet) the wait has no limit, so an empty source still does not poll. Background audio never takes the pause (it paces on its own renderer), so it sleeps the same way.
+- The consumer is the only thread that can pause the clock. While the clock runs, its wait on an empty source ends where the clock would reach the underrun point (`sourceWaitSeconds`), so a full stall is caught too. While the clock stands (paused, held for the rebuffer, not armed yet) the wait has no limit, so an empty source still does not poll. Background audio never takes the pause (it paces on its own renderer), so it sleeps the same way.
 - A host `play()` or `setRate` during the hold starts the clock while the hold is still on. Such a running clock is judged by the underrun rule again, so a source that is still dry pauses it once more.
 - A resume can come before 2 s of lead. A paused clock takes no video, so parked video fills its 4 MiB budget, and the loop lifts the hold rather than wait on a renderer that only a running clock drains. At high bitrates (around 20 Mbit/s) that budget holds about 1.5 s.
 - At the end of a finite source the loop lifts the hold and waits for the parked video to drain. While playing it stops waiting once the whole tail lies behind the clock, frees it and ends (`SoftwareEndOfMediaClock.parkedTailIsBehindClock`). Such a tail is late to the last frame, and a clock that did not start again (seen on a CI runner) never takes a late frame. A tail still partly ahead of the clock is waited for, and so is a paused session. The VOD loop keeps waiting, so a slow decoder still hands its late tail over.
@@ -733,7 +735,8 @@ The host uses the existing `forwardBufferSegments` clamp and the native session 
 The cache frontier is how far ahead of the playhead the cache provably holds playable media. It is the intersection of the selected audio and video presentation coverage that contains the playhead.
 
 - Unknown intervals stay unknown. Byte counts are never turned into guessed seconds.
-- H.264 and HEVC use a bounded presentation reorder queue and confirmed successor timestamps. Why: a VFR packet's decode duration can be shorter than the picture's real display time, and a container that rounds durations down (41 ms against 41/42 ms deltas at 23.976 fps) would otherwise split the coverage at every frame (#613).
+- H.264, HEVC and VC-1 use a bounded presentation reorder queue and confirmed successor timestamps. Why: a VFR packet's decode duration can be shorter than the picture's real display time, and a container that rounds durations down (41 ms against 41/42 ms deltas at 23.976 fps) would otherwise split the coverage at every frame (#613).
+- AV1 and VP9 packets arrive in display order, carrying hidden references with the displayed picture. Like WMV1 and WMV2, they use a one-frame lookahead to measure each picture up to the next timestamp, so rounded container durations leave no gaps (AE#1495).
 - Larger discontinuities, and invalid or unexpectedly late timestamps, invalidate or split coverage.
 - Other codecs keep strict packet-duration coverage.
 - Coverage keeps its history behind the playhead for cached backward seeks, up to 4096 ranges per stream. When full, it forgets the ranges entirely behind the playhead rather than stop describing new packets.
@@ -752,7 +755,7 @@ The cache frontier is how far ahead of the playhead the cache provably holds pla
 For a paused software seek, the decode loops run only until a frame at or after the target is available. `PausedFrameGate` rejects preroll and superseded generations before consuming that request. The renderer drains its reorder buffer and presents the selected picture at a stopped clock; transport remains paused and audio does not start. Play or stop cancels the pending paused picture. A target past the last picture reads to end of media while still paused; `HeldEndOfMedia` keeps that end for `play()`, which ends the session as before, and a newer seek discards it.
 
 - A cached seek restores a retained keyframe cursor, including an earlier keyframe for available preroll, and keeps the producer at its existing source frontier.
-- AV1 through dav1d restores to the last keyframe at or before the target instead (`anchorsOnLastKeyframe`). An AV1 keyframe opens on its own, and the earlier one only cost dav1d a whole GOP of decode before the picture came back.
+- AV1 through dav1d restores to the last keyframe at or before the target instead (`anchorsOnLastKeyframe`). A resumed load waits for the index read after repositioning so Matroska Cues are available to the first skip. Snapped seeks allow 0.5 ms of rounding slack when matching that keyframe in the cache. Exact seeks stay strict (AE#1422, AE#1423).
 - A cached seek also needs audio for the target, and a keyframe's record does not always lead to it. With audio muxed in long blocks (DASH `SegmentBase` with 10 s audio fragments against 5 s video ones), the audio for a keyframe is stored before that keyframe, and a restore at the keyframe played up to a whole block silent (AE#1093).
 - So the read-ahead keeps audio restart points as well: one key-flagged audio packet every 0.25 s, pruned with the history. A hit picks the latest point at least 0.2 s before the target (decoder warm-up) and no more than 5 s before it.
 - When that point comes before the video keyframe in the spool, the restore starts there and the consumer drops the video records in between, so the decoder does not run a GOP it would throw away. Otherwise the restore is the keyframe's, as before.

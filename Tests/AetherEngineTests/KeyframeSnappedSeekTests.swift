@@ -102,9 +102,9 @@ struct KeyframeSnappedSeekTests {
         }
     }
 
-    /// The first packet a cache hit at 5.5 s hands the decoder: 10 s at 25 fps on a 1/1000 time base,
+    /// The first packet a cache hit hands the decoder: 10 s at 25 fps on a 1/1000 time base,
     /// a keyframe every second.
-    private func cacheHitStart(anchorsOnLastKeyframe: Bool) async throws -> Int64? {
+    private func cacheHitStart(anchorsOnLastKeyframe: Bool, target: Double = 5.5, snapped: Bool = false) async throws -> Int64? {
         let input = Input((0..<250).map { i in
             SoftwareStoredPacket(pts: Int64(i) * 40, dts: Int64(i) * 40, duration: 40, position: 0,
                                  streamIndex: 0, flags: i % 25 == 0 ? 1 : 0, timeBaseNumerator: 1,
@@ -119,9 +119,9 @@ struct KeyframeSnappedSeekTests {
         source.start()
         defer { source.close() }
         try await waitFor { source.snapshot.sourceEnded }
-        let token = source.beginSeek(to: 5.5)
-        guard try source.prepareSeek(token, to: 5.5) else { return nil }
-        source.endSeek(token, sourceClock: 5.5)
+        let token = source.beginSeek(to: target)
+        guard try source.prepareSeek(token, to: target, snapped: snapped) else { return nil }
+        source.endSeek(token, sourceClock: target)
         return try source.read()?.pts
     }
 
@@ -132,6 +132,14 @@ struct KeyframeSnappedSeekTests {
     func cacheHitStartsOnTheLastKeyframe() async throws {
         #expect(try await cacheHitStart(anchorsOnLastKeyframe: false) == 4000)
         #expect(try await cacheHitStart(anchorsOnLastKeyframe: true) == 5000)
+    }
+
+    @Test("AE#1422 a snapped seek one bit below the keyframe starts on that keyframe", .timeLimit(.minutes(3)))
+    func roundedKeyframe() async throws {
+        #expect(try await cacheHitStart(anchorsOnLastKeyframe: true, target: 5.0.nextDown, snapped: true) == 5000)
+        #expect(try await cacheHitStart(anchorsOnLastKeyframe: true, target: 4.999, snapped: true) == 4000)
+        #expect(try await cacheHitStart(anchorsOnLastKeyframe: true, target: 5.0.nextDown) == 4000)
+        #expect(try await cacheHitStart(anchorsOnLastKeyframe: false, target: 5.0.nextDown) == 3000)
     }
 
     @Test("Snapping is on by default")

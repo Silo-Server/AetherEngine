@@ -1336,7 +1336,8 @@ extension AetherEngine {
             onLoad: { dem in
                 try await host.load(demuxer: dem, startPosition: startPosition, audioSourceStreamIndex: audioSourceStreamIndex, isLive: isLive,
                                     dvrWindowSeconds: dvrWindowSeconds, dvrRetention: dvrRetention, liveDVRByteBudget: liveDVRByteBudget,
-                                    forwardBufferSegments: forwardBufferSegments, packetCacheStorage: packetCacheStorage, sessionCacheByteBudget: sessionCacheByteBudget)
+                                    forwardBufferSegments: forwardBufferSegments, packetCacheStorage: packetCacheStorage, sessionCacheByteBudget: sessionCacheByteBudget,
+                                    onInitialReposition: { packetStore.noteHarvestAnchor(.pump, at: $0) })
             },
             afterLoad: {
                 guard let warmupTask else { return }

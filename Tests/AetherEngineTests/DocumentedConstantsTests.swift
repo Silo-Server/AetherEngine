@@ -400,9 +400,17 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("of 576 lines or fewer", docs)
     }
 
+    func testSoftwareClockPositionMatchesDocumentation() throws {
+        XCTAssertEqual(AudioOutput.anchorSettles, 1)
+        XCTAssertEqual(AudioOutput.anchorSlack, 0.05)
+        assertDocumented("For one second after starting, commands accept readings within 50 ms", try documentation())
+    }
+
     func testRebufferProgressNumbersMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)
+        XCTAssertEqual(AudioLookaheadPolicy.maximumVODWaitSeconds, 0.25)
+        assertDocumented("the playing VOD loop waits at most 250 ms", docs)
         XCTAssertEqual(RebufferProgress.publishStepSeconds, 0.1)
         XCTAssertEqual(NativeAVPlayerHost.maximumLiveRebufferTargetMargin, 1.0)
         assertDocumented("| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead", docs)
@@ -824,6 +832,8 @@ final class DocumentedConstantsTests: XCTestCase {
 
     func testKeyframeSnapReachMatchesDocumentation() throws {
         XCTAssertEqual(SWKeyframeSnap.reachSeconds, 10)
+        XCTAssertEqual(SoftwarePacketReadAhead.snappedKeySlackSeconds, 0.0005)
+        assertDocumented("Snapped seeks allow 0.5 ms of rounding slack", try documentation())
         assertDocumented("lands on the keyframe nearest the target, within 10 s", try documentation())
     }
 
